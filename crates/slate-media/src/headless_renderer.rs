@@ -759,6 +759,26 @@ fn make_diagnostics(
     }
 }
 
+/// RAII guard removing a retained run directory on drop, including
+/// early `?` returns after the guard is created.
+struct RetainedRunDirGuard(Option<PathBuf>);
+
+impl Drop for RetainedRunDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.0 {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Content hash of a compiled scene's canonical manifest: the
+/// authoritative `scene_input_hash` a [`ShotRenderSpec`] must carry
+/// for the [`HeadlessFrameRangeRenderer`] adapter to accept it.
+pub fn compiled_scene_input_hash(scene: &CompiledBlenderScene) -> ContentHash {
+    ContentHash::new(sha256_hex(to_blender_payload_json(scene).as_bytes()))
+        .expect("sha256 hex is a valid hash")
+}
+
 /// Bounded, isolated headless Blender renderer.
 #[derive(Clone, Debug)]
 pub struct HeadlessBlenderRenderer {
@@ -883,13 +903,13 @@ impl HeadlessBlenderRenderer {
         let renderer = Self::new(config)?;
         let request = HeadlessRenderRequest::new(scene.clone(), FrameSelection::SingleFrame(frame));
         let report = renderer.render(&request).await?;
+        // RAII: the retained run directory is removed on every exit
+        // path from here on, including a failed frame-byte read.
+        let _run_dir_guard = RetainedRunDirGuard(report.run_dir.clone());
         let output = &report.frames[0];
         let bytes = std::fs::read(&output.path).map_err(|e| HeadlessRenderError::SpawnFailed {
             reason: format!("cannot read verified frame {}: {e}", output.path.display()),
         })?;
-        if let Some(dir) = &report.run_dir {
-            let _ = std::fs::remove_dir_all(dir);
-        }
         Ok(bytes)
     }
 
@@ -997,14 +1017,27 @@ impl HeadlessBlenderRenderer {
         });
 
         // Wait loop: deadline and cancellation both kill the worker.
+        // The deadline is checked BEFORE accepting a worker exit (and
+        // again after `try_wait` reports one) so a worker finishing
+        // after the configured timeout is never accepted as success.
         let mut killed: Option<&'static str> = None;
         let status = loop {
+            if tokio::time::Instant::now() >= deadline {
+                killed = Some("timeout");
+                break None;
+            }
             if request.is_cancelled() {
                 killed = Some("cancelled");
                 break None;
             }
             match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
+                Ok(Some(status)) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        killed = Some("timeout");
+                        break None;
+                    }
+                    break Some(status);
+                }
                 Ok(None) => {}
                 Err(_) => {
                     killed = Some("cancelled");
@@ -1171,6 +1204,11 @@ impl HeadlessBlenderRenderer {
                 reason: format!("cannot create output dir {}: {e}", dest.display()),
             })?;
             let mut moved: Vec<RenderedFrameOutput> = Vec::with_capacity(verified.len());
+            // Every destination path published by this batch, so a
+            // later failure rolls the whole batch back and leaves no
+            // partial frames in `dest`.
+            let mut published: Vec<PathBuf> = Vec::with_capacity(verified.len());
+            let mut publish_error: Option<HeadlessRenderError> = None;
             for frame in &verified {
                 let final_path = dest.join(frame_file_name(frame.frame));
                 let tmp_path = dest.join(format!(
@@ -1178,28 +1216,39 @@ impl HeadlessBlenderRenderer {
                     frame_file_name(frame.frame),
                     entropy_suffix()
                 ));
-                std::fs::copy(&frame.path, &tmp_path).map_err(|e| {
-                    HeadlessRenderError::SpawnFailed {
+                if let Err(e) = std::fs::copy(&frame.path, &tmp_path) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    publish_error = Some(HeadlessRenderError::SpawnFailed {
                         reason: format!("cannot stage {}: {e}", final_path.display()),
-                    }
-                })?;
+                    });
+                    break;
+                }
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     let _ =
                         std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
                 }
-                std::fs::rename(&tmp_path, &final_path).map_err(|e| {
-                    HeadlessRenderError::SpawnFailed {
+                if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    publish_error = Some(HeadlessRenderError::SpawnFailed {
                         reason: format!("cannot publish {}: {e}", final_path.display()),
-                    }
-                })?;
+                    });
+                    break;
+                }
+                published.push(final_path.clone());
                 moved.push(RenderedFrameOutput {
                     frame: frame.frame,
                     path: final_path,
                     content_hash: frame.content_hash.clone(),
                     size_bytes: frame.size_bytes,
                 });
+            }
+            if let Some(error) = publish_error {
+                for path in &published {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(error);
             }
             let _ = std::fs::remove_dir_all(run_dir);
             return Ok(HeadlessRenderReport {
@@ -1245,6 +1294,93 @@ impl HeadlessFrameRangeRenderer {
     pub fn scene(&self) -> &CompiledBlenderScene {
         &self.scene
     }
+    /// Authoritative scene hash a [`ShotRenderSpec`] must carry.
+    pub fn scene_input_hash(&self) -> ContentHash {
+        compiled_scene_input_hash(&self.scene)
+    }
+
+    /// Reject any spec that does not match the compiled scene this
+    /// adapter renders, instead of silently discarding the spec.
+    fn validate_spec(
+        &self,
+        spec: &ShotRenderSpec,
+        frame_index: u32,
+    ) -> Result<(), FrameRenderError> {
+        let mismatch = |reason: String| FrameRenderError::non_retryable(reason);
+        spec.validate()
+            .map_err(|e| mismatch(format!("invalid shot render spec: {e}")))?;
+        let scene = &self.scene;
+        if spec.shot_id != scene.shot_id {
+            return Err(mismatch(format!(
+                "shot_id mismatch: spec {} != compiled scene {}",
+                spec.shot_id, scene.shot_id
+            )));
+        }
+        let expected_width = u32::try_from(scene.width_px).map_err(|_| {
+            mismatch(format!(
+                "compiled scene width {} does not fit u32",
+                scene.width_px
+            ))
+        })?;
+        let expected_height = u32::try_from(scene.height_px).map_err(|_| {
+            mismatch(format!(
+                "compiled scene height {} does not fit u32",
+                scene.height_px
+            ))
+        })?;
+        if spec.width != expected_width || spec.height != expected_height {
+            return Err(mismatch(format!(
+                "dimension mismatch: spec {}x{} != compiled scene {}x{}",
+                spec.width, spec.height, expected_width, expected_height
+            )));
+        }
+        let expected_fps = u32::try_from(scene.fps)
+            .map_err(|_| mismatch(format!("compiled scene fps {} does not fit u32", scene.fps)))?;
+        if spec.fps.value() != expected_fps {
+            return Err(mismatch(format!(
+                "fps mismatch: spec {} != compiled scene {}",
+                spec.fps.value(),
+                expected_fps
+            )));
+        }
+        let expected_start = u32::try_from(scene.frame_start).map_err(|_| {
+            mismatch(format!(
+                "compiled scene frame_start {} does not fit u32",
+                scene.frame_start
+            ))
+        })?;
+        let expected_end = u32::try_from(scene.frame_end).map_err(|_| {
+            mismatch(format!(
+                "compiled scene frame_end {} does not fit u32",
+                scene.frame_end
+            ))
+        })?;
+        if spec.frame_range.start() != expected_start || spec.frame_range.end() != expected_end {
+            return Err(mismatch(format!(
+                "frame_range mismatch: spec [{}, {}) != compiled scene [{}, {})",
+                spec.frame_range.start(),
+                spec.frame_range.end(),
+                expected_start,
+                expected_end
+            )));
+        }
+        let expected_hash = compiled_scene_input_hash(scene);
+        if spec.scene_input_hash != expected_hash {
+            return Err(mismatch(format!(
+                "scene_input_hash mismatch: spec {} != compiled scene {}",
+                spec.scene_input_hash.as_str(),
+                expected_hash.as_str()
+            )));
+        }
+        if !spec.frame_range.contains(frame_index) {
+            return Err(mismatch(format!(
+                "frame {frame_index} outside spec range [{}, {})",
+                spec.frame_range.start(),
+                spec.frame_range.end()
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[allow(async_fn_in_trait)]
@@ -1254,7 +1390,7 @@ impl FrameRangeRenderer for HeadlessFrameRangeRenderer {
         spec: &ShotRenderSpec,
         frame_index: u32,
     ) -> Result<Vec<u8>, FrameRenderError> {
-        let _ = spec;
+        self.validate_spec(spec, frame_index)?;
         self.renderer
             .render_frame_bytes(&self.scene, u64::from(frame_index))
             .await

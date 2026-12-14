@@ -95,6 +95,13 @@ elif MODE == "corrupt":
     with open(os.path.join(output_dir, "frame_%06d.png" % frames[1]), "wb") as f:
         f.write(b"not a png at all")
     sys.exit(0)
+elif MODE == "slow-ok":
+    time.sleep(1)
+    data = png_bytes()
+    for fr in frames:
+        with open(os.path.join(output_dir, "frame_%06d.png" % fr), "wb") as f:
+            f.write(data)
+    sys.exit(0)
 elif MODE == "fail":
     sys.stderr.write("E" * 20000 + "\n")
     sys.stderr.flush()
@@ -315,7 +322,7 @@ async fn cancellation_terminates_worker_cleanly() {
     let request = HeadlessRenderRequest::new(compiled_shot(), FrameSelection::SingleFrame(0))
         .with_cancel_watch(rx);
     let handle = tokio::spawn(async move { renderer.render(&request).await });
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(750)).await;
     let _ = tx.send(true);
     let started = Instant::now();
     let result = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -393,8 +400,8 @@ async fn adapter_renders_single_frame_bytes_for_resumable_renderer() {
         limits(Duration::from_secs(20), DEFAULT_MAX_DIAGNOSTICS_BYTES),
     );
     let scene = compiled_shot();
+    let hash = compiled_scene_input_hash(&scene);
     let adapter = HeadlessFrameRangeRenderer::new(renderer, scene);
-    let hash = ContentHash::new(sha256_hex(b"adapter-spec")).unwrap();
     let spec = ShotRenderSpec::new(
         "shot:1".to_string(),
         FrameRange::new(0, 120).unwrap(),
@@ -412,6 +419,127 @@ async fn adapter_renders_single_frame_bytes_for_resumable_renderer() {
         .expect("adapter frame render must succeed");
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
     assert!(bytes.len() > 1000);
+}
+
+#[tokio::test]
+async fn worker_exit_after_deadline_is_never_accepted() {
+    let root = TempRoot::new("latedeadline");
+    let mock = write_mock(root.path(), "slow-ok", "latedeadline");
+    let renderer = renderer_for(
+        &mock,
+        root.path(),
+        limits(Duration::from_millis(250), DEFAULT_MAX_DIAGNOSTICS_BYTES),
+    );
+    let request = HeadlessRenderRequest::new(compiled_shot(), FrameSelection::SingleFrame(0));
+    match renderer.render(&request).await {
+        Err(HeadlessRenderError::TimedOut { .. }) => {}
+        other => panic!("expected TimedOut for post-deadline exit, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn failed_batch_publication_rolls_back_published_frames() {
+    let root = TempRoot::new("pubrollback");
+    let mock = write_mock(root.path(), "ok", "pubrollback");
+    let dest = root.path().join("published");
+    std::fs::create_dir_all(&dest).unwrap();
+    // Second frame's final path is a directory: renaming the staged
+    // file onto it fails after the first frame has been published.
+    std::fs::create_dir(dest.join("frame_000001.png")).unwrap();
+    let renderer = HeadlessBlenderRenderer::new(
+        HeadlessRenderConfig::new(
+            mock.clone(),
+            root.path().join("ws"),
+            limits(Duration::from_secs(20), DEFAULT_MAX_DIAGNOSTICS_BYTES),
+        )
+        .unwrap()
+        .with_output_dir(&dest),
+    )
+    .unwrap();
+    let request =
+        HeadlessRenderRequest::new(compiled_shot(), FrameSelection::Keyframes(vec![0, 1]));
+    match renderer.render(&request).await {
+        Err(HeadlessRenderError::SpawnFailed { .. }) => {}
+        other => panic!("expected SpawnFailed, got {other:?}"),
+    }
+    assert!(
+        !dest.join("frame_000000.png").exists(),
+        "first published frame must be rolled back"
+    );
+    let leftovers: Vec<PathBuf> = std::fs::read_dir(&dest)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "zero partial batch files may remain, got {leftovers:?}"
+    );
+}
+
+#[tokio::test]
+async fn adapter_rejects_mismatched_shot_render_spec() {
+    let root = TempRoot::new("adaptermismatch");
+    let mock = write_mock(root.path(), "ok", "adaptermismatch");
+    let renderer = renderer_for(
+        &mock,
+        root.path(),
+        limits(Duration::from_secs(20), DEFAULT_MAX_DIAGNOSTICS_BYTES),
+    );
+    let scene = compiled_shot();
+    let hash = compiled_scene_input_hash(&scene);
+    let adapter = HeadlessFrameRangeRenderer::new(renderer, scene);
+    for (label, spec) in [
+        (
+            "wrong shot_id",
+            ShotRenderSpec::new(
+                "shot:other".to_string(),
+                FrameRange::new(0, 120).unwrap(),
+                Revision::new(1),
+                "headless".to_string(),
+                1080,
+                1920,
+                Fps::new(24).unwrap(),
+                hash.clone(),
+            )
+            .unwrap(),
+        ),
+        (
+            "wrong dimensions",
+            ShotRenderSpec::new(
+                "shot:1".to_string(),
+                FrameRange::new(0, 120).unwrap(),
+                Revision::new(1),
+                "headless".to_string(),
+                640,
+                480,
+                Fps::new(24).unwrap(),
+                hash.clone(),
+            )
+            .unwrap(),
+        ),
+        (
+            "wrong scene hash",
+            ShotRenderSpec::new(
+                "shot:1".to_string(),
+                FrameRange::new(0, 120).unwrap(),
+                Revision::new(1),
+                "headless".to_string(),
+                1080,
+                1920,
+                Fps::new(24).unwrap(),
+                ContentHash::new(sha256_hex(b"wrong-scene")).unwrap(),
+            )
+            .unwrap(),
+        ),
+    ] {
+        let err = adapter
+            .render_frame(&spec, 3)
+            .await
+            .expect_err(&format!("{label} spec must fail cleanly"));
+        assert!(!err.retryable, "{label} mismatch must be non-retryable");
+    }
 }
 
 #[tokio::test]
