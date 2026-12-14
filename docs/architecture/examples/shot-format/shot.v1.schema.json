@@ -1,0 +1,447 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "slate.shot/v1",
+  "title": "Slate declarative 3D shot (slate.shot.v1)",
+  "description": "Versioned declarative 3D shot format v1 (SLA-51). Pure data: primitive geometry, immutable pinned asset references, hierarchical transforms, declarative PBR materials, lights, one locked-off camera, and absolute-frame keyframe channels. There is no script, expression, driver, code, path, or URI field anywhere in this schema: every fixed-shape object sets additionalProperties false, and geometry shapes, material types, light types, interpolation modes, and animated properties are closed enums. Readers must dispatch on schemaVersion BEFORE validating against this schema and must reject unsupported versions without coercion.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schemaVersion",
+    "shotId",
+    "shortRef",
+    "projectRef",
+    "setRef",
+    "fps",
+    "frameInterval",
+    "resolution",
+    "coordinateSystem",
+    "assetManifest",
+    "materials",
+    "nodes",
+    "lights",
+    "camera",
+    "animation"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path or URI of this schema, for tooling that resolves $schema references. Prose field; the line-terminator ban applies to ID and reference fields, not to this annotation."
+    },
+    "schema": {
+      "const": "slate.shot.v1",
+      "description": "Shot format name pinned by schemaVersion 1."
+    },
+    "schemaVersion": {
+      "const": 1,
+      "description": "Explicit format version. This schema describes version 1 only. Version dispatch happens before schema validation: any value other than the integer 1 is rejected as UNSUPPORTED_SCHEMA_VERSION and is never coerced. This const is a backstop, never the dispatch mechanism."
+    },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "minLength": 1 },
+    "shotId": { "$ref": "#/$defs/shotId" },
+    "shortRef": { "$ref": "#/$defs/pinnedRef" },
+    "projectRef": { "$ref": "#/$defs/pinnedRef" },
+    "setRef": { "$ref": "#/$defs/pinnedRef" },
+    "fps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 240,
+      "description": "Positive integer frames per second. Intervals must satisfy 1 <= endFrame - startFrame <= fps * 300 (checked semantically)."
+    },
+    "frameInterval": { "$ref": "#/$defs/frameInterval" },
+    "resolution": { "$ref": "#/$defs/resolution" },
+    "coordinateSystem": { "$ref": "#/$defs/coordinateSystem" },
+    "assetManifest": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/assetManifestEntry" },
+      "description": "The pinned assets this shot is allowed to reference. Every node assetRef must resolve by exact string equality to one entry here (semantic step UNKNOWN_ASSET_REF). The manifest is data carried in the shot, never a filesystem path or URI."
+    },
+    "materials": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/material" }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/node" },
+      "description": "Scene nodes in declaration order. A node is a placed primitive, a placed pinned asset, or a pinned-asset group (assetRef present, geometry absent) whose children carry the asset's primitive parts as local transforms."
+    },
+    "lights": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/light" },
+      "description": "Declarative lights. May be empty only if the shot needs no lights; the Last Drop benchmark shots carry the key/fill/rim anchors of set:workshop-chute@1."
+    },
+    "camera": { "$ref": "#/$defs/camera" },
+    "animation": { "$ref": "#/$defs/animation" }
+  },
+  "$defs": {
+    "revision": { "type": "integer", "minimum": 1 },
+    "shotId": {
+      "type": "string",
+      "pattern": "^shot:[1-9][0-9]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable shot identifier within the short, e.g. shot:1. Single-line token: line terminators anywhere, including a trailing one, are schema-invalid and are never trimmed into validity."
+    },
+    "nodeId": {
+      "type": "string",
+      "pattern": "^node:[a-z0-9][a-z0-9_-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable node identifier, unique within the shot (DUPLICATE_NODE_ID)."
+    },
+    "materialId": {
+      "type": "string",
+      "pattern": "^mat:[a-z0-9][a-z0-9_-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }]
+    },
+    "lightId": {
+      "type": "string",
+      "pattern": "^light:[a-z0-9][a-z0-9_-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }]
+    },
+    "cameraId": {
+      "type": "string",
+      "pattern": "^camera:[a-z0-9][a-z0-9_-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }]
+    },
+    "pinnedRef": {
+      "type": "string",
+      "pattern": "^(proj|project|short|set|rig|camera|asset|local|setup|char|voice|beat|mat|light):[a-z][a-z0-9_-]*@[1-9][0-9]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Revision-pinned reference with exact closed-namespace syntax ^(proj|project|short|set|rig|camera|asset|local|setup|char|voice|beat|mat|light):[a-z][a-z0-9_-]*@[1-9][0-9]*$ : one namespace prefix from that closed list, a single colon, a name starting with a lowercase letter followed by lowercase letters, digits, underscore or hyphen (no dot, so no .. traversal), then @ and a positive integer revision. Zero slashes and zero :// are representable: path and URI forms such as https://host@1 and ../outside@1 are schema-invalid, not merely unresolved. Examples: proj:last-drop-world@1, short:last-drop@1, set:workshop-chute@1, camera:vertical-9x16@1. Unpinned references are invalid where a pinnedRef is required. Shape only: cross-field pin consistency is semantic."
+    },
+    "assetRef": {
+      "type": "string",
+      "pattern": "^(asset:|local:)?[a-z0-9][a-z0-9_-]*@[1-9][0-9]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Immutable pinned asset reference with exact syntax ^(asset:|local:)?[a-z0-9][a-z0-9_-]*@[1-9][0-9]*$ : asset:<id>@<rev>, local:<id>@<rev> for short-local assets, or the bare pinned fixture form <id>@<rev> used by fixtures/last-drop (chute@2, basin@1, bead@3, flower@1). The name admits no dot, slash, second colon, or URI scheme, so no .. traversal, path, or :// URI form is representable. Exact string equality against assetManifest decides resolution; no prefix matching and no latest form is allowed by this pattern."
+    },
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }]
+    },
+    "vec2": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number", "minimum": -1000, "maximum": 1000 }
+    },
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "minimum": -1000, "maximum": 1000 }
+    },
+    "positiveVec2": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 }
+    },
+    "positiveVec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 }
+    },
+    "rotationDeg": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "Canonical v1 rotation: Euler XYZ (applied X, then Y, then Z), degrees, each component in [-360, 360]. Deterministic; quaternion form is not accepted in v1.",
+      "items": { "type": "number", "minimum": -360, "maximum": 360 }
+    },
+    "frameInterval": {
+      "type": "object",
+      "description": "Absolute integer frame interval [startFrame, endFrame): startFrame included, endFrame exclusive. Frame count is endFrame - startFrame; the last displayed frame is endFrame - 1. Keyframes use absolute frames and must lie inside this interval (KEYFRAME_OUT_OF_RANGE).",
+      "required": ["startFrame", "endFrame"],
+      "additionalProperties": false,
+      "properties": {
+        "startFrame": { "type": "integer", "minimum": 0 },
+        "endFrame": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "description": "Render resolution. Phase 1 shorts are vertical 9:16; the benchmark default is 1080x1920. The 9:16 equality widthPx * 16 == heightPx * 9 is semantic (INVALID_RESOLUTION) because the schema cannot compare fields.",
+      "required": ["widthPx", "heightPx"],
+      "additionalProperties": false,
+      "properties": {
+        "widthPx": { "type": "integer", "minimum": 1, "maximum": 16384 },
+        "heightPx": { "type": "integer", "minimum": 1, "maximum": 16384 }
+      }
+    },
+    "coordinateSystem": {
+      "type": "object",
+      "description": "The one canonical v1 coordinate system, pinned by consts so a shot can never silently declare a different convention: right-handed, Z up (Blender), Y forward (away from the camera), X right, units meters.",
+      "required": ["handedness", "upAxis", "forwardAxis", "rightAxis", "units"],
+      "additionalProperties": false,
+      "properties": {
+        "handedness": { "const": "right-handed" },
+        "upAxis": { "const": "z" },
+        "forwardAxis": { "const": "y" },
+        "rightAxis": { "const": "x" },
+        "units": { "const": "meters" }
+      }
+    },
+    "assetManifestEntry": {
+      "type": "object",
+      "description": "One pinned asset the shot may reference. ref and revision must agree exactly: ref is <id>@<revision> (semantically checked, ASSET_REVISION_MISMATCH). Duplicate ref entries are DUPLICATE_ASSET_REF.",
+      "required": ["ref", "revision"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "$ref": "#/$defs/assetRef" },
+        "revision": { "$ref": "#/$defs/revision" }
+      }
+    },
+    "material": {
+      "type": "object",
+      "description": "Declarative PBR material parameters only. No shader code, node graph, OSL, Python, or expression field exists in v1; additionalProperties false rejects every such attempt (ARBITRARY_SCRIPT_FORBIDDEN when a forbidden field name is present).",
+      "required": ["materialId", "type", "baseColorHex", "roughness", "metallic"],
+      "additionalProperties": false,
+      "properties": {
+        "materialId": { "$ref": "#/$defs/materialId" },
+        "type": { "enum": ["principled-pbr"] },
+        "baseColorHex": { "$ref": "#/$defs/hexColor" },
+        "roughness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "metallic": { "type": "number", "minimum": 0, "maximum": 1 },
+        "emissiveHex": { "$ref": "#/$defs/hexColor" },
+        "emissiveStrength": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "geometry": {
+      "description": "Closed primitive set. The shape enum is the complete v1 operation set for geometry creation: box, cylinder, sphere, cone, plane, torus. Any other shape (metaball, mesh import, text object, curve, script-built mesh) is an unsupported operation. Each branch is a fixed-shape object with only its declared size parameters.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["shape", "size"],
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "const": "box" },
+            "size": { "$ref": "#/$defs/positiveVec3" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["shape", "radius"],
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "const": "sphere" },
+            "radius": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["shape", "radius", "depth"],
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "const": "cylinder" },
+            "radius": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+            "depth": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["shape", "radius", "depth"],
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "const": "cone" },
+            "radius": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+            "depth": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["shape", "size"],
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "const": "plane" },
+            "size": { "$ref": "#/$defs/positiveVec2" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["shape", "majorRadius", "minorRadius"],
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "const": "torus" },
+            "majorRadius": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+            "minorRadius": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 }
+          }
+        }
+      ]
+    },
+    "transform": {
+      "type": "object",
+      "description": "Local transform relative to the parent node (or the shot root when parentNodeId is absent). Composed as T(location) * R(rotationEulerDeg) * S(scale). All three components are required so no renderer default can hide.",
+      "required": ["location", "rotationEulerDeg", "scale"],
+      "additionalProperties": false,
+      "properties": {
+        "location": { "$ref": "#/$defs/vec3" },
+        "rotationEulerDeg": { "$ref": "#/$defs/rotationDeg" },
+        "scale": { "$ref": "#/$defs/positiveVec3" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "description": "One scene node. At least one of assetRef (placed pinned asset or pinned-asset group) or geometry (placed primitive) is required. There is no modifiers, constraints, drivers, script, or import field in v1.",
+      "required": ["nodeId", "transform"],
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": { "$ref": "#/$defs/nodeId" },
+        "assetRef": { "$ref": "#/$defs/assetRef" },
+        "geometry": { "$ref": "#/$defs/geometry" },
+        "materialRef": { "$ref": "#/$defs/materialId" },
+        "transform": { "$ref": "#/$defs/transform" },
+        "parentNodeId": { "$ref": "#/$defs/nodeId" }
+      },
+      "anyOf": [{ "required": ["assetRef"] }, { "required": ["geometry"] }]
+    },
+    "light": {
+      "description": "Closed light set: point, sun, spot, area. Each branch is a fixed-shape object; a light type outside this enum is an unsupported operation. Aimable lights (sun, spot, area) carry rotationEulerDeg; point lights emit in all directions and must not carry a rotation.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["lightId", "type", "location", "colorHex", "energy", "castShadow"],
+          "additionalProperties": false,
+          "properties": {
+            "lightId": { "$ref": "#/$defs/lightId" },
+            "type": { "const": "point" },
+            "location": { "$ref": "#/$defs/vec3" },
+            "colorHex": { "$ref": "#/$defs/hexColor" },
+            "energy": { "type": "number", "minimum": 0, "maximum": 1000000 },
+            "castShadow": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["lightId", "type", "location", "rotationEulerDeg", "colorHex", "energy", "castShadow"],
+          "additionalProperties": false,
+          "properties": {
+            "lightId": { "$ref": "#/$defs/lightId" },
+            "type": { "const": "sun" },
+            "location": { "$ref": "#/$defs/vec3" },
+            "rotationEulerDeg": { "$ref": "#/$defs/rotationDeg" },
+            "colorHex": { "$ref": "#/$defs/hexColor" },
+            "energy": { "type": "number", "minimum": 0, "maximum": 1000000 },
+            "castShadow": { "type": "boolean" },
+            "angleDeg": { "type": "number", "minimum": 0, "maximum": 180 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["lightId", "type", "location", "rotationEulerDeg", "colorHex", "energy", "castShadow", "spotSizeDeg"],
+          "additionalProperties": false,
+          "properties": {
+            "lightId": { "$ref": "#/$defs/lightId" },
+            "type": { "const": "spot" },
+            "location": { "$ref": "#/$defs/vec3" },
+            "rotationEulerDeg": { "$ref": "#/$defs/rotationDeg" },
+            "colorHex": { "$ref": "#/$defs/hexColor" },
+            "energy": { "type": "number", "minimum": 0, "maximum": 1000000 },
+            "castShadow": { "type": "boolean" },
+            "spotSizeDeg": { "type": "number", "exclusiveMinimum": 0, "maximum": 180 },
+            "spotBlend": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["lightId", "type", "location", "rotationEulerDeg", "colorHex", "energy", "castShadow", "size"],
+          "additionalProperties": false,
+          "properties": {
+            "lightId": { "$ref": "#/$defs/lightId" },
+            "type": { "const": "area" },
+            "location": { "$ref": "#/$defs/vec3" },
+            "rotationEulerDeg": { "$ref": "#/$defs/rotationDeg" },
+            "colorHex": { "$ref": "#/$defs/hexColor" },
+            "energy": { "type": "number", "minimum": 0, "maximum": 1000000 },
+            "castShadow": { "type": "boolean" },
+            "size": { "$ref": "#/$defs/positiveVec2" }
+          }
+        }
+      ]
+    },
+    "camera": {
+      "type": "object",
+      "description": "The one camera for the shot. v1 cameras are locked-off within a shot: reframing happens only on deterministic cut boundaries between shots, never by animating the camera inside a shot. Exactly one aim form is required: target (point the camera at this location) or rotationEulerDeg (explicit Euler aim). Both together or neither is schema-invalid. clipEnd must exceed clipStart (clipEnd > clipStart); equal or reversed clipping planes are rejected semantically as INVALID_CAMERA_CLIPPING because JSON Schema cannot compare across fields. Field of view is derived by the renderer from lensMm, sensorWidthMm, and the shot resolution aspect; no fov field exists in v1.",
+      "required": ["cameraId", "location", "lensMm", "sensorWidthMm", "clipStart", "clipEnd", "movement"],
+      "additionalProperties": false,
+      "properties": {
+        "cameraId": { "$ref": "#/$defs/cameraId" },
+        "rigRef": { "$ref": "#/$defs/pinnedRef" },
+        "location": { "$ref": "#/$defs/vec3" },
+        "target": { "$ref": "#/$defs/vec3" },
+        "rotationEulerDeg": { "$ref": "#/$defs/rotationDeg" },
+        "lensMm": { "type": "number", "exclusiveMinimum": 0, "maximum": 500 },
+        "sensorWidthMm": { "type": "number", "exclusiveMinimum": 0, "maximum": 200 },
+        "clipStart": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+        "clipEnd": { "type": "number", "exclusiveMinimum": 0, "maximum": 100000 },
+        "movement": { "const": "locked-off" }
+      },
+      "anyOf": [{ "required": ["target"] }, { "required": ["rotationEulerDeg"] }],
+      "allOf": [{ "not": { "required": ["target", "rotationEulerDeg"] } }]
+    },
+    "keyframeValue": {
+      "description": "A finite numeric value: either one number (scalar properties) or a vec3 (location, rotationEulerDeg, scale). Shape must match the channel property (semantic INVALID_KEYFRAME_VALUE). Strings, booleans, null, and expression strings are never values in v1.",
+      "oneOf": [
+        { "type": "number", "minimum": -1000, "maximum": 1000 },
+        { "$ref": "#/$defs/vec3" }
+      ]
+    },
+    "keyframe": {
+      "type": "object",
+      "description": "One keyframe at an absolute integer frame inside the shot frameInterval (KEYFRAME_OUT_OF_RANGE otherwise). handleIn and handleOut are bezier handles with the same shape as value; semantic step BEZIER_HANDLE_MISSING requires handleOut on every bezier keyframe except the last and handleIn on every bezier keyframe except the first. Handles do not exist for constant or linear channels: declaring one there is schema-valid shape but is rejected semantically as INVALID_KEYFRAME_VALUE. For bounded properties, bezier handles must also lie within the property domain (semantically INVALID_KEYFRAME_VALUE): by the convex hull property of cubic Bezier curves, if both endpoints and both handles lie in [min, max], the evaluated curve lies in [min, max] for all t in [0, 1].",
+      "required": ["frame", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "frame": { "type": "integer", "minimum": 0 },
+        "value": { "$ref": "#/$defs/keyframeValue" },
+        "handleIn": { "$ref": "#/$defs/keyframeValue" },
+        "handleOut": { "$ref": "#/$defs/keyframeValue" }
+      }
+    },
+    "channel": {
+      "type": "object",
+      "description": "One animated property of one node. At most one channel per (nodeId, property) pair (DUPLICATE_CHANNEL). Keyframe frames must be strictly increasing within the channel (NON_MONOTONIC_KEYFRAME). petalOpeningAngleDeg is the shared mechanical-flower channel of fixtures/last-drop expected-poses.json (single angle for all petals of node flower, 0 closed to 75 fully open); segmentLit is the explainer gauge segment (0 off, 1 lit) and is strictly binary with no intermediate emissive state, so a segmentLit channel MUST use interpolation constant only (linear and bezier are disallowed, see allOf if-then below and the semantic backstop in section 10 step 15).",
+      "required": ["nodeId", "property", "interpolation", "keyframes"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": { "property": { "const": "segmentLit" } },
+            "required": ["property"]
+          },
+          "then": {
+            "properties": { "interpolation": { "const": "constant" } },
+            "required": ["interpolation"]
+          }
+        }
+      ],
+      "properties": {
+        "nodeId": { "$ref": "#/$defs/nodeId" },
+        "property": { "enum": ["location", "rotationEulerDeg", "scale", "petalOpeningAngleDeg", "segmentLit"] },
+        "interpolation": { "enum": ["constant", "linear", "bezier"] },
+        "keyframes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/keyframe" }
+        }
+      }
+    },
+    "animation": {
+      "type": "object",
+      "description": "All animation for the shot. Channels override the node's static transform property or drive a declared scalar property between keyframes; before the first keyframe and after the last, the nearest keyframe value holds. Evaluation is a pure function of (channel, absolute frame): no drivers, expressions, or dependency graphs exist in v1.",
+      "required": ["channels"],
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/channel" }
+        }
+      }
+    }
+  }
+}

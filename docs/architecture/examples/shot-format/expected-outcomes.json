@@ -1,0 +1,149 @@
+{
+  "$comment": "SLA-51 expected validation outcomes for the slate.shot.v1 fixtures. Validation order: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema against shot.v1.schema.json with ARBITRARY_SCRIPT_FORBIDDEN / UNSUPPORTED_OPERATION classification, (4) finite numeric values, (5) frame interval and 300-second duration ceiling, (6) duplicate IDs, (7) asset manifest pin agreement, (8) unknown asset refs, (9) unknown material refs, (10) node hierarchy, (11) camera/resolution/geometry cross-field rules (including clipEnd > clipStart as INVALID_CAMERA_CLIPPING), (12) channel node refs, (13) keyframe range, (14) keyframe monotonicity, (15) keyframe value shapes, segmentLit constant-only interpolation, and bezier handles (including handle domain bounds). Each case pins the exact stage and structured error code that order must produce; every invalid fixture triggers exactly its declared code with no earlier or unrelated failure.",
+  "documentVersion": 1,
+  "schema": "shot.v1.schema.json",
+  "contract": "slate.shot.v1",
+  "validationOrder": [
+    {
+      "step": 1,
+      "stage": "json-parse",
+      "errorCode": "INVALID_JSON",
+      "rule": "The file parses as JSON. Non-standard constants (NaN, Infinity, -Infinity) are rejected here, never accepted as numbers."
+    },
+    {
+      "step": 2,
+      "stage": "version-dispatch",
+      "errorCode": "UNSUPPORTED_SCHEMA_VERSION",
+      "rule": "schemaVersion must be the integer 1, checked before any v1 schema validation. Any other value (including 99, a string, or a missing field) is rejected here and never coerced to v1; the schema const 1 is only a backstop."
+    },
+    {
+      "step": 3,
+      "stage": "schema",
+      "errorCode": "SCHEMA_INVALID / ARBITRARY_SCRIPT_FORBIDDEN / UNSUPPORTED_OPERATION",
+      "rule": "The shot must validate against shot.v1.schema.json: required fields, typed single-line ID patterns (CR, LF, U+2028, U+2029 rejected everywhere including trailing terminators), closed fixed-shape objects (additionalProperties: false), closed enums for geometry shapes (box, cylinder, sphere, cone, plane, torus), material type (principled-pbr), light types (point, sun, spot, area), interpolation (constant, linear, bezier), animated properties, finite numeric bounds, the const coordinate system, camera movement locked-off with exactly one of target/rotationEulerDeg, and (channel allOf if-then) segmentLit channels only with interpolation constant: a segmentLit channel with linear or bezier is SCHEMA_INVALID here because segmentLit is strictly binary {0, 1} with no intermediate emissive state. Classification is 1-to-1 with the schema errors: any error while a forbidden script/expression/driver/path field name (script, python, code, expression, expressions, driver, drivers, eval, exec, shader, osl, bpy, command, path, uri, url, file, import, modifier, modifiers, constraint, constraints, callback, handler) appears anywhere in the document is reported as ARBITRARY_SCRIPT_FORBIDDEN — this enumerated list is exactly the FORBIDDEN_KEYS set of the embedded verifier in shot-format.md section 12 and exactly the list enumerated in section 8 of that document (24 names, singular and plural forms alike; the three lists must stay 1-to-1 identical); otherwise any error while a geometry shape or light type outside the closed enums appears is reported as UNSUPPORTED_OPERATION; all other schema errors are SCHEMA_INVALID. Script classification takes precedence over unsupported-operation classification."
+    },
+    {
+      "step": 4,
+      "stage": "semantic-finite-values",
+      "errorCode": "NON_FINITE_VALUE",
+      "rule": "Every numeric value in the document must be finite. The schema bounds already reject overflow for parsed JSON, so this step is the backstop for values constructed programmatically (for example 1e999 parsed to infinity by a lenient parser)."
+    },
+    {
+      "step": 5,
+      "stage": "semantic-frame-interval",
+      "errorCode": "INVALID_FRAME_INTERVAL / DURATION_OUT_OF_RANGE",
+      "rule": "endFrame must be greater than startFrame (INVALID_FRAME_INTERVAL), and the frame count endFrame - startFrame must satisfy 1 <= count <= fps * 300, the 300-second ceiling inclusive (DURATION_OUT_OF_RANGE; at 24 fps 7200 frames pass and 7201 fail). endFrame carries schema minimum 0, so an empty or reversed interval reaches this step instead of failing as SCHEMA_INVALID."
+    },
+    {
+      "step": 6,
+      "stage": "semantic-duplicate-ids",
+      "errorCode": "DUPLICATE_NODE_ID / DUPLICATE_MATERIAL_ID / DUPLICATE_LIGHT_ID / DUPLICATE_ASSET_REF / DUPLICATE_CHANNEL",
+      "rule": "nodeIds are unique within the shot, materialIds unique within materials, lightIds unique within lights, asset manifest refs unique, and at most one channel per (nodeId, property) pair. Checked in this sub-order: nodes, materials, lights, asset refs, channels. Timed chunk / shot uniqueness belongs to the production-handoff contract, not to a single shot document."
+    },
+    {
+      "step": 7,
+      "stage": "semantic-asset-manifest",
+      "errorCode": "ASSET_REVISION_MISMATCH",
+      "rule": "Every assetManifest entry must agree with itself: ref must equal <id>@<revision> for its own revision field, by exact string equality. A manifest entry bead@3 carrying revision 4 is rejected here, never rewritten."
+    },
+    {
+      "step": 8,
+      "stage": "semantic-unknown-asset-ref",
+      "errorCode": "UNKNOWN_ASSET_REF",
+      "rule": "Every node assetRef must resolve by exact string equality to an assetManifest entry in the same shot. bead@99 against a manifest holding bead@3 is rejected here; prefix or family matching is never sufficient, and no asset is ever read from a path, URI, or latest revision."
+    },
+    {
+      "step": 9,
+      "stage": "semantic-unknown-material-ref",
+      "errorCode": "UNKNOWN_MATERIAL_REF",
+      "rule": "Every node materialRef must resolve by exact string equality to a materials entry in the same shot."
+    },
+    {
+      "step": 10,
+      "stage": "semantic-hierarchy",
+      "errorCode": "UNKNOWN_PARENT_NODE / NODE_PARENT_CYCLE",
+      "rule": "Every parentNodeId must name a declared node other than the node itself (UNKNOWN_PARENT_NODE), and parent chains must be acyclic (NODE_PARENT_CYCLE). Child transforms are local to the parent; the shot root is the identity context."
+    },
+    {
+      "step": 11,
+      "stage": "semantic-camera-resolution-geometry",
+      "errorCode": "INVALID_RESOLUTION / INVALID_CAMERA_CLIPPING / INVALID_CAMERA / INVALID_GEOMETRY",
+      "rule": "Resolution must be vertical 9:16 exactly (widthPx * 16 == heightPx * 9; the benchmark default is 1080x1920). Camera clipping planes must satisfy clipEnd > clipStart: equal or reversed planes (clipStart >= clipEnd) are rejected as INVALID_CAMERA_CLIPPING. A target aim must not equal the camera location (INVALID_CAMERA). Torus minorRadius must be below majorRadius. JSON Schema cannot compare across fields, so these cross-field rules are semantic."
+    },
+    {
+      "step": 12,
+      "stage": "semantic-channel-node-ref",
+      "errorCode": "UNKNOWN_NODE_REF",
+      "rule": "Every animation channel nodeId must resolve by exact string equality to a declared node. The camera is intentionally not a node: v1 cameras are locked-off within a shot and cannot be animated by a channel."
+    },
+    {
+      "step": 13,
+      "stage": "semantic-keyframe-range",
+      "errorCode": "KEYFRAME_OUT_OF_RANGE",
+      "rule": "Every keyframe frame must be an absolute integer frame inside the shot interval: startFrame <= frame < endFrame. A keyframe at endFrame or before startFrame is rejected here, never clamped into the interval."
+    },
+    {
+      "step": 14,
+      "stage": "semantic-keyframe-monotonic",
+      "errorCode": "NON_MONOTONIC_KEYFRAME",
+      "rule": "Keyframe frames must be strictly increasing within each channel. Equal or decreasing frames are rejected here, never sorted or deduplicated into validity."
+    },
+    {
+      "step": 15,
+      "stage": "semantic-keyframe-value",
+      "errorCode": "INVALID_KEYFRAME_VALUE / BEZIER_HANDLE_MISSING",
+      "rule": "Value shape must match the property: vec3 for location/rotationEulerDeg/scale, one finite number for petalOpeningAngleDeg (range [0, 75]) and segmentLit (exactly 0 or 1). segmentLit channels MUST use interpolation constant only (linear and bezier are INVALID_KEYFRAME_VALUE semantically, and already SCHEMA_INVALID at step 3 via the channel allOf if-then) because segmentLit is strictly binary {0, 1} with no intermediate emissive state. Bezier channels require handleOut on every keyframe except the last and handleIn on every keyframe except the first (BEZIER_HANDLE_MISSING); handles on constant or linear channels are INVALID_KEYFRAME_VALUE. For bounded scalar properties (petalOpeningAngleDeg in [0, 75], segmentLit in {0, 1}, and the bounded components of vec3 properties), handleIn and handleOut must also lie within the property domain (INVALID_KEYFRAME_VALUE): by the convex hull property of cubic Bezier curves, if both endpoints and both handles lie in [min, max], the evaluated curve is guaranteed to lie in [min, max] for all t in [0, 1]."
+    }
+  ],
+  "cases": [
+    {
+      "fixture": "valid-shot-01-opening.json",
+      "expected": "pass",
+      "stage": null,
+      "errorCode": null,
+      "detail": "Shot 1 of The Last Drop, [0, 120) at 24 fps, 1080x1920: bench, chute@2 slab with two rails, basin@1 group with floor and four walls, bead@3 sphere waiting at v1 [-0.82, 0, 0.62] (fixture [-0.82, 0.62, 0]), flower@1 drooping with petalOpeningAngleDeg constant 0 on node:flower-hub. Locked-off wide camera at v1 [0, -3.4, 0.25] targeting [0, 0, 0]. All assetRefs resolve in the shot assetManifest, all materialRefs in materials, keyframes strictly increasing inside [0, 120)."
+    },
+    {
+      "fixture": "valid-shot-02-descent-contact.json",
+      "expected": "pass",
+      "stage": null,
+      "errorCode": null,
+      "detail": "Shot 2, [120, 240): bead location keyframes are the expected-poses.json bead path converted to v1 (x, -z_fixture, y_fixture), linear, frame 120 [-0.82, 0, 0.62] through contact frame 228 [0.62, 0, -0.56] (basin resting position) held to frame 239. Bead x increases strictly monotonically over [120, 228), preserving motion-ltr@1. Hard cut in from shot 1 at frame 120 is a between-shot boundary, not data inside this shot."
+    },
+    {
+      "fixture": "valid-shot-03-payoff-hold.json",
+      "expected": "pass",
+      "stage": null,
+      "errorCode": null,
+      "detail": "Shot 3, [240, 360): bead rests in the basin constant at [0.62, 0, -0.56]; petalOpeningAngleDeg on node:flower-hub follows expected-poses.json (240:0, 264:19, 288:38, 312:56, 335:74, 336:75, 359:75), so the bloom pose is held unchanged over the final hold [336, 360). Camera medium-close on the flower hub target [0.95, 0, 0.06] with the resting bead still in frame."
+    },
+    {
+      "fixture": "invalid-unknown-asset.json",
+      "expected": "fail",
+      "stage": "semantic-unknown-asset-ref",
+      "errorCode": "UNKNOWN_ASSET_REF",
+      "detail": "Shot 1 with node:bead assetRef mutated to bead@99. The manifest declares bead@3 only. Schema validation passes (bead@99 is a well-formed pinned ref); step 8 rejects it by exact-equality resolution. No other rule is violated."
+    },
+    {
+      "fixture": "invalid-unsupported-operation.json",
+      "expected": "fail",
+      "stage": "schema",
+      "errorCode": "UNSUPPORTED_OPERATION",
+      "detail": "Shot 1 plus node:unsupported with geometry shape metaball. metaball is outside the closed v1 primitive enum (box, cylinder, sphere, cone, plane, torus), so the geometry oneOf fails at the schema step and the error is classified UNSUPPORTED_OPERATION: geometry creation by metaball (or any mesh import, curve, text, modifier, or script-built mesh) is an operation v1 does not have."
+    },
+    {
+      "fixture": "invalid-out-of-range-keyframe.json",
+      "expected": "fail",
+      "stage": "semantic-keyframe-range",
+      "errorCode": "KEYFRAME_OUT_OF_RANGE",
+      "detail": "Shot 2 with one extra bead keyframe at frame 240, which equals endFrame and is therefore outside [120, 240). The frame is still strictly increasing after 239, so monotonicity (step 14) is not the failure; the range step 13 rejects it first and it is never clamped to 239."
+    },
+    {
+      "fixture": "invalid-arbitrary-script.json",
+      "expected": "fail",
+      "stage": "schema",
+      "errorCode": "ARBITRARY_SCRIPT_FORBIDDEN",
+      "detail": "Shot 1 with a script field (Blender Python text) added to node:bead. No v1 object admits a script field (additionalProperties: false on every fixed-shape object), and the schema-step classification reports the forbidden field name as ARBITRARY_SCRIPT_FORBIDDEN rather than generic SCHEMA_INVALID. Model output can never carry executable code into the renderer through this format."
+    }
+  ]
+}
