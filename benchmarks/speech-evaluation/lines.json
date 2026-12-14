@@ -1,0 +1,116 @@
+{
+  "schema": "slate.speech-evaluation-lines",
+  "schemaVersion": 1,
+  "description": "Representative dialogue corpus for SLA-34 (Kokoro-82M vs local fallback). Lines mirror the two Slate profiles in fixtures/last-drop/: the 15 s, 360-frame @ 24 fps short-film cut (The Last Drop) and the companion Input-to-Output Gauge Explainer. Frame windows use the fixture shot/edit timing (cuts at frames 120 and 240, contact at frame 228); available_ms = floor(frames * 1000 / fps), exactly as dialogue_timing.rs computes it. Voice fields mirror VoiceProfile in crates/slate-media/src/speech_adapter.rs (voice_id, model_revision, base_pitch_hz, speaking_rate_wpm, language); fallbackVoice is the macOS `say` voice used by --mode fallback on this host class. Kokoro voice_ids in kokoroVoice are the candidate mapping for --mode kokoro (documented v1.0 voicepacks, not synthesized here unless Kokoro is installed).",
+  "fps": 24,
+  "lines": [
+    {
+      "id": "narrator-01",
+      "file": "narrator-01.wav",
+      "speaker_id": "speaker:narrator",
+      "speaker_role": "narrator (explainer, calm)",
+      "profile": "explainer",
+      "text": "A cobalt bead waits above the chute, beside the gauge.",
+      "delivery": "calm explainer narration, even pace",
+      "language": "en-US",
+      "voiceProfile": {
+        "voice_id": "kokoro-af_heart",
+        "voice_revision": 1,
+        "model_revision": "kokoro-82m-v1.0",
+        "base_pitch_hz": 110,
+        "speaking_rate_wpm": 160,
+        "language": "en-US"
+      },
+      "kokoroVoice": "af_heart (American English, female)",
+      "fallbackVoice": "Samantha (English (US))",
+      "fallbackRateWpm": 160,
+      "targetWindow": {
+        "beat_id": "beat:shot-1-opening",
+        "allocatedRangeFrames": [0, 120],
+        "available_ms": 5000,
+        "note": "Shot 1 of both Last Drop cuts: frames [0, 120) at 24 fps."
+      }
+    },
+    {
+      "id": "character-urgent-01",
+      "file": "character-urgent-01.wav",
+      "speaker_id": "speaker:mara",
+      "speaker_role": "character (in-scene, urgent)",
+      "profile": "short-film",
+      "text": "It is rolling now. Move, move, move!",
+      "delivery": "urgent, raised pace, short clipped clauses",
+      "language": "en-US",
+      "voiceProfile": {
+        "voice_id": "kokoro-am_fenrir",
+        "voice_revision": 1,
+        "model_revision": "kokoro-82m-v1.0",
+        "base_pitch_hz": 165,
+        "speaking_rate_wpm": 210,
+        "language": "en-US"
+      },
+      "kokoroVoice": "am_fenrir (American English, male)",
+      "fallbackVoice": "Fred (English (US))",
+      "fallbackRateWpm": 210,
+      "targetWindow": {
+        "beat_id": "beat:shot-2-transfer",
+        "allocatedRangeFrames": [120, 168],
+        "available_ms": 2000,
+        "note": "First 48 frames of Shot 2 ([120, 240)) in The Last Drop: bead transfer beat before the frame-228 contact."
+      }
+    },
+    {
+      "id": "character-whisper-01",
+      "file": "character-whisper-01.wav",
+      "speaker_id": "speaker:mara",
+      "speaker_role": "character (in-scene, whispered)",
+      "profile": "short-film",
+      "text": "Shh, listen. Almost in the basin.",
+      "delivery": "whispered, slow, low energy; same speaker as character-urgent-01 must keep one voice identity in Slate",
+      "language": "en-US",
+      "voiceProfile": {
+        "voice_id": "kokoro-am_fenrir",
+        "voice_revision": 1,
+        "model_revision": "kokoro-82m-v1.0",
+        "base_pitch_hz": 165,
+        "speaking_rate_wpm": 140,
+        "language": "en-US"
+      },
+      "kokoroVoice": "am_fenrir (American English, male) at reduced rate/speed; Kokoro has no dedicated whisper voice in v1.0",
+      "fallbackVoice": "Whisper (English (US))",
+      "fallbackRateWpm": 140,
+      "targetWindow": {
+        "beat_id": "beat:shot-3-hold",
+        "allocatedRangeFrames": [240, 312],
+        "available_ms": 3000,
+        "note": "Shot 3 window ([240, 360)) in both cuts: gauge lit in the explainer, flower blooms in the story cut."
+      }
+    },
+    {
+      "id": "timing-tight-01",
+      "file": "timing-tight-01.wav",
+      "speaker_id": "speaker:narrator",
+      "speaker_role": "narrator (explainer, multi-clause, timing-tight)",
+      "profile": "explainer",
+      "text": "Input lands, the click sounds, and the amber segment lights.",
+      "delivery": "measured multi-clause line hurried to fit a tight 60-frame beat; the dialogue_timing.rs stress case",
+      "language": "en-GB",
+      "voiceProfile": {
+        "voice_id": "kokoro-bf_emma",
+        "voice_revision": 1,
+        "model_revision": "kokoro-82m-v1.0",
+        "base_pitch_hz": 120,
+        "speaking_rate_wpm": 215,
+        "language": "en-GB"
+      },
+      "kokoroVoice": "bf_emma (British English, female)",
+      "fallbackVoice": "Daniel (English (UK))",
+      "fallbackRateWpm": 215,
+      "targetWindow": {
+        "beat_id": "beat:contact-payoff",
+        "allocatedRangeFrames": [228, 288],
+        "available_ms": 2500,
+        "note": "60-frame beat starting at the frame-228 contact: deliberately tight for a three-clause line, to exercise bounded retiming (<=1.15 default, 1.25 hard) and NeedsShorterLine in dialogue_timing.rs."
+      }
+    }
+  ]
+}
