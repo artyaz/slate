@@ -128,11 +128,29 @@ attempt) immediately before the external adapter call (a
 still-`Preparing` claim can be released with
 `release_undispatched_claim` or safely reclaimed after lease expiry,
 with no reconciliation), validates the result with domain rules, and
-commits the checkpoint with optimistic concurrency. On recovery, when a
-claim was aborted or expired in `Preparing` before dispatch, the
-workflow releases any reservation made for that attempt
-(`settle_spend` to `Released`) so the held amount no longer counts
-against spend caps, and a retry under a new `AttemptId` reserves fresh.
+commits the checkpoint with optimistic concurrency. Both
+`try_claim_dispatch` and `mark_dispatched` are gated by the run
+lifecycle inside `RunStore`: the claim verifies, using its `run_id`
+argument for the run owning the key, and `mark_dispatched` re-verifies,
+using `lease.run_id`, that the owning `RunRecord` is
+`RunLifecycle::Active`. A run that is `Succeeded`, `Cancelled`,
+`ResumableStop`, or `OverageLatched` fails closed at claim time and
+again at dispatch time with
+`RunStoreError::RunNotDispatchable { run_id, state }` — no claim is
+granted to a terminal, paused, or cancelled run, and no adapter call
+follows a failed dispatch gate. On success the holder records the
+outcome with verified `output_artifacts`, which the store persists
+durably on the `AttemptRecord` atomically with the `Succeeded`
+transition; a crash between that update and `commit_checkpoint`
+recovers through `DispatchClaim::AlreadyCompleted` carrying those
+durable refs, finishes the checkpoint commit from them, and never
+redispatches. On recovery, when a claim was aborted or expired in
+`Preparing` before dispatch, `release_undispatched_claim` atomically
+releases both the claim and any `Reserved` reservation for
+`lease.attempt_id` to `Released` in the same transaction (expired
+`Preparing` reclaim does the same for the predecessor), so no held
+spend is orphaned against caps, and a retry under a new `AttemptId`
+reserves fresh.
 Split creates independent shot subjects. Join publishes only when every expected
 subject revision exists. On recovery it reconciles unknown paid outcomes by
 request key before any resubmission. It depends only on `slate-domain` and
@@ -151,11 +169,23 @@ cannot both dispatch paid work. The dispatch sequence is identical in
 both documents: `try_claim_dispatch` (`Preparing`) -> `record_attempt`
 (durable attempt intent) -> `reserve_spend` (keyed by `attempt_id`) ->
 `mark_dispatched` (verifies an active reservation) -> external adapter
-call. `mark_dispatched` flips `Preparing` to
+call. `try_claim_dispatch` and `mark_dispatched` each atomically
+verify inside the store that the owning run (`run_id` argument at
+claim time, `lease.run_id` at dispatch time) is
+`RunLifecycle::Active`, failing closed with
+`RunStoreError::RunNotDispatchable { run_id, state }` for `Succeeded`,
+`Cancelled`, `ResumableStop`, or `OverageLatched` runs.
+`mark_dispatched` flips `Preparing` to
 `Dispatched` atomically right before dispatch; `release_undispatched_claim`
-succeeds only while still `Preparing`, and recovery releases any
-reservation whose claim was aborted or expired in `Preparing` before
-dispatch, spend reservations are keyed per
+succeeds only while still `Preparing`, and in that same transaction
+atomically transitions any `Reserved` reservation for
+`lease.attempt_id` to `Released` (expired `Preparing` reclaim does
+the same for the predecessor), so a pre-dispatch failure never leaves
+spend held. A succeeded attempt's verified `output_artifacts` are
+persisted on the `AttemptRecord` atomically with the `Succeeded`
+transition and returned on `DispatchClaim::AlreadyCompleted`, so
+recovery finishes `commit_checkpoint` from the durable refs.
+Spend reservations are keyed per
 `AttemptId` (each retry reserves fresh; `mark_dispatched` requires an active
 reservation for the attempt), unknown outcomes are resolved durably through
 `reconcile_unknown_attempt`, and spend settlement is an idempotent transition
@@ -187,8 +217,9 @@ the authoritative run record from `RunStore` itself
 (`RunStore::load_run(&request.run_id)`), builds the `RunScope`
 internally from that loaded record, and checks the record's project
 directly — no caller-supplied `RunRecord` or `RunScope` is ever
-accepted (`RunScope` has no public constructor; a forged record proves
-nothing because the helper never looks at one):
+accepted (`RunScope` has no public constructor — only the
+`pub(crate)` `RunScope::from_loaded_record` inside `slate-ports`; a
+forged record proves nothing because the helper never looks at one):
 `request.run_id` must equal the loaded record's `run_id` and
 `request.context.project_id` must equal the loaded record's
 `project_id`, the
