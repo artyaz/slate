@@ -11,6 +11,7 @@ pub mod context_provider;
 pub mod policy;
 pub mod role_runner;
 pub mod skill_loader;
+pub mod skill_proposals;
 pub mod versioned_registry;
 
 pub use adk_runner::{
@@ -28,6 +29,12 @@ pub use role_runner::OfflineRecordedRoleRunner;
 pub use skill_loader::{
     canonical_skill_content_hash, canonicalize_skill_package, validate_skill_package,
     InMemorySkillRegistry, SUPPORTED_CAPABILITIES,
+};
+pub use skill_proposals::{
+    candidate_package_to_raw_json, replay_candidate_in_isolation, CandidateReplayHarness,
+    CandidateReplayReport, CapabilityVerdict, IsolatedReplaySnapshot, ProposalError,
+    ProposalExample, ProposalId, ProposalResult, ProposalStatus, RunSkillSnapshot, SkillProposal,
+    SkillProposalDraft, SkillProposalStore,
 };
 pub use versioned_registry::{
     canonical_json_string, load_package_file, load_package_str, RevisionKind, SkillRevisionRecord,
