@@ -6,6 +6,7 @@
 
 pub mod animatic;
 pub mod audio_mixer;
+pub mod benchmark_renderer;
 pub mod blender_compiler;
 pub mod dialogue_timing;
 pub mod export_verifier;
@@ -36,6 +37,22 @@ pub use audio_mixer::{
     DEFAULT_MAX_RESAMPLED_SAMPLES, DEFAULT_MUSIC_DUCK_DB, DEFAULT_OUTPUT_CHANNELS,
     DEFAULT_RELEASE_MS, DEFAULT_SAMPLE_RATE_HZ, DEFAULT_SFX_DUCK_DB, MAX_RESAMPLED_SECONDS,
     MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ, MIX_STAGE,
+};
+pub use benchmark_renderer::{
+    benchmark_shot_id_for_frame, build_contact_sheet, build_last_drop_shots,
+    build_last_drop_shots_at_resolution, compare_benchmark_runs, decode_rgb_png, encode_rgb_png,
+    expected_bead_position_fixture, expected_petal_angle_deg,
+    run_interrupted_and_recovered_benchmark, run_three_shot_benchmark,
+    run_three_shot_benchmark_with_shots, validate_benchmark_frame_ordering, verify_benchmark_poses,
+    BenchmarkConfig, BenchmarkError, BenchmarkFrame, BenchmarkFrameRenderer, BenchmarkRunReport,
+    CompiledBenchmarkShot, ContactSheetArtifact, FrameComparisonReport, InMemoryArtifactStore,
+    InterruptingFrameRenderer, PoseVerificationReport, RecoveredBenchmarkReport,
+    BENCHMARK_CONTACT_FRAME, BENCHMARK_CONTACT_SHEET_COLUMNS, BENCHMARK_CONTACT_SHEET_FRAMES,
+    BENCHMARK_CONTACT_SHEET_GAP_PX, BENCHMARK_CONTACT_SHEET_MAX_TILE_WIDTH_PX,
+    BENCHMARK_CONTACT_SHEET_ROWS, BENCHMARK_CUT_FRAMES, BENCHMARK_FPS, BENCHMARK_HOLD_START_FRAME,
+    BENCHMARK_PETAL_TOLERANCE_DEG, BENCHMARK_POSITION_TOLERANCE,
+    BENCHMARK_RESTING_POSITION_FIXTURE, BENCHMARK_TARGET_HEIGHT_PX, BENCHMARK_TARGET_WIDTH_PX,
+    BENCHMARK_TOTAL_FRAMES, MAX_BENCHMARK_DIMENSION_PX, MAX_BENCHMARK_FRAME_PIXELS,
 };
 pub use blender_compiler::{
     blender_camera_name, blender_light_name, blender_material_name, blender_mesh_name,
