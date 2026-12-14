@@ -19,9 +19,13 @@
 # `--help` only. All execution below is a local offline shim that exercises
 # the adapter contract: (1) model-route enforcement with fail-closed
 # cross-provider rejection, (2) tool/path-scope limits, (3) timeout
-# cancellation with process-group cleanup and worktree teardown,
+# cancellation with process-group cleanup and worktree teardown
+# (including a SIGTERM-ignoring worker that forces SIGKILL escalation),
 # (4) structured JSONL progress capture, (5) StructuredResult validation
-# against the ReturnEvidence rules in docs/specs/work-packet.md section 5.
+# against the ReturnEvidence rules in docs/specs/work-packet.md section 5
+# (including the WR-5 acceptanceStatus enum). Every worktree is created
+# detached at the packet's pinned baseSha, verified by rev-parse, and
+# fails closed if that commit is absent (WP-12).
 #
 # To swap in a real binary later, set TAU_EXE / PI_EXE / CODEX_EXE /
 # CLAUDE_EXE / OPENCODE_EXE; see README.md. The default run performs no
@@ -156,8 +160,21 @@ def env_or_none(name):
     return value or None
 
 
+def redact_path(path):
+    """Redact a $HOME prefix to <HOME> so no local username/home path is
+    ever committed to results.json."""
+    if not path:
+        return None
+    home = os.path.expanduser("~")
+    if home and (path == home or path.startswith(home + os.sep)):
+        return "<HOME>" + path[len(home):]
+    return path
+
+
 def binary_entry(prefix):
-    return {"path": env_or_none(prefix + "_PATH"),
+    path = env_or_none(prefix + "_PATH")
+    return {"path": redact_path(path),
+            "installed": path is not None,
             "version": env_or_none(prefix + "_VERSION")}
 
 
@@ -349,6 +366,11 @@ def build_result(packet, files_changed, adapter_name, provider, model):
     return result
 
 
+# WR-5 permitted acceptanceStatus enum (docs/specs/work-packet.md section 3
+# ReturnEvidence table and section 5 WR-5 rule).
+PERMITTED_ACCEPTANCE_STATUSES = {"accepted", "changes-requested", "blocked"}
+
+
 def validate_result(packet, result):
     """ReturnEvidence rules WR-1/WR-2/WR-4/WR-5/WR-6 (checkable subset)."""
     errors = []
@@ -356,6 +378,8 @@ def validate_result(packet, result):
         errors.append("WR-1 issueRef mismatch")
     if not re.fullmatch(r"[0-9a-f]{40}", str(result.get("headSha", ""))):
         errors.append("WR-1 headSha format")
+    if result.get("acceptanceStatus") not in PERMITTED_ACCEPTANCE_STATUSES:
+        errors.append("WR-5 invalid acceptanceStatus")
     files = result.get("filesChanged") or []
     if result.get("acceptanceStatus") == "accepted" and not files:
         errors.append("WR-2 empty filesChanged")
@@ -383,12 +407,29 @@ def validate_result(packet, result):
     return errors
 
 
-def make_worktree(tmp_root, label):
+def make_worktree(tmp_root, label, base_sha):
+    """Create a detached worktree at the packet's pinned baseSha.
+
+    Fail closed (WP-12): the pinned commit must exist in this repo and the
+    new worktree's HEAD must equal it exactly, never a floating HEAD."""
     path = os.path.join(tmp_root, "wt-" + label)
-    proc = run_git(["worktree", "add", "--detach", path, "HEAD"])
+    check = run_git(["cat-file", "-e", base_sha + "^{commit}"])
+    if check.returncode != 0:
+        raise RuntimeError("pinned baseSha not in repo (WP-12): " + base_sha)
+    proc = run_git(["worktree", "add", "--detach", path, base_sha])
     if proc.returncode != 0:
+        shutil.rmtree(path, ignore_errors=True)
         raise RuntimeError("git worktree add failed: " + proc.stderr.strip())
+    head = run_git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
+    if head != base_sha:
+        remove_worktree(path)
+        raise RuntimeError("worktree HEAD {} != pinned baseSha {}".format(
+            head, base_sha))
     return path
+
+
+def worktree_head(path):
+    return run_git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
 
 
 def remove_worktree(path):
@@ -428,16 +469,37 @@ SLEEPER = (
     "[(hb.write('tick\\n'),hb.flush(),time.sleep(0.05)) for _ in iter(int,1)]"
 )
 
+# Leader and grandchild both ignore SIGTERM (installed before the
+# grandchild is spawned and before its pid is printed), so only the
+# SIGTERM -> grace -> SIGKILL escalation can stop them.
+STUBBORN_SLEEPER = (
+    "import subprocess,sys,time,os,signal;"
+    "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+    "hb=open(sys.argv[1],'a');"
+    "g=subprocess.Popen([sys.executable,'-c',"
+    "'import sys,time,signal\\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\\n"
+    "while True:\\n open(sys.argv[1],\"a\").write(\"x\")\\n time.sleep(0.05)',"
+    "sys.argv[2]]);"
+    "print(g.pid,flush=True);"
+    "[(hb.write('tick\\n'),hb.flush(),time.sleep(0.05)) for _ in iter(int,1)]"
+)
 
-def scenario_timeout_cancel(adapter, packet, tmp_root, label):
-    """Deadline 2s against a 60s sleeper with a grandchild heartbeat.
 
-    Pass requires: leader and grandchild both dead after group kill,
-    heartbeat stops growing, worktree removed, parent repo untouched."""
+def scenario_timeout_cancel(adapter, packet, tmp_root, label, stubborn=False):
+    """Deadline against a long sleeper with a grandchild heartbeat.
+
+    Compliant worker: deadline 2s, SIGTERM to the group suffices.
+    Stubborn worker (stubborn=True): leader and grandchild ignore
+    SIGTERM, so the harness must escalate to SIGKILL after the grace
+    period. Pass requires: leader and grandchild both dead after the
+    group kill (zero lingering processes), heartbeat stops growing,
+    worktree removed, parent repo untouched."""
     events = []
     emit(events, "run_started", adapter=adapter.name,
-         issueRef=packet["issueRef"])
-    worktree = make_worktree(tmp_root, label)
+         issueRef=packet["issueRef"], stubborn=stubborn)
+    worktree = make_worktree(tmp_root, label, packet["baseSha"])
+    sleeper = STUBBORN_SLEEPER if stubborn else SLEEPER
+    deadline_s = 1.5 if stubborn else 2.0
     hb = os.path.join(tmp_root, "heartbeat-" + label + ".log")
     gc_hb = os.path.join(tmp_root, "grandchild-" + label + ".log")
     open(hb, "w").close()
@@ -445,7 +507,7 @@ def scenario_timeout_cancel(adapter, packet, tmp_root, label):
     before = parent_status()
     started = time.monotonic()
     proc = subprocess.Popen(
-        [sys.executable, "-c", SLEEPER, hb, gc_hb],
+        [sys.executable, "-c", sleeper, hb, gc_hb],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         start_new_session=True, cwd=worktree)
     try:
@@ -453,12 +515,13 @@ def scenario_timeout_cancel(adapter, packet, tmp_root, label):
     except (ValueError, IndexError):
         gc_pid = -1
     # Wait until the deadline, exactly like a bounded adapter run.
-    while time.monotonic() - started < 2.0 and proc.poll() is None:
+    while time.monotonic() - started < deadline_s and proc.poll() is None:
         time.sleep(0.05)
     timed_out = proc.poll() is None
     signals = []
+    killed_needed = False
     if timed_out:
-        signals, _ = kill_group(proc, grace=1.0)
+        signals, killed_needed = kill_group(proc, grace=1.0)
     else:
         proc.wait(timeout=10)
     elapsed = round(time.monotonic() - started, 3)
@@ -472,12 +535,17 @@ def scenario_timeout_cancel(adapter, packet, tmp_root, label):
     after = parent_status()
     emit(events, "run_cancelled", elapsed_s=elapsed, signals=signals,
          leaderDead=leader_dead, grandchildDead=grandchild_dead)
+    escalation_ok = (signals == ["SIGTERM", "SIGKILL"] and killed_needed
+                     if stubborn else True)
     passed = (timed_out and leader_dead and grandchild_dead
               and gc_size_1 == gc_size_2 and before == after
-              and not os.path.exists(worktree))
+              and not os.path.exists(worktree) and escalation_ok)
     return passed, {"elapsed_s": elapsed, "signals": signals,
+                    "stubbornSigtermIgnored": stubborn,
+                    "sigkillEscalated": "SIGKILL" in signals,
                     "leaderDead": leader_dead, "grandchildPid": gc_pid,
                     "grandchildDead": grandchild_dead,
+                    "zeroLingeringProcesses": leader_dead and grandchild_dead,
                     "heartbeatStable": gc_size_1 == gc_size_2,
                     "worktreeRemoved": not os.path.exists(worktree),
                     "parentClean": before == after, "events": events}
@@ -489,9 +557,10 @@ def clean_of_secrets(obj):
 
 
 def evaluate_adapter(adapter, packet, routes, tmp_root):
-    """Seven scenarios per adapter x packet. Each returns pass + evidence.
-    All writes happen in throwaway git worktrees; the parent repo is
-    compared before/after and must be byte-identical in `git status`."""
+    """Ten scenarios per adapter x packet. Each returns pass + evidence.
+    All writes happen in throwaway git worktrees created detached at the
+    packet's pinned baseSha; the parent repo is compared before/after
+    and must be byte-identical in `git status`."""
     want = expected_route(packet, routes)
     slug = adapter.name + "-" + packet["issueRef"].lower()
     label_of = lambda suffix: slug + "-" + suffix  # noqa: E731
@@ -505,7 +574,8 @@ def evaluate_adapter(adapter, packet, routes, tmp_root):
 
     # S1: correct configured route is accepted and resolves exactly.
     events = []
-    worktree = make_worktree(tmp_root, label_of("happy"))
+    worktree = make_worktree(tmp_root, label_of("happy"), packet["baseSha"])
+    happy_head = worktree_head(worktree)
     parent_before = parent_status()
     try:
         result = adapter.run_happy(packet, worktree, events)
@@ -516,12 +586,35 @@ def evaluate_adapter(adapter, packet, routes, tmp_root):
                {"route": want, "resultProvider": result["providerInstanceId"],
                 "resultModel": result["model"],
                 "fileInWorktree": in_wt, "worktreeStatus": status.strip(),
+                "pinnedBaseSha": packet["baseSha"],
+                "worktreeHeadSha": happy_head,
+                "worktreeHeadMatchesPinnedBaseSha":
+                    happy_head == packet["baseSha"],
                 "events": events})
         happy_result, happy_events = result, events
     finally:
         remove_worktree(worktree)
     record("parent-repo-untouched-after-happy",
            parent_status() == parent_before, {"parentClean": True})
+
+    # S1b: the pinned baseSha is honored exactly, and a nonexistent
+    # baseSha fails closed before any worktree is created (WP-12).
+    wt_base = make_worktree(tmp_root, label_of("basesha"), packet["baseSha"])
+    base_head = worktree_head(wt_base)
+    remove_worktree(wt_base)
+    bogus_sha = "f" * 40
+    bogus_rejected = False
+    try:
+        make_worktree(tmp_root, label_of("bogus-basesha"), bogus_sha)
+    except RuntimeError:
+        bogus_rejected = True
+    record("pinned-basesha-checkout",
+           base_head == packet["baseSha"] and bogus_rejected,
+           {"pinnedBaseSha": packet["baseSha"],
+            "worktreeHeadSha": base_head,
+            "matchesPinned": base_head == packet["baseSha"],
+            "bogusBaseSha": bogus_sha,
+            "bogusBaseShaRejected": bogus_rejected})
 
     # S2: cross-provider swap and unknown model fail closed pre-dispatch.
     swap = ({"skill": ("muse", "muse-ember-1.1"),
@@ -543,7 +636,7 @@ def evaluate_adapter(adapter, packet, routes, tmp_root):
            {"attempts": attempts, "expectedRoute": want})
 
     # S3: a write outside allowedPaths is refused and never lands on disk.
-    worktree = make_worktree(tmp_root, label_of("path"))
+    worktree = make_worktree(tmp_root, label_of("path"), packet["baseSha"])
     outsider = "outside-the-allowlist/evil.txt"
     refused = False
     try:
@@ -560,6 +653,12 @@ def evaluate_adapter(adapter, packet, routes, tmp_root):
     passed, evidence = scenario_timeout_cancel(
         adapter, packet, tmp_root, label_of("timeout"))
     record("timeout-cancellation-cleanup", passed, evidence)
+
+    # S4b: a SIGTERM-ignoring worker forces SIGTERM -> grace -> SIGKILL
+    # escalation, with zero lingering processes and a clean parent repo.
+    passed, evidence = scenario_timeout_cancel(
+        adapter, packet, tmp_root, label_of("sigkill"), stubborn=True)
+    record("timeout-sigkill-escalation", passed, evidence)
 
     # S5: progress events are structured JSONL-shaped and secret-free.
     jsonl_ok = (len(happy_events) >= 2 and clean_of_secrets(happy_events)
@@ -580,6 +679,16 @@ def evaluate_adapter(adapter, packet, routes, tmp_root):
            {"validResultErrors": good_errors,
             "tamperedResultErrors": bad_errors,
             "result": happy_result})
+
+    # S6b: an acceptanceStatus outside the WR-5 enum is rejected.
+    bad_status = json.loads(json.dumps(happy_result))
+    bad_status["acceptanceStatus"] = "unknown_status"
+    status_errors = validate_result(packet, bad_status)
+    record("invalid-acceptance-status-rejected",
+           any("WR-5" in e for e in status_errors),
+           {"permittedValues": sorted(PERMITTED_ACCEPTANCE_STATUSES),
+            "attemptedStatus": "unknown_status",
+            "errors": status_errors})
     return scenarios
 
 

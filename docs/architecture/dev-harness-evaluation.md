@@ -49,7 +49,9 @@ Both packets pass the schema plus semantic rules WP-1…WP-12
 adapter reuses. Return validation reuses WR-1…WR-6: the orchestrator
 recomputes `filesChanged` with
 `git diff --no-renames --name-only <baseSha>..<headSha>` and requires
-every entry inside `allowedPaths` (WR-2/WR-3). The benchmark's offline
+every entry inside `allowedPaths` (WR-2/WR-3), and rejects any
+`acceptanceStatus` outside the WR-5 enum (`accepted`,
+`changes-requested`, `blocked`). The benchmark's offline
 shim writes one deterministic in-scope file per packet inside a
 throwaway worktree; it verifies *where* work landed and how the run
 was bounded and reported, never model quality.
@@ -69,8 +71,9 @@ assumes **no** cross-provider model compatibility anywhere.
 
 The Tau candidate is the `tau` coding harness and its Pi family.
 Observed on the recording host (Apple M4-class, macOS 27.2.1 arm64,
-Python 3.9.6, git 2.50.1): **`tau` absent** (`path: null` in
-`results.json`); **`pi` 1.5.2 present** at `~/.local/bin/pi`.
+Python 3.9.6, git 2.50.1): **`tau` absent** (`path: null`,
+`installed: false` in `results.json`); **`pi` 1.5.2 present** at
+`~/.local/bin/pi` (recorded as `<HOME>/.local/bin/pi`).
 
 Inspected `pi --help` surface (Pi 1.5.2): non-interactive
 `--print`/`-p`; output `--mode text|json|rpc`; model selection via
@@ -137,18 +140,41 @@ Command: `./benchmarks/dev-harnesses/run-eval.sh` (see the benchmark
 `gemini: null`, `opencode: v2.3.0`. Mode is `offline-shim` with
 `liveDispatch: false`; no network calls and no credential reads occur.
 
-All **28 scenarios passed (28/28)**: seven per adapter × packet —
-model-route accept, parent-repo-untouched, model-route reject
-(cross-provider swap, unknown model, unknown provider instance),
-tool/path-limit refusal, timeout-cancellation cleanup, progress
-JSONL capture, and structured-result validation (valid result
-accepted; tampered `filesChanged` rejected). Representative observed
-evidence from `results.json`:
+All **40 scenarios passed (40/40)**: ten per adapter × packet —
+model-route accept, parent-repo-untouched, pinned-`baseSha` checkout,
+model-route reject (cross-provider swap, unknown model, unknown
+provider instance), tool/path-limit refusal, timeout-cancellation
+cleanup, timeout SIGKILL escalation, progress JSONL capture,
+structured-result validation (valid result accepted; tampered
+`filesChanged` rejected), and invalid-`acceptanceStatus` rejection.
+Binary paths in `results.json` are recorded with any `$HOME` prefix
+redacted to `<HOME>` (plus an `installed` flag), so no local username
+or home path is committed. Representative observed evidence from
+`results.json`:
 
 - SLA-35 + `tau-adapter` timeout: deadline 2 s against a sleeper with
-  a grandchild heartbeat; elapsed 2.034 s, signals `[SIGTERM]`
+  a grandchild heartbeat; elapsed about 2.0 s, signals `[SIGTERM]`
   (process group), leader dead, grandchild dead, heartbeat stable,
   worktree removed, parent repo clean.
+- SIGKILL escalation (all four adapter × packet combinations): the
+  worker and its grandchild both ignore `SIGTERM`, so the harness
+  records signals `[SIGTERM, SIGKILL]`
+  (`sigkillEscalated: true`, `stubbornSigtermIgnored: true`), with
+  zero lingering processes (`zeroLingeringProcesses: true`), a stable
+  grandchild heartbeat, the worktree removed, and the parent repo
+  clean.
+- Pinned `baseSha` (all four combinations): every worktree is created
+  detached at the packet's pinned
+  `baseSha` (`2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c`, the
+  repository's initial commit) and `git rev-parse HEAD` in the
+  worktree equals that SHA exactly (`matchesPinned: true`); a bogus
+  `baseSha` (`ffffffff…`, 40 hex) is rejected fail-closed before any
+  worktree is created (WP-12).
+- Invalid `acceptanceStatus` (all four combinations): a result with
+  `acceptanceStatus: "unknown_status"` is rejected with
+  `WR-5 invalid acceptanceStatus`; the permitted enum is exactly
+  `accepted`, `changes-requested`, `blocked`
+  (`docs/specs/work-packet.md` §3/§5).
 - SLA-33 + `subprocess-worktree-adapter`: the Muse Ember pairing is
   rejected `ROUTE_UNAVAILABLE` for the skill packet, and the GPT
   Astra pairing is rejected for the implementation packet — the
@@ -227,7 +253,7 @@ opt-in live check per backend and route.
 
 These incompatibilities block *live dispatch*, not adoption of the
 adapter pattern: the offline contract paths (both packets, both
-adapters, all seven scenarios) pass, and the subprocess-worktree
+adapters, all ten scenarios) pass, and the subprocess-worktree
 implementation runs on binaries already present for its mechanics
 (process groups, worktrees, JSONL) once a route's binary+model pair
 is live-verified.
@@ -263,7 +289,13 @@ passes, mirroring `dev-model-routes.md` §4 and WP-1…WP-12):
 3. Snapshot parent `git status`; create the worker branch worktree
    detached at `packet.baseSha`
    (`git worktree add --detach <tmp> <baseSha>`), cwd for all child
-   work set to that worktree.
+   work set to that worktree. Verify fail-closed (WP-12): the pinned
+   commit must exist (`git cat-file -e <baseSha>^{commit}` — a missing
+   `baseSha` rejects before any worktree is created) and
+   `git rev-parse HEAD` inside the new worktree must equal
+   `packet.baseSha` exactly; a floating `HEAD` is never substituted
+   for the pin. The benchmark records both SHAs and
+   `matchesPinned` per scenario (§3).
 4. Spawn the backend in its own session/process group
    (`start_new_session`), stdin from the packet-derived prompt file,
    stdout/stderr captured (bounded). Per-backend argv:
@@ -279,7 +311,10 @@ passes, mirroring `dev-model-routes.md` §4 and WP-1…WP-12):
    dropping any secret-shaped substrings. Enforce the deadline:
    SIGTERM the process group, grace period, then SIGKILL the group;
    wait until leader *and* grandchildren are dead before touching
-   the worktree (benchmark §3 proves this teardown locally).
+   the worktree (benchmark §3 proves this teardown locally, including
+   a SIGTERM-ignoring worker and grandchild that survive SIGTERM and
+   are stopped only by the SIGKILL escalation, leaving zero lingering
+   processes).
 6. After exit/kill: verify the parent repo status is unchanged,
    recompute `filesChanged` from git, check WR-2 containment for
    every path (including both sides of any rename, per WR-3), and
@@ -339,7 +374,7 @@ live-probe change, not a redesign.
 ```bash
 ./benchmarks/dev-harnesses/run-eval.sh
 # [eval] host: tau=absent pi=... codex=absent claude=... gemini=absent opencode=...
-# [eval] scenarios passed 28/28; wrote .../benchmarks/dev-harnesses/results.json
+# [eval] scenarios passed 40/40; wrote .../benchmarks/dev-harnesses/results.json
 
 python3 -m json.tool benchmarks/dev-harnesses/results.json > /dev/null  # clean
 

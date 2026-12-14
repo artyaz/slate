@@ -33,15 +33,20 @@ Each packet goes through two adapters:
 - `subprocess-worktree-adapter` — generic non-interactive CLI subprocess
   in an isolated `git worktree` (Codex CLI / Claude Code / OpenCode shape)
 
-Seven scenarios per adapter × packet (28 total), exercising the five
+Ten scenarios per adapter × packet (40 total), exercising the five
 required dimensions: (1) model-route accept with exact configured
 provider+model, (2) cross-provider/unknown-model rejection fail-closed,
 (3) tool/path-scope refusal, (4) timeout cancellation with
-SIGTERM→SIGKILL process-group cleanup and worktree teardown,
+SIGTERM→SIGKILL process-group cleanup and worktree teardown
+(including a SIGTERM-ignoring worker that forces SIGKILL escalation),
 (5) structured JSONL progress capture (secret-free) and structured
-`ReturnEvidence` validation (WR-1/2/4/5/6). All writes happen in
+`ReturnEvidence` validation (WR-1/2/4/5/6, including WR-5
+`acceptanceStatus` enum rejection). Every worktree is created detached
+at the packet's pinned `baseSha` and verified with `git rev-parse HEAD`
+(fail-closed if the pin is absent, WP-12). All writes happen in
 throwaway worktrees under a temp directory; the parent repo's
-`git status` is compared before and after.
+`git status` is compared before and after. Binary paths are recorded
+in `results.json` with any `$HOME` prefix redacted to `<HOME>`.
 
 Output: `results.json` with host facts, the observed binary inventory,
 per-scenario pass/fail evidence, and a summary. Exit code is non-zero
@@ -50,8 +55,9 @@ if any scenario fails.
 ## Swapping in a real binary
 
 Set any of `TAU_EXE`, `PI_EXE`, `CODEX_EXE`, `CLAUDE_EXE`,
-`OPENCODE_EXE` to an explicit path. The probe records that exact path
-and its version line in `results.json`. This benchmark still performs
+`OPENCODE_EXE` to an explicit path. The probe records that path (with
+any `$HOME` prefix redacted to `<HOME>`, plus `installed: true`) and
+its version line in `results.json`. This benchmark still performs
 **no live dispatch**: proving a live model route works is an opt-in
 live check (see the ADR's limits), never part of the offline run.
 A future live runner behind the same `DevHarnessAdapter` contract

@@ -11,26 +11,32 @@
   "binaries": {
     "tau": {
       "path": null,
+      "installed": false,
       "version": null
     },
     "pi": {
-      "path": "/Users/artemchmylenko/.local/bin/pi",
+      "path": "<HOME>/.local/bin/pi",
+      "installed": true,
       "version": "1.5.2"
     },
     "codex": {
       "path": null,
+      "installed": false,
       "version": null
     },
     "claude": {
-      "path": "/Users/artemchmylenko/.local/bin/claude",
+      "path": "<HOME>/.local/bin/claude",
+      "installed": true,
       "version": "2.1.325 (Claude Code)"
     },
     "gemini": {
       "path": null,
+      "installed": false,
       "version": null
     },
     "opencode": {
-      "path": "/Users/artemchmylenko/.local/bin/opencode",
+      "path": "<HOME>/.local/bin/opencode",
+      "installed": true,
       "version": "opencode v2.3.0"
     }
   },
@@ -86,18 +92,21 @@
         "resultProvider": "muse",
         "resultModel": "muse-ember-1.1",
         "fileInWorktree": true,
-        "worktreeStatus": "?? crates/domain/",
+        "worktreeStatus": "?? crates/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
         "events": [
           {
             "event": "route_check",
-            "ts": 1797250429.103,
+            "ts": 1797251510.41,
             "providerInstanceId": "muse",
             "model": "muse-ember-1.1",
             "role": "implementer"
           },
           {
             "event": "file_written",
-            "ts": 1797250429.104,
+            "ts": 1797251510.414,
             "path": "crates/domain/src/run_store.rs"
           }
         ]
@@ -111,6 +120,20 @@
       "pass": true,
       "evidence": {
         "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
       }
     },
     {
@@ -168,29 +191,76 @@
       "workType": "implementation",
       "pass": true,
       "evidence": {
-        "elapsed_s": 2.034,
+        "elapsed_s": 2.052,
         "signals": [
           "SIGTERM"
         ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
         "leaderDead": true,
-        "grandchildPid": 99171,
+        "grandchildPid": 38964,
         "grandchildDead": true,
+        "zeroLingeringProcesses": true,
         "heartbeatStable": true,
         "worktreeRemoved": true,
         "parentClean": true,
         "events": [
           {
             "event": "run_started",
-            "ts": 1797250429.401,
+            "ts": 1797251510.656,
             "adapter": "tau-adapter",
-            "issueRef": "SLA-35"
+            "issueRef": "SLA-35",
+            "stubborn": false
           },
           {
             "event": "run_cancelled",
-            "ts": 1797250432.522,
-            "elapsed_s": 2.034,
+            "ts": 1797251513.655,
+            "elapsed_s": 2.052,
             "signals": [
               "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.543,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39060,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251513.655,
+            "adapter": "tau-adapter",
+            "issueRef": "SLA-35",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251517.131,
+            "elapsed_s": 2.543,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
             ],
             "leaderDead": true,
             "grandchildDead": true
@@ -252,6 +322,24 @@
       }
     },
     {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
+      }
+    },
+    {
       "id": "model-route-accept",
       "adapter": "tau-adapter",
       "issueRef": "SLA-33",
@@ -267,18 +355,21 @@
         "resultProvider": "codex",
         "resultModel": "gpt-6.3-astra",
         "fileInWorktree": true,
-        "worktreeStatus": "M skills/creative-director/skill.json",
+        "worktreeStatus": "?? skills/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
         "events": [
           {
             "event": "route_check",
-            "ts": 1797250432.743,
+            "ts": 1797251517.18,
             "providerInstanceId": "codex",
             "model": "gpt-6.3-astra",
             "role": "skill_author"
           },
           {
             "event": "file_written",
-            "ts": 1797250432.744,
+            "ts": 1797251517.181,
             "path": "skills/creative-director/skill.json"
           }
         ]
@@ -292,6 +383,20 @@
       "pass": true,
       "evidence": {
         "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
       }
     },
     {
@@ -348,29 +453,76 @@
       "workType": "skill",
       "pass": true,
       "evidence": {
-        "elapsed_s": 2.037,
+        "elapsed_s": 2.046,
         "signals": [
           "SIGTERM"
         ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
         "leaderDead": true,
-        "grandchildPid": 99330,
+        "grandchildPid": 39152,
         "grandchildDead": true,
+        "zeroLingeringProcesses": true,
         "heartbeatStable": true,
         "worktreeRemoved": true,
         "parentClean": true,
         "events": [
           {
             "event": "run_started",
-            "ts": 1797250433.335,
+            "ts": 1797251517.377,
             "adapter": "tau-adapter",
-            "issueRef": "SLA-33"
+            "issueRef": "SLA-33",
+            "stubborn": false
           },
           {
             "event": "run_cancelled",
-            "ts": 1797250436.476,
-            "elapsed_s": 2.037,
+            "ts": 1797251520.311,
+            "elapsed_s": 2.046,
             "signals": [
               "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.539,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39170,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251520.311,
+            "adapter": "tau-adapter",
+            "issueRef": "SLA-33",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251523.802,
+            "elapsed_s": 2.539,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
             ],
             "leaderDead": true,
             "grandchildDead": true
@@ -454,6 +606,24 @@
             "reject-reversal"
           ]
         }
+      }
+    },
+    {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
       }
     },
     {
@@ -472,18 +642,21 @@
         "resultProvider": "muse",
         "resultModel": "muse-ember-1.1",
         "fileInWorktree": true,
-        "worktreeStatus": "?? crates/domain/",
+        "worktreeStatus": "?? crates/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
         "events": [
           {
             "event": "route_check",
-            "ts": 1797250436.621,
+            "ts": 1797251524.014,
             "providerInstanceId": "muse",
             "model": "muse-ember-1.1",
             "role": "implementer"
           },
           {
             "event": "file_written",
-            "ts": 1797250436.621,
+            "ts": 1797251524.035,
             "path": "crates/domain/src/run_store.rs"
           }
         ]
@@ -497,6 +670,20 @@
       "pass": true,
       "evidence": {
         "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
       }
     },
     {
@@ -554,29 +741,76 @@
       "workType": "implementation",
       "pass": true,
       "evidence": {
-        "elapsed_s": 2.005,
+        "elapsed_s": 2.03,
         "signals": [
           "SIGTERM"
         ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
         "leaderDead": true,
-        "grandchildPid": 99516,
+        "grandchildPid": 39206,
         "grandchildDead": true,
+        "zeroLingeringProcesses": true,
         "heartbeatStable": true,
         "worktreeRemoved": true,
         "parentClean": true,
         "events": [
           {
             "event": "run_started",
-            "ts": 1797250437.147,
+            "ts": 1797251524.727,
             "adapter": "subprocess-worktree-adapter",
-            "issueRef": "SLA-35"
+            "issueRef": "SLA-35",
+            "stubborn": false
           },
           {
             "event": "run_cancelled",
-            "ts": 1797250440.263,
-            "elapsed_s": 2.005,
+            "ts": 1797251527.879,
+            "elapsed_s": 2.03,
             "signals": [
               "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.527,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39217,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251527.879,
+            "adapter": "subprocess-worktree-adapter",
+            "issueRef": "SLA-35",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251531.48,
+            "elapsed_s": 2.527,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
             ],
             "leaderDead": true,
             "grandchildDead": true
@@ -638,6 +872,24 @@
       }
     },
     {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
+      }
+    },
+    {
       "id": "model-route-accept",
       "adapter": "subprocess-worktree-adapter",
       "issueRef": "SLA-33",
@@ -653,18 +905,21 @@
         "resultProvider": "codex",
         "resultModel": "gpt-6.3-astra",
         "fileInWorktree": true,
-        "worktreeStatus": "M skills/creative-director/skill.json",
+        "worktreeStatus": "?? skills/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
         "events": [
           {
             "event": "route_check",
-            "ts": 1797250440.386,
+            "ts": 1797251531.639,
             "providerInstanceId": "codex",
             "model": "gpt-6.3-astra",
             "role": "skill_author"
           },
           {
             "event": "file_written",
-            "ts": 1797250440.386,
+            "ts": 1797251531.66,
             "path": "skills/creative-director/skill.json"
           }
         ]
@@ -678,6 +933,20 @@
       "pass": true,
       "evidence": {
         "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
       }
     },
     {
@@ -734,29 +1003,76 @@
       "workType": "skill",
       "pass": true,
       "evidence": {
-        "elapsed_s": 2.049,
+        "elapsed_s": 2.061,
         "signals": [
           "SIGTERM"
         ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
         "leaderDead": true,
-        "grandchildPid": 99810,
+        "grandchildPid": 39256,
         "grandchildDead": true,
+        "zeroLingeringProcesses": true,
         "heartbeatStable": true,
         "worktreeRemoved": true,
         "parentClean": true,
         "events": [
           {
             "event": "run_started",
-            "ts": 1797250440.738,
+            "ts": 1797251532.06,
             "adapter": "subprocess-worktree-adapter",
-            "issueRef": "SLA-33"
+            "issueRef": "SLA-33",
+            "stubborn": false
           },
           {
             "event": "run_cancelled",
-            "ts": 1797250443.851,
-            "elapsed_s": 2.049,
+            "ts": 1797251535.105,
+            "elapsed_s": 2.061,
             "signals": [
               "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.521,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39267,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251535.105,
+            "adapter": "subprocess-worktree-adapter",
+            "issueRef": "SLA-33",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251538.564,
+            "elapsed_s": 2.521,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
             ],
             "leaderDead": true,
             "grandchildDead": true
@@ -841,11 +1157,29 @@
           ]
         }
       }
+    },
+    {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
+      }
     }
   ],
   "summary": {
-    "total": 28,
-    "passed": 28,
+    "total": 40,
+    "passed": 40,
     "failed": 0
   }
 }
