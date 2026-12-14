@@ -26,7 +26,7 @@ All fields below are required unless marked optional:
 - `T[]`: list of values of type `T`, including `text[]`, `ref[]`, and `beat[]`.
 - `a|b`: enum containing exactly the listed alternatives, such as `story|explainer`.
 - An object descriptor maps field names to descriptors recursively. It declares the exact fields; unknown value fields are rejected.
-- `beat`: object value with exactly `start`, `end`, and `beat`: positive integer frame indices `start` and exclusive `end`, plus a nonempty text description. It denotes `[start, end)`.
+- `beat`: object value with exactly `start`, `end`, and `beat`: non-negative integer frame index `start` (`>= 0`) and positive exclusive `end` (`> start`), plus a nonempty text description. It denotes `[start, end)`.
 
 The v1 descriptor vocabulary is deliberately closed: `text`, `positiveInteger`, `ref`, `beat`, their supported `[]` forms, and the declared `story|explainer` enum. Invalid tokens such as `intish` are rejected. New notation requires a contract revision rather than an implementation-specific guess.
 
