@@ -2,8 +2,8 @@
 //! overrides, snapshot pinning, rollback history, cross-project isolation.
 
 use slate_agents::{
-    canonical_skill_content_hash, load_package_file, load_package_str, RevisionKind,
-    VersionedSkillRegistry, VersionedSkillRegistryError,
+    canonical_skill_content_hash, canonicalize_skill_package, load_package_file, load_package_str,
+    RevisionKind, VersionedSkillRegistry, VersionedSkillRegistryError,
 };
 use slate_domain::{ContentHash, PinnedSkillRef, ProjectId};
 use slate_ports::SkillRegistry;
@@ -549,4 +549,134 @@ async fn trait_resolve_and_list_versions_cover_every_validated_revision() {
         .await
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn typed_registration_rejects_malformed_schema_and_entries() {
+    let proj = project("proj-a");
+
+    // A well-formed typed package (straight from the raw loader) passes
+    // both typed registration APIs.
+    let valid = canonicalize_skill_package(
+        load_package_str(&override_raw("1.5.0", "TYPED VALID.")).unwrap(),
+    );
+    let registry = VersionedSkillRegistry::new();
+    registry
+        .register_project_package(&proj, valid.clone())
+        .expect("valid typed override must register");
+    let registry = VersionedSkillRegistry::new();
+    registry
+        .register_builtin_package(valid)
+        .expect("valid typed builtin must register");
+
+    // Malformed input_schema descriptor, re-hashed so the pin hash is
+    // correct: structural validation must still reject it on both APIs.
+    for mutate in [
+        |pkg: &mut slate_ports::SkillPackage| {
+            pkg.input_schema = r#"{"fps":"intish"}"#.to_string();
+        },
+        |pkg: &mut slate_ports::SkillPackage| {
+            pkg.output_schema = "not json".to_string();
+        },
+        |pkg: &mut slate_ports::SkillPackage| {
+            pkg.input_schema = r#"["text"]"#.to_string();
+        },
+        |pkg: &mut slate_ports::SkillPackage| {
+            pkg.examples = vec!["story".to_string()];
+        },
+        |pkg: &mut slate_ports::SkillPackage| {
+            pkg.evaluations = vec![r#"{"id":"ok-id","given":"g","expect":"e"}"#.to_string()];
+            pkg.evaluations.push(pkg.evaluations[0].clone());
+        },
+        |pkg: &mut slate_ports::SkillPackage| {
+            pkg.examples.clear();
+        },
+    ] {
+        let base = load_package_str(&override_raw("1.5.0", "TYPED BAD.")).unwrap();
+        let mut bad = base;
+        mutate(&mut bad);
+        let bad = canonicalize_skill_package(bad);
+        let registry = VersionedSkillRegistry::new();
+        assert!(
+            matches!(
+                registry.register_project_package(&proj, bad.clone()),
+                Err(VersionedSkillRegistryError::InvalidPackage { .. })
+            ),
+            "typed override with malformed structure must be rejected"
+        );
+        assert!(
+            matches!(
+                registry.register_builtin_package(bad),
+                Err(VersionedSkillRegistryError::InvalidPackage { .. })
+            ),
+            "typed builtin with malformed structure must be rejected"
+        );
+        assert!(registry.builtin_skill_ids().is_empty());
+    }
+}
+
+#[test]
+fn rollback_rejects_older_unactivated_builtin_but_allows_baseline_and_prior_override() {
+    let registry = registry_with_builtins();
+    let proj = project("proj-a");
+
+    // Register an older and a newer built-in revision of the creative
+    // director on a fresh registry: only the newer (2.0.0) is the current
+    // active baseline; 1.0.0 is an older unactivated built-in revision.
+    let fresh = VersionedSkillRegistry::new();
+    let older = canonicalize_skill_package(
+        load_package_str(&override_raw("1.0.0", "OLD BUILTIN.")).unwrap(),
+    );
+    let older_pin = fresh.register_builtin_package(older).unwrap();
+    let baseline = canonicalize_skill_package(
+        load_package_str(&override_raw("2.0.0", "NEW BUILTIN.")).unwrap(),
+    );
+    let baseline_pin = fresh.register_builtin_package(baseline).unwrap();
+    assert_eq!(fresh.builtin_ref(CREATIVE), Some(baseline_pin.clone()));
+
+    let override_pin = fresh
+        .register_project_override(&proj, &override_raw("2.1.0", "PROJECT OVERRIDE."))
+        .unwrap();
+    assert_eq!(fresh.active_ref(&proj, CREATIVE).unwrap(), override_pin);
+
+    // Rolling back to the older non-baseline built-in is rejected and
+    // leaves the active override untouched.
+    assert!(
+        matches!(
+            fresh.rollback_project_skill(&proj, CREATIVE, &older_pin),
+            Err(VersionedSkillRegistryError::PinNotInProjectHistory { .. })
+        ),
+        "older unactivated builtin revision must not be a rollback target"
+    );
+    assert_eq!(fresh.active_ref(&proj, CREATIVE).unwrap(), override_pin);
+    // The project-scoped resolve path rejects it too.
+    assert!(matches!(
+        fresh.resolve_for_project(&proj, &older_pin),
+        Err(VersionedSkillRegistryError::PinNotInProjectHistory { .. })
+    ));
+
+    // Rolling back to the current active built-in baseline succeeds...
+    assert_eq!(
+        fresh
+            .rollback_project_skill(&proj, CREATIVE, &baseline_pin)
+            .unwrap(),
+        baseline_pin
+    );
+    assert_eq!(fresh.active_ref(&proj, CREATIVE).unwrap(), baseline_pin);
+
+    // ...and rolling back to the prior project override also succeeds.
+    assert_eq!(
+        fresh
+            .rollback_project_skill(&proj, CREATIVE, &override_pin)
+            .unwrap(),
+        override_pin
+    );
+    assert_eq!(fresh.active_ref(&proj, CREATIVE).unwrap(), override_pin);
+
+    // The registry loaded from disk is unaffected by this scenario.
+    let proj_b = project("proj-b");
+    assert_eq!(
+        registry.active_ref(&proj_b, CREATIVE).unwrap().version,
+        "1.0.0"
+    );
 }

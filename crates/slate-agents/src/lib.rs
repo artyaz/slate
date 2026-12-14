@@ -24,5 +24,5 @@ pub use skill_loader::{
 };
 pub use versioned_registry::{
     canonical_json_string, load_package_file, load_package_str, RevisionKind, SkillRevisionRecord,
-    SkillSnapshot, VersionedSkillRegistry, VersionedSkillRegistryError,
+    SkillSnapshot, VersionedResult, VersionedSkillRegistry, VersionedSkillRegistryError,
 };

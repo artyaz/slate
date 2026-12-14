@@ -57,8 +57,9 @@ pub enum VersionedSkillRegistryError {
     SkillNotFound {
         skill_id: String,
     },
-    /// The pin is not in this project's lineage (and is not a built-in
-    /// baseline revision), e.g. another project's private override.
+    /// The pin is not in this project's lineage (and is not the current
+    /// built-in baseline revision), e.g. another project's private
+    /// override or an older unactivated built-in revision.
     PinNotInProjectHistory {
         project_id: ProjectId,
         pinned_ref: PinnedSkillRef,
@@ -179,7 +180,9 @@ impl From<VersionedSkillRegistryError> for SkillRegistryError {
     }
 }
 
-type VersionedResult<T> = Result<T, VersionedSkillRegistryError>;
+/// Result type for versioned-registry operations. Public because it
+/// appears in public API signatures.
+pub type VersionedResult<T> = Result<T, VersionedSkillRegistryError>;
 
 fn invalid<T>(reason: impl Into<String>) -> VersionedResult<T> {
     Err(VersionedSkillRegistryError::invalid(reason))
@@ -276,8 +279,20 @@ fn is_valid_semver(s: &str) -> bool {
 }
 
 struct ParsedVersion {
-    core: (u64, u64, u64),
+    core: (String, String, String),
     prerelease: Option<Vec<String>>,
+}
+
+/// Exact comparison of decimal digit strings without leading zeros
+/// (guaranteed by [`is_valid_semver`]): longer means larger, equal
+/// lengths compare lexically. Works for arbitrarily long components
+/// that would overflow `u64`.
+fn cmp_numeric_str(a: &str, b: &str) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+fn is_numeric_id(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
 /// SemVer 2.0.0 precedence (build metadata ignored). Unparseable inputs
@@ -291,12 +306,18 @@ fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             None => (without_build, None),
         };
         let mut nums = core.split('.');
-        let core = (
-            nums.next()?.parse().ok()?,
-            nums.next()?.parse().ok()?,
-            nums.next()?.parse().ok()?,
-        );
-        (nums.next().is_none()).then_some(ParsedVersion {
+        let first = nums.next()?;
+        let second = nums.next()?;
+        let third = nums.next()?;
+        if nums.next().is_some()
+            || !is_numeric_id(first)
+            || !is_numeric_id(second)
+            || !is_numeric_id(third)
+        {
+            return None;
+        }
+        let core = (first.to_string(), second.to_string(), third.to_string());
+        Some(ParsedVersion {
             core,
             prerelease: pre,
         })
@@ -314,7 +335,10 @@ fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     else {
         return a.cmp(b);
     };
-    match core_a.cmp(&core_b) {
+    match cmp_numeric_str(&core_a.0, &core_b.0)
+        .then_with(|| cmp_numeric_str(&core_a.1, &core_b.1))
+        .then_with(|| cmp_numeric_str(&core_a.2, &core_b.2))
+    {
         Ordering::Equal => {}
         other => return other,
     }
@@ -324,10 +348,10 @@ fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         (Some(_), None) => Ordering::Less,
         (Some(ids_a), Some(ids_b)) => {
             for (x, y) in ids_a.iter().zip(&ids_b) {
-                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
-                    (Ok(nx), Ok(ny)) => nx.cmp(&ny),
-                    (Ok(_), Err(_)) => Ordering::Less,
-                    (Err(_), Ok(_)) => Ordering::Greater,
+                let ord = match (is_numeric_id(x), is_numeric_id(y)) {
+                    (true, true) => cmp_numeric_str(x, y),
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
                     _ => x.cmp(y),
                 };
                 if ord != Ordering::Equal {
@@ -429,6 +453,9 @@ fn reject_duplicate_keys(raw: &str) -> VersionedResult<()> {
                                     return invalid("malformed JSON: bad surrogate pair");
                                 }
                                 let lo = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&lo) {
+                                    return invalid("malformed JSON: bad surrogate pair");
+                                }
                                 let combined = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                                 out.push(char::from_u32(combined).ok_or_else(|| {
                                     VersionedSkillRegistryError::invalid(
@@ -839,9 +866,38 @@ pub fn load_package_file(path: &Path) -> VersionedResult<SkillPackage> {
     load_package_str(&raw)
 }
 
-/// Validate a typed [`SkillPackage`] exactly as the shared loader does:
-/// contract, capability allowlist, pattern checks on id/version/capabilities,
-/// and the canonical hash must equal the pin. Returns the verified package.
+/// Parse one stored JSON entry (schema, example, or evaluation) the same
+/// way the raw loader parses its source text: duplicate keys anywhere
+/// are rejected before `serde_json` parsing.
+fn parse_stored_json(raw: &str, what: &str) -> VersionedResult<serde_json::Value> {
+    reject_duplicate_keys(raw).map_err(|e| match e {
+        VersionedSkillRegistryError::InvalidPackage { reason } => {
+            VersionedSkillRegistryError::invalid(format!("{what}: {reason}"))
+        }
+        other => other,
+    })?;
+    serde_json::from_str(raw)
+        .map_err(|e| VersionedSkillRegistryError::invalid(format!("{what}: malformed JSON: {e}")))
+}
+
+fn validate_typed_schema(raw: &str, name: &str) -> VersionedResult<()> {
+    let parsed = parse_stored_json(raw, &format!("skill package field {name:?}"))?;
+    let serde_json::Value::Object(fields) = &parsed else {
+        return invalid(format!(
+            "skill package {name} must be an object descriptor: {raw}"
+        ));
+    };
+    validate_object_descriptor(fields, name)
+}
+
+/// Validate a typed [`SkillPackage`] with the full structural checks the
+/// raw loader applies in [`load_package_str`]: contract, capability
+/// allowlist, pattern checks on id/version/capabilities, nonempty
+/// instructions, object-descriptor `input_schema`/`output_schema`,
+/// canonical example and evaluation entries with nonempty unique keys
+/// and ids, and the canonical hash must equal the pin. Typed
+/// registration therefore cannot bypass raw-package validation by
+/// smuggling malformed schemas or entries past the shared loader.
 fn validate_typed_package(package: &SkillPackage) -> VersionedResult<()> {
     if !is_skill_id(&package.pinned_ref.skill_id) {
         return invalid(format!(
@@ -855,6 +911,9 @@ fn validate_typed_package(package: &SkillPackage) -> VersionedResult<()> {
             package.pinned_ref.version
         ));
     }
+    if !nonempty_text(&package.instructions) {
+        return invalid("field \"instructions\" must be nonempty text");
+    }
     let mut seen: HashSet<&str> = HashSet::new();
     for cap in &package.requires_capabilities {
         if !is_capability_token(cap) {
@@ -863,6 +922,50 @@ fn validate_typed_package(package: &SkillPackage) -> VersionedResult<()> {
         if !seen.insert(cap.as_str()) {
             return invalid(format!("duplicate capability {cap:?}"));
         }
+    }
+    validate_typed_schema(&package.input_schema, "input")?;
+    validate_typed_schema(&package.output_schema, "output")?;
+    if package.examples.is_empty() {
+        return invalid("skill package needs at least one example");
+    }
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    for (i, example) in package.examples.iter().enumerate() {
+        let parsed = parse_stored_json(example, &format!("example {i}"))?;
+        let serde_json::Value::Object(entry) = &parsed else {
+            return invalid(format!("example {i} must be an object"));
+        };
+        require_exact_fields(entry, &["key", "input", "output"], &format!("example {i}"))?;
+        let key = as_nonempty_text(&entry["key"], "key")?;
+        if !seen_keys.insert(key.clone()) {
+            return invalid(format!("duplicate example key {key:?}"));
+        }
+        if !entry["input"].is_object() || !entry["output"].is_object() {
+            return invalid(format!("example {key:?} input and output must be objects"));
+        }
+    }
+    if package.evaluations.is_empty() {
+        return invalid("skill package needs at least one evaluation");
+    }
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for (i, evaluation) in package.evaluations.iter().enumerate() {
+        let parsed = parse_stored_json(evaluation, &format!("evaluation {i}"))?;
+        let serde_json::Value::Object(entry) = &parsed else {
+            return invalid(format!("evaluation {i} must be an object"));
+        };
+        require_exact_fields(
+            entry,
+            &["id", "given", "expect"],
+            &format!("evaluation {i}"),
+        )?;
+        let id = match entry["id"].as_str() {
+            Some(s) if !has_line_terminator(s) && is_segment(s) => s.to_string(),
+            _ => return invalid(format!("evaluation {i} has invalid id {:?}", entry["id"])),
+        };
+        if !seen_ids.insert(id.clone()) {
+            return invalid(format!("duplicate evaluation id {id:?}"));
+        }
+        as_nonempty_text(&entry["given"], "given")?;
+        as_nonempty_text(&entry["expect"], "expect")?;
     }
     let all_supported: Vec<String> = SUPPORTED_CAPABILITIES
         .iter()
@@ -1052,11 +1155,10 @@ impl State {
     }
 
     fn project_allows_pin(&self, project_id: &ProjectId, pinned: &PinnedSkillRef) -> bool {
-        if self
-            .builtin_refs
-            .get(&pinned.skill_id)
-            .is_some_and(|refs| refs.contains(pinned))
-        {
+        // Only the current active built-in baseline is allowed for every
+        // project; older unactivated built-in revisions are not, unless
+        // they appear in this project's own recorded history below.
+        if self.builtin_active.get(&pinned.skill_id) == Some(pinned) {
             return true;
         }
         self.projects.get(project_id).is_some_and(|project| {
@@ -1242,10 +1344,12 @@ impl VersionedSkillRegistry {
         state.apply_override(project_id, package)
     }
 
-    /// Roll a project's active pin for one skill back to any revision in
-    /// that project's own history (its overrides or the built-in baseline).
-    /// Appends a rollback audit record; prior revisions are retained. Pins
-    /// from another project's lineage are rejected.
+    /// Roll a project's active pin for one skill back to a revision in
+    /// that project's own history (its overrides, plus any baseline
+    /// recorded there) or to the current active built-in baseline.
+    /// Appends a rollback audit record; prior revisions are retained.
+    /// Pins from another project's lineage and older unactivated
+    /// built-in revisions are rejected.
     pub fn rollback_project_skill(
         &self,
         project_id: &ProjectId,
@@ -1307,8 +1411,9 @@ impl VersionedSkillRegistry {
     }
 
     /// Resolve one exact pin only when it belongs to this project's lineage
-    /// or is a built-in baseline revision. Another project's private
-    /// override is rejected even though the pin exists in the store.
+    /// or is the current built-in baseline revision. Another project's
+    /// private override and older unactivated built-in revisions are
+    /// rejected even though the pin exists in the store.
     pub fn resolve_for_project(
         &self,
         project_id: &ProjectId,
@@ -1429,5 +1534,108 @@ impl SkillRegistry for VersionedSkillRegistry {
             .filter(|p| p.pinned_ref.skill_id == skill_id)
             .map(|p| p.pinned_ref.clone())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn malformed_surrogate_pairs_are_rejected_without_panic() {
+        // High surrogate followed by \u0000 (not a low surrogate): the
+        // `lo - 0xDC00` subtraction must never run on this input.
+        let bad_pair = r#"{"id":"slate.x\uD800\u0000"}"#;
+        assert!(matches!(
+            reject_duplicate_keys(bad_pair),
+            Err(VersionedSkillRegistryError::InvalidPackage { .. })
+        ));
+        // High surrogate followed by a non-escape and by end of string.
+        for raw in [
+            r#"{"id":"slate.x\uD800n"}"#,
+            r#"{"id":"slate.x\uD800"}"#,
+            r#"{"id":"slate.x\uDBFF\u0041"}"#,
+        ] {
+            assert!(
+                matches!(
+                    reject_duplicate_keys(raw),
+                    Err(VersionedSkillRegistryError::InvalidPackage { .. })
+                ),
+                "must reject without panic: {raw}"
+            );
+        }
+        // Lone low surrogate.
+        assert!(matches!(
+            reject_duplicate_keys(r#"{"id":"slate.x\uDC00"}"#),
+            Err(VersionedSkillRegistryError::InvalidPackage { .. })
+        ));
+        assert!(matches!(
+            reject_duplicate_keys(r#"{"id":"slate.x\uDFFF"}"#),
+            Err(VersionedSkillRegistryError::InvalidPackage { .. })
+        ));
+        // A well-formed pair (U+10000) is accepted by the scanner.
+        assert!(reject_duplicate_keys(r#"{"id":"slate.x\uD800\uDC00"}"#).is_ok());
+        // The public loader path rejects the malformed pair too, as
+        // InvalidPackage and without panicking.
+        assert!(matches!(
+            load_package_str(bad_pair),
+            Err(VersionedSkillRegistryError::InvalidPackage { .. })
+        ));
+    }
+
+    #[test]
+    fn semver_cmp_handles_oversized_numeric_components() {
+        // Core components beyond u64 range must compare by exact value.
+        assert_eq!(
+            semver_cmp("100000000000000000000.0.0", "2.0.0"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            semver_cmp("2.0.0", "100000000000000000000.0.0"),
+            Ordering::Less
+        );
+        // 2^64, one past the largest u64.
+        assert_eq!(
+            semver_cmp("18446744073709551616.0.0", "9.0.0"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            semver_cmp("0.100000000000000000000.0", "0.2.0"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            semver_cmp("0.0.100000000000000000000", "0.0.2"),
+            Ordering::Greater
+        );
+        // Same-length oversized components compare lexically.
+        assert_eq!(
+            semver_cmp("100000000000000000001.0.0", "100000000000000000000.0.0"),
+            Ordering::Greater
+        );
+        assert_eq!(semver_cmp("1.0.0", "1.0.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn semver_cmp_handles_oversized_numeric_prerelease() {
+        assert_eq!(
+            semver_cmp("1.0.0-100000000000000000000", "1.0.0-99"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            semver_cmp("1.0.0-18446744073709551616", "1.0.0-9"),
+            Ordering::Greater
+        );
+        // Numeric identifiers still sort below alphanumeric ones, and a
+        // version with a prerelease precedes the plain release.
+        assert_eq!(semver_cmp("1.0.0-99", "1.0.0-alpha"), Ordering::Less);
+        assert_eq!(
+            semver_cmp("1.0.0-100000000000000000000", "1.0.0"),
+            Ordering::Less
+        );
+        assert_eq!(
+            semver_cmp("1.0.0-alpha.100000000000000000000", "1.0.0-alpha.99"),
+            Ordering::Greater
+        );
     }
 }
