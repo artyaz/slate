@@ -21,9 +21,13 @@ Module ownership and dependency rules are in
 3. **Wait-before-dispatch rule.** Before any paid or external dispatch, the
    workflow first acquires the atomic per-`RequestKey` dispatch claim
    (`RunStore::try_claim_dispatch`, section 3), then records attempt intent
-   and a spend reservation durably, then atomically marks the claim
-   dispatched (`RunStore::mark_dispatched`) immediately before calling an
-   adapter. Only the claim holder (`Acquired`) may call an adapter.
+   durably (`RunStore::record_attempt`), then reserves spend keyed by that
+   attempt (`RunStore::reserve_spend`), then atomically marks the claim
+   dispatched (`RunStore::mark_dispatched`, which verifies the active
+   reservation) immediately before calling an adapter. In order:
+   `try_claim_dispatch` (`Preparing`) -> `record_attempt` ->
+   `reserve_spend` -> `mark_dispatched` -> external adapter call. Only
+   the claim holder (`Acquired`) may call an adapter.
    `record_attempt` is append-only and `reserve_spend` only
    deduplicates accounting, so neither alone can stop two concurrent
    deliveries or two recovering workers from dispatching the same paid work
@@ -31,7 +35,11 @@ Module ownership and dependency rules are in
    `Preparing` from acquisition until `mark_dispatched` succeeds: in that
    phase no external call has happened, so a local failure, a crash, or an
    expired lease can release the claim with `release_undispatched_claim` (or
-   let recovery reclaim it) with no provider reconciliation. Once the phase
+   let recovery reclaim it) with no provider reconciliation. Recovery also
+   releases (`settle_spend` to `Released`) any spend reservation made for
+   an attempt whose claim was aborted or expired in `Preparing` before
+   dispatch, so that held amount no longer counts against spend caps and
+   a retry under a new `AttemptId` reserves fresh. Once the phase
    is `Dispatched`, a paid call may have happened: lease expiry or a crash
    maps the claim to reconciliation (`OutcomeUnknown`), and the workflow
    reconciles by `RequestKey` or provider job ID through
@@ -44,8 +52,14 @@ Module ownership and dependency rules are in
 5. **Errors are typed and carry the workflow action.** Each error enum states
    whether the failure is retryable, repairable, terminal, or unknown. Section 10
    maps every variant to the automatic action from foundations section 2.
-6. **Money and time are integers.** Costs are minor units (`amount_micros: u64`
-   plus a currency code) inside a spend reservation. Time is frames
+6. **Money and time are integers.** Costs are integer minor units
+   (`MinorUnits`, carried as `amount_minor`, `actual_minor`, and
+   `settled_minor`, plus an ISO 4217 currency code) inside a spend
+   reservation. A minor unit is the currency's smallest standard unit:
+   for USD these are cents, with exponent 2, and every currency in a
+   reservation uses its own ISO 4217 minor-unit exponent the same way.
+   There is one money unit everywhere in these contracts: integer minor
+   units, never a finer subdivision. Time is frames
    (`FrameRange`, `Fps`), never wall-clock floats.
 
 ## 2. Domain types the ports rely on
@@ -222,10 +236,20 @@ pub struct PinnedSkillRef {
 /// and the run has stopped resumably, but once reconciliation resolves
 /// the outcome the reservation can still settle to `Settled` or be
 /// `Released` through `settle_spend`.
+/// Integer amount in ISO 4217 currency minor units (for USD, cents with
+/// exponent 2). This is the only money unit in these contracts: every
+/// cost field below (`amount_minor`, `actual_minor`, `settled_minor`) is
+/// a `MinorUnits` value in one currency's minor units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MinorUnits(u64);
+impl MinorUnits {
+    pub fn new(value: u64) -> Self { Self(value) }
+    pub fn value(&self) -> u64 { self.0 }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReservationState {
     Reserved,
-    Settled { actual_micros: u64 },
+    Settled { actual_minor: MinorUnits },
     Released,
     /// A paid request may have happened. Non-terminal: the reservation
     /// stays held (and counted against caps) until reconciliation
@@ -234,7 +258,7 @@ pub enum ReservationState {
     UnknownOutcomeRetained,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CostEstimate { pub amount_micros: u64, pub currency: String }
+pub struct CostEstimate { pub amount_minor: MinorUnits, pub currency: String }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpendReservation {
     pub reservation_id: String,
@@ -307,6 +331,25 @@ pub struct RunRecord {
     pub pinned_directory_revision: Revision,
     pub revision: Revision, // CAS version, bumped by every commit
     pub status: StageStatus,
+}
+/// Authoritative scope of one run: its `run_id` bound to the project that
+/// run belongs to. Constructed ONLY from a `RunRecord` loaded from
+/// `RunStore` (`RunStore::load_run`): `from_run_record` is the only
+/// constructor and the fields are private, so no caller can pair a
+/// `run_id` with a caller-chosen `project_id`. The adapter/workflow
+/// binds a `RunScope` this way from `RunStore`, never from caller input
+/// (never from `RoleRequest.context` or any other request field), and
+/// passes it to `validate_scoped_request` (section 5). A `Checkpoint`
+/// alone is not a scope source: it carries a `run_id` but no
+/// `project_id`, so the loaded `RunRecord` is authoritative.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RunScope { run_id: RunId, project_id: ProjectId }
+impl RunScope {
+    pub fn from_run_record(record: &RunRecord) -> Self {
+        Self { run_id: record.run_id.clone(), project_id: record.project_id.clone() }
+    }
+    pub fn run_id(&self) -> &RunId { &self.run_id }
+    pub fn project_id(&self) -> &ProjectId { &self.project_id }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -387,7 +430,7 @@ pub enum AttemptOutcome {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpendSettlement {
-    Settled { actual_micros: u64 },
+    Settled { actual_minor: MinorUnits },
     Released,
     RetainUnknownOutcome,
 }
@@ -397,9 +440,10 @@ pub enum SpendSettlement {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReconciliationResolution {
     /// The paid call did execute and succeed: these artifacts are the
-    /// result, and `settled_minor` is the actual cost in minor units to
-    /// settle the attempt's reservation with.
-    ConfirmedSuccess { artifact_refs: Vec<ArtifactRef>, settled_minor: u64 },
+    /// result, and `settled_minor` is the actual cost in integer minor
+    /// units (`MinorUnits`, ISO 4217) to settle the attempt's
+    /// reservation with.
+    ConfirmedSuccess { artifact_refs: Vec<ArtifactRef>, settled_minor: MinorUnits },
     /// The paid call provably never executed (for example, the provider
     /// confirms it never received the request): a fresh retry attempt
     /// may claim the `RequestKey` again.
@@ -430,7 +474,7 @@ pub enum RunStoreError {
     ClaimConflict { request_key: RequestKey, reason: String },
     /// `settle_spend` replay conflicts with the stored terminal state for
     /// this reservation (`Settled` or `Released`): a different
-    /// `actual_micros`, or a different terminal settlement such as
+    /// `actual_minor`, or a different terminal settlement such as
     /// `Released` after `Settled`.
     SettlementConflict { reservation_id: String },
     /// A different reconciliation resolution is already recorded for
@@ -556,9 +600,9 @@ pub trait RunStore: Send + Sync {
     ) -> Result<SpendReservation, RunStoreError>;
     /// Settle one reservation as an idempotent compare-and-swap keyed by
     /// `ReservationId` (`reservation_id`). Allowed transitions: from
-    /// `Reserved` to `Settled { actual_micros }`, `Released`, or
+    /// `Reserved` to `Settled { actual_minor }`, `Released`, or
     /// `UnknownOutcomeRetained` (via `SpendSettlement::RetainUnknownOutcome`);
-    /// and from `UnknownOutcomeRetained` to `Settled { actual_micros }` or
+    /// and from `UnknownOutcomeRetained` to `Settled { actual_minor }` or
     /// `Released` once reconciliation has resolved the outcome. Only
     /// `Settled` and `Released` are terminal; while a reservation sits in
     /// `Reserved` or `UnknownOutcomeRetained` it stays held and counts
@@ -568,7 +612,7 @@ pub trait RunStore: Send + Sync {
     /// accounting delta a second time (including replaying
     /// `RetainUnknownOutcome` against an already-retained reservation).
     /// Submitting a conflicting terminal transition instead (a different
-    /// `actual_micros`, or `Released` after `Settled`, or any settlement
+    /// `actual_minor`, or `Released` after `Settled`, or any settlement
     /// after a different terminal state) fails with `SettlementConflict`
     /// and changes nothing.
     async fn settle_spend(
@@ -603,7 +647,11 @@ The required order is: claim (`Preparing`), `record_attempt`,
 crash or local failure anywhere before `mark_dispatched` succeeds has made
 no external call, so the holder releases the claim with
 `release_undispatched_claim` (atomic CAS that succeeds only in
-`Preparing`) and a later claim proceeds under a new `AttemptId`. If the
+`Preparing`) and a later claim proceeds under a new `AttemptId`.
+Recovery releases any reservation made for that attempt
+(`settle_spend` to `Released` from `Reserved`) when the claim was
+aborted or expired in `Preparing` before dispatch, so the held amount
+no longer counts against spend caps. If the
 lease of a still-`Preparing` claim expires instead, recovery reclaims the
 key under a new lease with no provider reconciliation; the old lease is
 fenced, so its `mark_dispatched` and release both fail with
@@ -908,12 +956,33 @@ pub struct RoleRequest {
 }
 /// The pre-dispatch check every `RoleRunner` adapter must run (and fakes
 /// must mirror) BEFORE `SkillRegistry::resolve` and before any provider
-/// call: input containment (`validate_scoped_input`) plus skill
-/// authorization. Fails closed with `UnauthorizedContext` unless
-/// `request.skill` appears explicitly in `context.allowed_skill_refs`, so
-/// an unauthorized skill ref can never bypass the scoped directory
-/// authorization by resolving first and asking later.
-pub fn validate_scoped_request(request: &RoleRequest) -> Result<(), RoleRunnerError> {
+/// call: authoritative run-scope binding, input containment
+/// (`validate_scoped_input`), and skill authorization. The caller binds
+/// `run_scope` from `RunStore` (a `RunRecord` loaded via
+/// `RunStore::load_run(&request.run_id)`, turned into a `RunScope` with
+/// `RunScope::from_run_record`), never from caller input such as
+/// `request.context`. Fails closed with `UnauthorizedContext` unless
+/// `request.run_id == run_scope.run_id()` and
+/// `request.context.project_id == run_scope.project_id()` (on top of
+/// `input.project_id() == context.project_id`, the pin allowlist, and
+/// the skill allowlist below), and unless `request.skill` appears
+/// explicitly in `context.allowed_skill_refs`, so an unauthorized skill
+/// ref can never bypass the scoped directory authorization by resolving
+/// first and asking later, and one project's context can never ride on
+/// another project's run.
+pub fn validate_scoped_request(
+    request: &RoleRequest, run_scope: &RunScope,
+) -> Result<(), RoleRunnerError> {
+    if &request.run_id != run_scope.run_id() {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason: "role request run_id does not match authoritative run scope".into(),
+        });
+    }
+    if &request.context.project_id != run_scope.project_id() {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason: "role request context project does not match authoritative run scope project".into(),
+        });
+    }
     validate_scoped_input(&request.input, &request.context)?;
     if !request.context.allowed_skill_refs.contains(&request.skill) {
         return Err(RoleRunnerError::UnauthorizedContext {
@@ -940,9 +1009,11 @@ pub enum RoleOutcome<O> {
 #[derive(Debug)]
 pub enum RoleRunnerError {
     /// Request failed scoped-context containment (`validate_scoped_request`):
-    /// wrong project, a referenced pin outside `allowed_refs`, or a `skill`
-    /// outside `allowed_skill_refs`. Raised before skill resolution and
-    /// before dispatch; zero provider calls and zero tool handlers ran.
+    /// `run_id` or context project not matching the authoritative
+    /// `RunScope`, wrong project, a referenced pin outside `allowed_refs`,
+    /// or a `skill` outside `allowed_skill_refs`. Raised before skill
+    /// resolution and before dispatch; zero provider calls and zero tool
+    /// handlers ran.
     UnauthorizedContext { reason: String },
     /// Tool or context denied by policy. Zero handlers were invoked.
     Denied { tool: Option<String>, reason: String },
@@ -969,14 +1040,23 @@ caller's good behaviour, and it does not rely on a caller honestly
 enumerating its references: there is no caller-implementable input trait to
 lie through. `RoleInput` is the closed enum above, so the only pins any
 input can reference are the ones its variant fields name, and
-`referenced_pins()` is matched exhaustively in `slate-ports`. The adapter
-must, before resolving the skill and before any provider call, run
-`validate_scoped_request(&request)`: fail closed with
-`RoleRunnerError::UnauthorizedContext` (zero skill resolutions, zero
-provider calls, zero tool handlers) unless all of the following hold:
-`input.project_id() == context.project_id`, every pin in
-`input.referenced_pins()` appears in `context.allowed_refs`, and
-`request.skill` appears explicitly in `context.allowed_skill_refs`. Only
+`referenced_pins()` is matched exhaustively in `slate-ports`. The
+workflow/adapter binds the authoritative `RunScope` from `RunStore` —
+load the record with `RunStore::load_run(&request.run_id)` and construct
+`RunScope::from_run_record(&record)` — never from caller input: no
+request field, `context` included, may supply either half of the scope.
+The adapter must, before resolving the skill and before any provider
+call, run `validate_scoped_request(&request, &run_scope)`: fail closed
+with `RoleRunnerError::UnauthorizedContext` (zero skill resolutions,
+zero provider calls, zero tool handlers) unless all of the following
+hold: `request.run_id == run_scope.run_id()` and
+`request.context.project_id == run_scope.project_id()` (the context is
+bound to the project its run actually belongs to, so Project A's
+context on Project B's run fails even when input and context agree
+with each other), `input.project_id() == context.project_id`, every
+pin in `input.referenced_pins()` appears in `context.allowed_refs`,
+and `request.skill` appears explicitly in
+`context.allowed_skill_refs`. Only
 then may the adapter call `SkillRegistry::resolve(&request.skill)`, and
 only for that authorized ref. The adapter then serializes only the
 validated enum fields plus content it resolves itself through those
@@ -1283,9 +1363,12 @@ pub trait SkillRegistry: Send + Sync {
 Contract notes. The runtime checks the contract version and every required
 capability against the run policy before a role runs. Resolution is also
 gated on scoped context: `resolve` may be called for a role request's
-`skill` only after `validate_scoped_request` proves that exact
-`PinnedSkillRef` is in the request context's `allowed_skill_refs` (section
-5); an unauthorized skill ref fails closed with `UnauthorizedContext`
+`skill` only after
+`validate_scoped_request(&request, &run_scope)` proves that exact
+`PinnedSkillRef` is in the request context's `allowed_skill_refs` and
+that the context project matches the authoritative `RunScope` bound
+from `RunStore` (section 5); an unauthorized skill ref (or a
+cross-project context) fails closed with `UnauthorizedContext`
 before this registry is ever consulted. A skill cannot give
 itself tools. Tool access comes only from the run policy allowlist in section
 5. A promoted skill revision is a new pinned ref for later runs of that project
@@ -1306,7 +1389,7 @@ waiting for an interactive prompt. No invalid result is ever published.
 | Crash after a paid request | `RoleOutcome::UnknownOutcome`, `DispatchClaim::OutcomeUnknown`, or a `Dispatched`-phase claim with no recorded outcome | Reconcile by `RequestKey` or provider job ID and record the result with `reconcile_unknown_attempt`. Replay only with verified idempotency. If unknowable, retain the reservation (`UnknownOutcomeRetained`), mark cost unknown, stop resumably; the hold stays non-terminal and counted against caps until a later reconciliation settles it. Lease expiry of a `Dispatched` claim alone never authorizes redispatch. |
 | Crash or local failure before dispatch | Claim still in phase `Preparing`; `release_undispatched_claim` succeeds, or its lease expired unclaimed | No external call was made: release the claim, or let recovery reclaim the key under a new lease. No provider reconciliation. Releasing (or marking dispatched) any other phase fails with `ClaimConflict`. |
 | Concurrent delivery or recovery for same `RequestKey` | `DispatchClaim::AlreadyInFlight` or `AlreadyCompleted` | Do not dispatch, do not record a new attempt. The in-flight holder (or the recorded completion) owns the work; wait, reload, or reconcile. |
-| Role input or skill outside scoped context | `RoleRunnerError::UnauthorizedContext` from `validate_scoped_request` | Fail closed before skill resolution and before dispatch. Zero resolutions, zero provider calls, zero tool handlers. Fix the workflow input construction; never widen `allowed_refs` or `allowed_skill_refs` to fit the input. |
+| Role input or skill outside scoped context, or context project not matching the authoritative `RunScope` for `request.run_id` | `RoleRunnerError::UnauthorizedContext` from `validate_scoped_request(&request, &run_scope)` | Fail closed before skill resolution and before dispatch. Zero resolutions, zero provider calls, zero tool handlers. Fix the workflow input construction; never widen `allowed_refs` or `allowed_skill_refs` to fit the input, and never supply the scope from caller input instead of `RunStore::load_run`. |
 | Spend settlement retried after a storage timeout | `Ok(existing)` replay, or `RunStoreError::SettlementConflict` | Replaying the stored settlement returns the stored reservation with no second delta. A conflicting terminal settlement changes nothing; treat it as already settled and reconcile the caller's books from the stored record. A reservation held in `UnknownOutcomeRetained` is not terminal: after `reconcile_unknown_attempt` resolves the outcome, `settle_spend` can still move it to `Settled` or `Released`. |
 | Budget exhausted, tool denied, retries exhausted | `BudgetExceeded`, `Denied`, repeated `SchemaRejected` | Deny the action. Preserve the checkpoint. Return a reason and the next safe operation. |
 | Corrupt or missing output frame | `HashMismatch`, `OutputCorrupt`, domain coverage rejection | Rebuild only the missing or corrupt work. Never rerun unaffected dialogue or frames. |
@@ -1322,13 +1405,13 @@ Idempotency rules that bind all ports:
    reservation, never a prior attempt's settled or released one, and
    `mark_dispatched` refuses to dispatch without an active (`Reserved`)
    reservation for that attempt's `attempt_id`. `settle_spend` is idempotent
-   by `ReservationId`: from `Reserved` it applies `Settled { actual_micros }`,
+   by `ReservationId`: from `Reserved` it applies `Settled { actual_minor }`,
    `Released`, or `RetainUnknownOutcome` (state `UnknownOutcomeRetained`)
    once, and from `UnknownOutcomeRetained` it can still apply `Settled` or
    `Released` after reconciliation. Replaying the exact same settlement
    returns `Ok(existing)` — the stored `SpendReservation` — and applies no
    accounting delta again, so a retry after a storage timeout is safe. A
-   conflicting terminal transition (different `actual_micros`, `Released`
+   conflicting terminal transition (different `actual_minor`, `Released`
    after `Settled`, or any settlement after a different terminal state)
    returns `Err(RunStoreError::SettlementConflict)` and changes nothing.
    Only `Settled` and `Released` are terminal; `UnknownOutcomeRetained`
@@ -1360,11 +1443,14 @@ Idempotency rules that bind all ports:
    retry instead of becoming a second, different job.
 6. Role dispatch is contained by construction: `RoleInput` is a closed
    enum of structured variants (no caller-implementable input type, no raw
-   payload bytes), and `validate_scoped_request` must pass — input project
-   and every referenced pin authorized in `ScopedContext`, and `skill`
-   present in `allowed_skill_refs` — before the skill is resolved or
-   anything is dispatched. A retry that fails this check fails closed with
-   `UnauthorizedContext` and records no dispatch.
+   payload bytes), and `validate_scoped_request(&request, &run_scope)`
+   must pass — `run_id` and context project matching the authoritative
+   `RunScope` bound from `RunStore` (`RunScope::from_run_record` on the
+   record from `RunStore::load_run`, never from caller input), input
+   project and every referenced pin authorized in `ScopedContext`, and
+   `skill` present in `allowed_skill_refs` — before the skill is
+   resolved or anything is dispatched. A retry that fails this check
+   fails closed with `UnauthorizedContext` and records no dispatch.
 
 ## 11. Offline & Fake-Provider Testing Strategy
 
@@ -1421,7 +1507,7 @@ Pure functions, in-memory values, no fixtures on disk. Minimum cases:
   released reservation. Settlement replay:
   settling again with the same settlement returns the stored
   reservation unchanged (no second delta); settling with a different
-  `actual_micros`, or `Released` after `Settled`, is a `SettlementConflict`.
+  `actual_minor`, or `Released` after `Settled`, is a `SettlementConflict`.
 - Publication: an outline missing ordered beats with source IDs cannot pass
   the publish gate, even if it is schema-valid JSON.
 
@@ -1435,7 +1521,7 @@ signature change breaks the fake loudly instead of silently.
 | -- | -- | -- |
 | `InMemoryRunStore` | `RunStore` | HashMaps behind a mutex. Same CAS semantics: stale `expected_revision` returns `Conflict`. Same idempotent `reserve_spend` per `attempt_id` (a retry under a new `AttemptId` gets a fresh reservation) and idempotent `settle_spend` by `ReservationId` (exact replay returns the stored record; conflicting terminal settlement returns `SettlementConflict`; `UnknownOutcomeRetained` is non-terminal and can still settle after `reconcile_unknown_attempt`). Same durable `reconcile_unknown_attempt`: identical replay returns the stored record, conflicting resolution returns `ReconciliationConflict`. Same atomic `try_claim_dispatch`: a claim map keyed by `RequestKey` (with its `ClaimPhase`) lets exactly one caller win `Acquired` in phase `Preparing`; losers get `AlreadyInFlight`, `AlreadyCompleted`, or `OutcomeUnknown` exactly as the SQLite store returns; expired `Preparing` claims are reclaimable, expired `Dispatched` claims read `OutcomeUnknown`; `mark_dispatched` flips the phase atomically and `release_undispatched_claim` succeeds only in `Preparing` (else `ClaimConflict`). |
 | `InMemoryArtifactStore` | `ArtifactStore` | Two maps, mirroring production: hash to shared immutable bytes, and `(ProjectId, ContentHash)` to `ArtifactGrant`. `put` hashes with a test-only hashing helper (dev-dependency, never in `slate-domain`), reuses existing bytes, and always records the caller's own grant. `read` and `grant` enforce the caller's grant only. No filesystem. |
-| `RecordedRoleRunner<O>` | `RoleRunner<O>` | Map from `RequestKey` to a scripted outcome: `Validated` output plus usage, a repairable `SchemaRejected`, a rate limit, or `UnknownOutcome`. Runs `validate_scoped_request` (closed-`RoleInput` containment plus `allowed_skill_refs` membership) before resolving any skill, returning, or recording anything, so unauthorized input or an unauthorized skill fails with `UnauthorizedContext`, resolves nothing, and records no dispatch. Captures every accepted `RoleRequest` for containment assertions. |
+| `RecordedRoleRunner<O>` | `RoleRunner<O>` | Map from `RequestKey` to a scripted outcome: `Validated` output plus usage, a repairable `SchemaRejected`, a rate limit, or `UnknownOutcome`. Runs `validate_scoped_request(&request, &run_scope)` (authoritative `RunScope` binding from the fake store's loaded `RunRecord`, closed-`RoleInput` containment, plus `allowed_skill_refs` membership) before resolving any skill, returning, or recording anything, so unauthorized input, a cross-project context, or an unauthorized skill fails with `UnauthorizedContext`, resolves nothing, and records no dispatch. Captures every accepted `RoleRequest` for containment assertions. |
 | `FakeRenderer` | `Renderer` | Deterministic bytes per frame index. Scriptable per range: success, `MissingAsset`, `TimedOut`, or a manifest with one corrupt frame. Spawns no process. |
 | `FakeSoundEngine` | `SoundEngine` | Recorded fixture clips. Measured duration comes from the fixture, keyed by speaker, voice revision, and line. Mix returns the planned duration or a scripted silent mix. |
 | `FakeVideoEncoder` | `VideoEncoder` | Records frame order and audio reference. Decoded metadata is derived from the request, or scripted to mismatch (short decode, missing audio) for verification-failure tests. Spawns no process. |
@@ -1512,7 +1598,22 @@ production adapters are never constructed.
    fails with `Err(RoleRunnerError::UnauthorizedContext)` before any
    `SkillRegistry::resolve` call (the fake registry's resolve count stays
    0), the provider call count stays 0, no transcript is recorded, and no
-   tool handler runs.
+   tool handler runs. **Cross-project `RunScope` variant:** the store
+   holds Project B's run, so the test binds
+   `run_scope = RunScope::from_run_record(&store.load_run(&run_b)?)`
+   (Project B's `run_id` and `project_id`), then sends a request whose
+   `run_id` is Project B's run but whose `context.project_id` and
+   `input.project_id` are Project A's, with A's pins in
+   `context.allowed_refs` and A's skill in `context.allowed_skill_refs`
+   — input and context agree with each other, so the old check alone
+   would pass it. Assertions:
+   `validate_scoped_request(&request, &run_scope)` fails with
+   `Err(RoleRunnerError::UnauthorizedContext)` (context project does
+   not match the authoritative run-scope project), the fake registry's
+   resolve count stays 0, the provider call count stays 0, no
+   transcript is recorded, and no tool handler runs. The mirrored case
+   (`request.run_id` differing from `run_scope.run_id()`) fails the
+   same way.
 8. **Cancellation.** The fake tool waits. The test cancels. Assertions: no new
    call and no output appears after cancellation. Stop latency is recorded.
 9. **Measured speech locks the edit.** An overlong line is shortened or

@@ -96,8 +96,10 @@ must never appear in `slate-domain`.
 
 `slate-domain` holds all rules that decide what is valid. It therefore has zero
 framework, database, network, subprocess, filesystem, clock, and random
-dependencies. Time is integer frames. Money is integer minor units in a spend
-reservation. Identity is typed: `ProjectId`, `ShortId`, `RunId`, `Revision`,
+dependencies. Time is integer frames. Money is integer minor units
+(`MinorUnits`: `amount_minor`, `actual_minor`, and `settled_minor` in
+ISO 4217 currency minor units, for example USD cents with exponent 2)
+in a spend reservation. Identity is typed: `ProjectId`, `ShortId`, `RunId`, `Revision`,
 `ContentHash`, `BeatId`, `SpeakerId`, `RequestKey`. A frame range is
 `[start, end)` and `end` is exclusive. The last displayed frame is `end - 1`.
 At 24 fps, `[0, 7200)` is 300 seconds and passes. `[0, 7201)` fails. Duration,
@@ -116,13 +118,21 @@ That is what makes offline recovery tests possible. See
 ### `slate-workflow`: orchestration over ports
 
 `slate-workflow` owns the run loop. It loads a run, finds the next stage,
-atomically claims dispatch for the `RequestKey` (`try_claim_dispatch`: exactly
-one delivery or recovering worker wins, in phase `Preparing`), reserves spend,
-records attempt intent durably, atomically marks the claim `Dispatched`
-immediately before dispatching through a port (a still-`Preparing` claim can
-be released with `release_undispatched_claim` or safely reclaimed after lease
-expiry, with no reconciliation), validates the
-result with domain rules, and commits the checkpoint with optimistic concurrency.
+then dispatches in exactly this order: atomically claims dispatch for
+the `RequestKey` (`try_claim_dispatch`: exactly one delivery or
+recovering worker wins, in phase `Preparing`), records attempt intent
+durably (`record_attempt`), reserves spend keyed by that `attempt_id`
+(`reserve_spend`), atomically marks the claim `Dispatched`
+(`mark_dispatched`, which verifies an active reservation for the
+attempt) immediately before the external adapter call (a
+still-`Preparing` claim can be released with
+`release_undispatched_claim` or safely reclaimed after lease expiry,
+with no reconciliation), validates the result with domain rules, and
+commits the checkpoint with optimistic concurrency. On recovery, when a
+claim was aborted or expired in `Preparing` before dispatch, the
+workflow releases any reservation made for that attempt
+(`settle_spend` to `Released`) so the held amount no longer counts
+against spend caps, and a retry under a new `AttemptId` reserves fresh.
 Split creates independent shot subjects. Join publishes only when every expected
 subject revision exists. On recovery it reconciles unknown paid outcomes by
 request key before any resubmission. It depends only on `slate-domain` and
@@ -137,9 +147,15 @@ revision, so a stale writer gets a conflict instead of overwriting newer state.
 Dispatch claims sit in the same store: one row per `RequestKey` under a unique
 constraint (including its `ClaimPhase`), won by exactly one caller through a
 transactional compare-and-swap, so concurrent deliveries and concurrent recovery
-cannot both dispatch paid work. `mark_dispatched` flips `Preparing` to
+cannot both dispatch paid work. The dispatch sequence is identical in
+both documents: `try_claim_dispatch` (`Preparing`) -> `record_attempt`
+(durable attempt intent) -> `reserve_spend` (keyed by `attempt_id`) ->
+`mark_dispatched` (verifies an active reservation) -> external adapter
+call. `mark_dispatched` flips `Preparing` to
 `Dispatched` atomically right before dispatch; `release_undispatched_claim`
-succeeds only while still `Preparing`, spend reservations are keyed per
+succeeds only while still `Preparing`, and recovery releases any
+reservation whose claim was aborted or expired in `Preparing` before
+dispatch, spend reservations are keyed per
 `AttemptId` (each retry reserves fresh; `mark_dispatched` requires an active
 reservation for the attempt), unknown outcomes are resolved durably through
 `reconcile_unknown_attempt`, and spend settlement is an idempotent transition
@@ -165,11 +181,18 @@ into `slate-ports` or `slate-workflow` signatures. The adapter sends only scoped
 context: pinned references the role may see, nothing else. Role input is the
 closed `RoleInput` enum (structured variants with explicit pins, no raw caller
 bytes, no caller-implementable input trait). Before resolving the skill or
-dispatching, the adapter runs `validate_scoped_request`: the input project must
-equal the context project, every referenced pin must be in `allowed_refs`, and
-`request.skill` must appear in `allowed_skill_refs`, failing closed with
-`UnauthorizedContext` so unauthorized cross-project data cannot ride inside the
-input and no skill bypasses the scoped directory authorization. It enforces a
+dispatching, the workflow/adapter binds the authoritative `RunScope`
+from `RunStore` (`RunScope::from_run_record` on the `RunRecord` from
+`RunStore::load_run(&request.run_id)`), never from caller input, and
+runs `validate_scoped_request(&request, &run_scope)`:
+`request.run_id` must equal `run_scope.run_id()` and
+`request.context.project_id` must equal `run_scope.project_id()`, the
+input project must equal the context project, every referenced pin must
+be in `allowed_refs`, and `request.skill` must appear in
+`allowed_skill_refs`, failing closed with `UnauthorizedContext` so
+unauthorized cross-project data cannot ride inside the input, one
+project's context cannot ride on another project's run, and no skill
+bypasses the scoped directory authorization. It enforces a
 default-deny tool allowlist. A skill cannot grant itself tools. The skill loader
 in this crate loads a pinned skill package, checks its contract version and
 capabilities against run policy, and rejects invalid packages without falling
