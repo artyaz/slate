@@ -327,7 +327,7 @@ keyframe channel target (§7). Fields:
 | `target` **xor** `rotationEulerDeg` | Exactly one aim form is required; both or neither is schema-invalid. `target` aims the camera at that location; the rotation form gives the Euler aim directly (§1.2) |
 | `lensMm` | Number in `(0, 500]` |
 | `sensorWidthMm` | Number in `(0, 200]`; the horizontal sensor dimension |
-| `clipStart`, `clipEnd` | Numbers with `0 < clipStart < clipEnd` (the inequality is semantic, §10 step 11) |
+| `clipStart`, `clipEnd` | Numbers with `0 < clipStart < clipEnd`; semantic rule `camera.clipEnd > camera.clipStart` is required — equal or reversed planes (`clipStart >= clipEnd`) are rejected as `INVALID_CAMERA_CLIPPING` (§10 step 11) |
 | `movement` | Const `"locked-off"` |
 
 Horizontal field of view is derived, never declared:
@@ -340,7 +340,11 @@ with the lens. Benchmark cameras keep the storyboard positions converted by
 Shot 3 medium-close at `[0.55, -2.6, -0.1]` aimed at the flower hub
 `[0.95, 0, 0.06]`), all at 35 mm on a 36 mm sensor with clips `0.1`/`100`.
 A `target` equal to `location` aims nowhere and is `INVALID_CAMERA` (§10
-step 11).
+step 11). Clipping planes are ordered, not two independent bounds:
+`clipEnd > clipStart` must hold, and `clipStart >= clipEnd` (reversed or
+equal planes) is `INVALID_CAMERA_CLIPPING` (§10 step 11) — a camera whose
+far plane does not lie beyond its near plane has no valid viewing volume,
+so the document is rejected rather than repaired by swapping the planes.
 
 ## 7. Animation: keyframe channels over absolute frames
 
@@ -363,7 +367,7 @@ one property of one node to an ordered keyframe list:
 | --- | --- |
 | `nodeId` | Must resolve to a declared node (§10 step 12). At most one channel per `(nodeId, property)` pair (`DUPLICATE_CHANNEL`) |
 | `property` | Closed enum: `location`, `rotationEulerDeg`, `scale`, `petalOpeningAngleDeg`, `segmentLit` |
-| `interpolation` | Closed enum: `constant`, `linear`, `bezier` |
+| `interpolation` | Closed enum: `constant`, `linear`, `bezier` — except `segmentLit`, which MUST use `constant` only (see below) |
 | `keyframes` | Non-empty; `frame` is an absolute integer frame in `[startFrame, endFrame)` (§2), strictly increasing within the channel (§10 steps 13–14) |
 
 Property value shapes (§10 step 15, `INVALID_KEYFRAME_VALUE`):
@@ -374,7 +378,7 @@ Property value shapes (§10 step 15, `INVALID_KEYFRAME_VALUE`):
 | `rotationEulerDeg` | vec3 | Euler XYZ degrees (§1.2) |
 | `scale` | vec3 | Strictly positive components |
 | `petalOpeningAngleDeg` | One finite number | Shared mechanical-flower angle for all petals under the channel node: `0` closed and drooping, `75` fully open bloom (the `flower@1` / `expected-poses.json` convention; values outside `[0, 75]` are rejected). Benchmark channels target `node:flower-hub`, the petal pivot |
-| `segmentLit` | One finite number | Explainer gauge segment of `local:gauge@1`: exactly `0` (off, matte gray `#6E737B`) or `1` (lit amber `#E89B2D`); no intermediate states |
+| `segmentLit` | One finite number | Explainer gauge segment of `local:gauge@1`: exactly `0` (off, matte gray `#6E737B`) or `1` (lit amber `#E89B2D`); strictly binary `{0, 1}` with no intermediate emissive state, so its channel MUST use `interpolation: "constant"` only — `linear` and `bezier` are disallowed (schema `allOf`/`if`-`then` at §10 step 3, semantic backstop `INVALID_KEYFRAME_VALUE` at step 15) |
 
 Evaluation is a pure function of `(channel, absolute frame)` — no drivers,
 expressions, constraints, or dependency graphs exist in v1 to make it
@@ -394,6 +398,33 @@ otherwise:
   except the last must carry `handleOut`, and every one except the first
   must carry `handleIn` (`BEZIER_HANDLE_MISSING`, §10 step 15); handles on
   constant or linear channels are `INVALID_KEYFRAME_VALUE`.
+- **`segmentLit` is binary, so interpolation is `constant` only.** Linear
+  interpolation between `0` and `1` would evaluate to fractional emissive
+  states, and a bezier segment would evaluate to a continuum, but the
+  gauge segment has exactly two states (off `0`, lit `1`) and no
+  intermediate emissive state exists to evaluate to. A `segmentLit`
+  channel with `interpolation: "linear"` or `"bezier"` is therefore
+  rejected: `SCHEMA_INVALID` at the schema step (§10 step 3, channel
+  `allOf`/`if`-`then`), with the same rule restated semantically as
+  `INVALID_KEYFRAME_VALUE` at step 15 as a backstop.
+- **Bezier handles must respect the property domain (convex-hull
+  guarantee).** For a bounded scalar property — `petalOpeningAngleDeg`
+  in `[0, 75]`, `segmentLit` in `{0, 1}`, and likewise the bounded
+  components of the vec3 properties (`location` in `[-1000, 1000]`,
+  `rotationEulerDeg` in `[-360, 360]`, `scale` in `(0, 1000]`) —
+  `handleIn` and `handleOut` must themselves lie within the property's
+  allowed domain `[min, max]`, not merely the keyframe `value`s
+  (`INVALID_KEYFRAME_VALUE`, §10 step 15). This is sufficient, by the
+  convex hull property of cubic Bézier curves: for `t` in `[0, 1]` the
+  evaluated point is a Bernstein-weighted combination
+  `(1-t)^3 * P0 + 3(1-t)^2 t * C1 + 3(1-t) t^2 * C2 + t^3 * P3` whose
+  weights are non-negative and sum to 1, so if both endpoints `P0`, `P3`
+  and both handles `C1`, `C2` lie in `[min, max]`, every evaluated point
+  lies in `[min, max]` for all `t` in `[0, 1]`. A handle outside the
+  domain (`petalOpeningAngleDeg` value `0` with `handleOut: -1000`, for
+  example) breaks that guarantee and can pull the evaluated curve
+  outside `[0, 75]` between keyframes even when every keyframe value is
+  in range, so it is rejected rather than clamped.
 
 A channel on `location`/`rotationEulerDeg`/`scale` overrides the node's
 static transform component for every frame it covers; scalar channels drive
@@ -493,7 +524,7 @@ shot produces exactly one declared code.
 | --- | --- | --- | --- |
 | 1 | `json-parse` | `INVALID_JSON` | The file parses as JSON. Non-standard constants (`NaN`, `Infinity`, `-Infinity`) are rejected, never accepted as numbers |
 | 2 | `version-dispatch` | `UNSUPPORTED_SCHEMA_VERSION` | `schemaVersion` is the integer 1, checked before any v1 schema work |
-| 3 | `schema` | `SCHEMA_INVALID` / `ARBITRARY_SCRIPT_FORBIDDEN` / `UNSUPPORTED_OPERATION` | Validates against `shot.v1.schema.json` (§§3–7). Classification is 1-to-1 with the schema errors: a forbidden script/expression/driver/path field name anywhere → `ARBITRARY_SCRIPT_FORBIDDEN` (precedence first); else a geometry shape or light type outside the closed enums → `UNSUPPORTED_OPERATION`; else `SCHEMA_INVALID` |
+| 3 | `schema` | `SCHEMA_INVALID` / `ARBITRARY_SCRIPT_FORBIDDEN` / `UNSUPPORTED_OPERATION` | Validates against `shot.v1.schema.json` (§§3–7), including the channel `allOf`/`if`-`then` that a `segmentLit` channel MUST use `interpolation: "constant"` only (`linear`/`bezier` fail here as `SCHEMA_INVALID`; §7). Classification is 1-to-1 with the schema errors: a forbidden script/expression/driver/path field name anywhere → `ARBITRARY_SCRIPT_FORBIDDEN` (precedence first); else a geometry shape or light type outside the closed enums → `UNSUPPORTED_OPERATION`; else `SCHEMA_INVALID` |
 | 4 | `semantic-finite-values` | `NON_FINITE_VALUE` | Every numeric value is finite (backstop for programmatically constructed values; parsed-JSON overflow is already rejected at steps 1/3) |
 | 5 | `semantic-frame-interval` | `INVALID_FRAME_INTERVAL` / `DURATION_OUT_OF_RANGE` | `endFrame > startFrame`, and `1 <= endFrame - startFrame <= fps * 300` (300 s ceiling inclusive; at 24 fps 7200 passes, 7201 fails) |
 | 6 | `semantic-duplicate-ids` | `DUPLICATE_NODE_ID` / `DUPLICATE_MATERIAL_ID` / `DUPLICATE_LIGHT_ID` / `DUPLICATE_ASSET_REF` / `DUPLICATE_CHANNEL` | `nodeId`s unique in the shot, `materialId`s unique in `materials`, `lightId`s unique in `lights`, manifest refs unique, at most one channel per `(nodeId, property)`; checked in that sub-order |
@@ -501,11 +532,11 @@ shot produces exactly one declared code.
 | 8 | `semantic-unknown-asset-ref` | `UNKNOWN_ASSET_REF` | Every node `assetRef` resolves by exact string equality into `assetManifest` |
 | 9 | `semantic-unknown-material-ref` | `UNKNOWN_MATERIAL_REF` | Every node `materialRef` resolves by exact string equality into `materials` |
 | 10 | `semantic-hierarchy` | `UNKNOWN_PARENT_NODE` / `NODE_PARENT_CYCLE` | Every `parentNodeId` names a declared node other than the node itself; parent chains are acyclic |
-| 11 | `semantic-camera-resolution-geometry` | `INVALID_RESOLUTION` / `INVALID_CAMERA` / `INVALID_GEOMETRY` | `widthPx * 16 == heightPx * 9` (vertical 9:16; default 1080×1920); `clipEnd > clipStart` and `target != location` when aimed by target; torus `minorRadius < majorRadius` |
+| 11 | `semantic-camera-resolution-geometry` | `INVALID_RESOLUTION` / `INVALID_CAMERA_CLIPPING` / `INVALID_CAMERA` / `INVALID_GEOMETRY` | `widthPx * 16 == heightPx * 9` (vertical 9:16; default 1080×1920); `camera.clipEnd > camera.clipStart` required — equal or reversed planes (`clipStart >= clipEnd`) are `INVALID_CAMERA_CLIPPING`; `target != location` when aimed by target (`INVALID_CAMERA`); torus `minorRadius < majorRadius` |
 | 12 | `semantic-channel-node-ref` | `UNKNOWN_NODE_REF` | Every channel `nodeId` resolves to a declared node |
 | 13 | `semantic-keyframe-range` | `KEYFRAME_OUT_OF_RANGE` | Every keyframe satisfies `startFrame <= frame < endFrame` (absolute frames) |
 | 14 | `semantic-keyframe-monotonic` | `NON_MONOTONIC_KEYFRAME` | Keyframe frames strictly increase within each channel |
-| 15 | `semantic-keyframe-value` | `INVALID_KEYFRAME_VALUE` / `BEZIER_HANDLE_MISSING` | Value shape matches the property (vec3 vs scalar; `petalOpeningAngleDeg` in `[0, 75]`; `segmentLit` exactly 0 or 1); bezier handle completeness per §7, and no handles on constant/linear channels |
+| 15 | `semantic-keyframe-value` | `INVALID_KEYFRAME_VALUE` / `BEZIER_HANDLE_MISSING` | Value shape matches the property (vec3 vs scalar; `petalOpeningAngleDeg` in `[0, 75]`; `segmentLit` exactly 0 or 1); `segmentLit` channels MUST use `interpolation: "constant"` only (`linear`/`bezier` are `INVALID_KEYFRAME_VALUE` here as the semantic backstop for the step-3 schema rule; §7); bezier handle completeness per §7, no handles on constant/linear channels, and bezier `handleIn`/`handleOut` must lie within the bounded property domain (`INVALID_KEYFRAME_VALUE`; convex-hull guarantee, §7) |
 
 Steps 4–15 are semantic because JSON Schema cannot express them: cross-field
 comparisons (interval length against `fps`, manifest self-agreement,
@@ -583,19 +614,26 @@ the valid shot 2 in memory — trailing newline in a `nodeId`
 keyframes (`NON_MONOTONIC_KEYFRAME`), unsupported `schemaVersion: 99`
 (`UNSUPPORTED_SCHEMA_VERSION`), unknown material ref, out-of-range keyframe
 before the interval, duplicate channel, invalid frame interval, overlong
-duration, and unknown parent node. It exits non-zero on any mismatch. Save
+duration, unknown parent node, equal and reversed camera clipping planes
+(`clipStart >= clipEnd`, `INVALID_CAMERA_CLIPPING`), `segmentLit` with
+`linear` and with `bezier` interpolation (`SCHEMA_INVALID` at step 3; the
+step-15 semantic backstop is `INVALID_KEYFRAME_VALUE`), and a
+`petalOpeningAngleDeg` bezier channel whose `handleOut`/`handleIn` of
+`-1000` lie outside `[0, 75]` (`INVALID_KEYFRAME_VALUE`). It exits non-zero on any mismatch. Save
 it as `verify_shots.py` in the repository root (scratch only; do not commit
 it) and run it as above.
 
 ```python
 """Executable verification of the SLA-51 shot-format pipeline.
 
-Implements docs/architecture/shot-format.md section 8 exactly:
+Implements docs/architecture/shot-format.md section 10 exactly:
 1 json-parse, 2 version-dispatch, 3 schema (with UNSUPPORTED_OPERATION /
-ARBITRARY_SCRIPT_FORBIDDEN classification), 4 finite, 5 frame-interval,
-6 duplicates, 7 asset-manifest, 8 unknown asset, 9 unknown material,
-10 hierarchy, 11 camera/resolution/geometry, 12 channel node,
-13 keyframe range, 14 monotonic, 15 keyframe value/bezier.
+ARBITRARY_SCRIPT_FORBIDDEN classification and the segmentLit constant-only
+allOf if-then), 4 finite, 5 frame-interval, 6 duplicates, 7 asset-manifest,
+8 unknown asset, 9 unknown material, 10 hierarchy, 11 camera/resolution/
+geometry (including clipEnd > clipStart as INVALID_CAMERA_CLIPPING),
+12 channel node, 13 keyframe range, 14 monotonic, 15 keyframe value/bezier
+(including segmentLit constant-only and bezier handle domain bounds).
 """
 import copy, json, math, pathlib, sys
 
@@ -736,7 +774,7 @@ def validate(raw_text):
         return ("fail", "semantic-camera-resolution-geometry", "INVALID_RESOLUTION", f"{res['widthPx']}x{res['heightPx']}")
     cam = doc["camera"]
     if cam["clipEnd"] <= cam["clipStart"]:
-        return ("fail", "semantic-camera-resolution-geometry", "INVALID_CAMERA", "clipEnd <= clipStart")
+        return ("fail", "semantic-camera-resolution-geometry", "INVALID_CAMERA_CLIPPING", "clipEnd <= clipStart (clipStart >= clipEnd)")
     if "target" in cam and list(cam["target"]) == list(cam["location"]):
         return ("fail", "semantic-camera-resolution-geometry", "INVALID_CAMERA", "target equals location")
     for n in doc["nodes"]:
@@ -764,8 +802,26 @@ def validate(raw_text):
         if prop in VEC_PROPS:
             return isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
         return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # Bounded domains: endpoints AND bezier handles must lie inside.
+    # Convex hull (Bernstein weights >= 0, sum 1 for t in [0, 1]) then
+    # guarantees the whole evaluated curve stays inside [lo, hi].
+    SCALAR_BOUNDS = {"petalOpeningAngleDeg": (0, 75), "segmentLit": (0, 1)}
+    VEC_BOUNDS = {"location": (-1000, 1000), "rotationEulerDeg": (-360, 360), "scale": (0, 1000)}
+    def in_domain(prop, v):
+        if prop == "scale":
+            return all(0 < x <= 1000 for x in v)
+        if prop in VEC_BOUNDS:
+            lo, hi = VEC_BOUNDS[prop]
+            return all(lo <= x <= hi for x in v)
+        lo, hi = SCALAR_BOUNDS[prop]
+        return lo <= v <= hi
     for c in doc["animation"]["channels"]:
         prop = c["property"]
+        # segmentLit is strictly binary {0, 1}: constant only, no linear/bezier
+        # (schema step 3 already rejects this; this is the semantic backstop).
+        if prop == "segmentLit" and c["interpolation"] != "constant":
+            return ("fail", "semantic-keyframe-value", "INVALID_KEYFRAME_VALUE",
+                    f"segmentLit interpolation {c['interpolation']!r} != 'constant'")
         for i, k in enumerate(c["keyframes"]):
             if not shape_ok(prop, k["value"]):
                 return ("fail", "semantic-keyframe-value", "INVALID_KEYFRAME_VALUE", f"{c['nodeId']}.{prop} bad value shape at frame {k['frame']}")
@@ -776,6 +832,8 @@ def validate(raw_text):
             for h in ("handleIn", "handleOut"):
                 if h in k and not shape_ok(prop, k[h]):
                     return ("fail", "semantic-keyframe-value", "INVALID_KEYFRAME_VALUE", f"{c['nodeId']}.{prop} bad {h} shape at frame {k['frame']}")
+                if h in k and not in_domain(prop, k[h]):
+                    return ("fail", "semantic-keyframe-value", "INVALID_KEYFRAME_VALUE", f"{c['nodeId']}.{prop} {h}={k[h]} outside property domain at frame {k['frame']}")
             if c["interpolation"] == "bezier":
                 if i > 0 and "handleIn" not in k:
                     return ("fail", "semantic-keyframe-value", "BEZIER_HANDLE_MISSING", f"frame {k['frame']} lacks handleIn")
@@ -827,6 +885,37 @@ def main():
     probe("invalid-frame-interval", lambda d: d["frameInterval"].update(endFrame=120), "INVALID_FRAME_INTERVAL")
     probe("overlong-duration", lambda d: d["frameInterval"].update(endFrame=120 + 24 * 300 + 1), "DURATION_OUT_OF_RANGE")
     probe("unknown-parent", lambda d: d["nodes"][1].update(parentNodeId="node:ghost"), "UNKNOWN_PARENT_NODE")
+    # Camera clipping planes must satisfy clipEnd > clipStart (step 11).
+    probe("clip-end-equal-clip-start", lambda d: d["camera"].update(clipEnd=d["camera"]["clipStart"]), "INVALID_CAMERA_CLIPPING")
+    probe("clip-end-before-clip-start", lambda d: d["camera"].update(clipStart=100, clipEnd=0.1), "INVALID_CAMERA_CLIPPING")
+    # segmentLit is strictly binary {0, 1}: constant only (schema step 3 rejects
+    # linear/bezier; step 15 restates it as INVALID_KEYFRAME_VALUE backstop).
+    def add_segment_lit(mode):
+        def mutate(d):
+            if mode == "bezier":
+                kfs = [{"frame": 120, "value": 0, "handleOut": 0}, {"frame": 121, "value": 1, "handleIn": 1}]
+            else:
+                kfs = [{"frame": 120, "value": 0}, {"frame": 121, "value": 1}]
+            d["animation"]["channels"].append({"nodeId": "node:bead", "property": "segmentLit", "interpolation": mode, "keyframes": kfs})
+        return mutate
+    probe("segmentlit-linear-rejected", add_segment_lit("linear"), "SCHEMA_INVALID")
+    probe("segmentlit-bezier-rejected", add_segment_lit("bezier"), "SCHEMA_INVALID")
+
+    # Bezier handles must lie in the bounded property domain (convex hull, step 15):
+    # petalOpeningAngleDeg values 0 with handleOut/handleIn -1000 are outside [0, 75].
+    base3 = json.loads((DIR / "valid-shot-03-payoff-hold.json").read_text())
+    def probe3(name, mutate, want_code):
+        doc = copy.deepcopy(base3); mutate(doc)
+        r = validate(json.dumps(doc))
+        ok = r[2] == want_code
+        probes.append(ok)
+        print(f"probe {name}: code={r[2]} stage={r[1]} want={want_code}  {'OK' if ok else 'MISMATCH'}")
+    def petal_bad_handles(d):
+        for c in d["animation"]["channels"]:
+            if c["property"] == "petalOpeningAngleDeg":
+                c["interpolation"] = "bezier"
+                c["keyframes"] = [{"frame": 240, "value": 0, "handleOut": -1000}, {"frame": 359, "value": 0, "handleIn": -1000}]
+    probe3("petal-bezier-handle-out-of-domain", petal_bad_handles, "INVALID_KEYFRAME_VALUE")
 
     print(f"failures={failures} probes_failed={probes.count(False)}")
     sys.exit(1 if failures or not all(probes) else 0)

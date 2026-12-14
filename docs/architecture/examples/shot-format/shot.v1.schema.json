@@ -366,7 +366,7 @@
     },
     "camera": {
       "type": "object",
-      "description": "The one camera for the shot. v1 cameras are locked-off within a shot: reframing happens only on deterministic cut boundaries between shots, never by animating the camera inside a shot. Exactly one aim form is required: target (point the camera at this location) or rotationEulerDeg (explicit Euler aim). Both together or neither is schema-invalid. Field of view is derived by the renderer from lensMm, sensorWidthMm, and the shot resolution aspect; no fov field exists in v1.",
+      "description": "The one camera for the shot. v1 cameras are locked-off within a shot: reframing happens only on deterministic cut boundaries between shots, never by animating the camera inside a shot. Exactly one aim form is required: target (point the camera at this location) or rotationEulerDeg (explicit Euler aim). Both together or neither is schema-invalid. clipEnd must exceed clipStart (clipEnd > clipStart); equal or reversed clipping planes are rejected semantically as INVALID_CAMERA_CLIPPING because JSON Schema cannot compare across fields. Field of view is derived by the renderer from lensMm, sensorWidthMm, and the shot resolution aspect; no fov field exists in v1.",
       "required": ["cameraId", "location", "lensMm", "sensorWidthMm", "clipStart", "clipEnd", "movement"],
       "additionalProperties": false,
       "properties": {
@@ -393,7 +393,7 @@
     },
     "keyframe": {
       "type": "object",
-      "description": "One keyframe at an absolute integer frame inside the shot frameInterval (KEYFRAME_OUT_OF_RANGE otherwise). handleIn and handleOut are bezier handles with the same shape as value; semantic step BEZIER_HANDLE_MISSING requires handleOut on every bezier keyframe except the last and handleIn on every bezier keyframe except the first. Handles do not exist for constant or linear channels: declaring one there is schema-valid shape but is rejected semantically as INVALID_KEYFRAME_VALUE.",
+      "description": "One keyframe at an absolute integer frame inside the shot frameInterval (KEYFRAME_OUT_OF_RANGE otherwise). handleIn and handleOut are bezier handles with the same shape as value; semantic step BEZIER_HANDLE_MISSING requires handleOut on every bezier keyframe except the last and handleIn on every bezier keyframe except the first. Handles do not exist for constant or linear channels: declaring one there is schema-valid shape but is rejected semantically as INVALID_KEYFRAME_VALUE. For bounded properties, bezier handles must also lie within the property domain (semantically INVALID_KEYFRAME_VALUE): by the convex hull property of cubic Bezier curves, if both endpoints and both handles lie in [min, max], the evaluated curve lies in [min, max] for all t in [0, 1].",
       "required": ["frame", "value"],
       "additionalProperties": false,
       "properties": {
@@ -405,9 +405,21 @@
     },
     "channel": {
       "type": "object",
-      "description": "One animated property of one node. At most one channel per (nodeId, property) pair (DUPLICATE_CHANNEL). Keyframe frames must be strictly increasing within the channel (NON_MONOTONIC_KEYFRAME). petalOpeningAngleDeg is the shared mechanical-flower channel of fixtures/last-drop expected-poses.json (single angle for all petals of node flower, 0 closed to 75 fully open); segmentLit is the explainer gauge segment (0 off, 1 lit).",
+      "description": "One animated property of one node. At most one channel per (nodeId, property) pair (DUPLICATE_CHANNEL). Keyframe frames must be strictly increasing within the channel (NON_MONOTONIC_KEYFRAME). petalOpeningAngleDeg is the shared mechanical-flower channel of fixtures/last-drop expected-poses.json (single angle for all petals of node flower, 0 closed to 75 fully open); segmentLit is the explainer gauge segment (0 off, 1 lit) and is strictly binary with no intermediate emissive state, so a segmentLit channel MUST use interpolation constant only (linear and bezier are disallowed, see allOf if-then below and the semantic backstop in section 10 step 15).",
       "required": ["nodeId", "property", "interpolation", "keyframes"],
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": { "property": { "const": "segmentLit" } },
+            "required": ["property"]
+          },
+          "then": {
+            "properties": { "interpolation": { "const": "constant" } },
+            "required": ["interpolation"]
+          }
+        }
+      ],
       "properties": {
         "nodeId": { "$ref": "#/$defs/nodeId" },
         "property": { "enum": ["location", "rotationEulerDeg", "scale", "petalOpeningAngleDeg", "segmentLit"] },
