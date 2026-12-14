@@ -11,7 +11,7 @@ Contract v1 package `slate.chunk-scriptwriter@1.0.0` expands one assigned timed 
 
 ## Continuity and ending
 
-Use `priorChunkSummary` and `establishedFacts` to avoid repeating setup or exposition. Preserve the assigned arc and don't resolve the ending before `endingBeatId`. If the chunk is final, the payoff belongs only in that assigned final beat.
+Use `priorChunkSummary` and `establishedFacts` to avoid repeating setup or exposition. Preserve the assigned arc and don't resolve the ending before `endingBeatId`. Read `assignment.chunkPosition` as the text enum `non-final` or `final`: a `non-final` chunk must not resolve or reveal the ending, while a `final` chunk places the payoff only inside `endingBeatId`, which must be its final assigned beat.
 
 ## Modes
 

@@ -9,7 +9,7 @@
     {"id": "speech-duration-fit", "description": "Every line fits its beat and chunk and has enough frames for its words at the pinned speaking rate; same-speaker lines do not overlap."},
     {"id": "state-boundary-continuity", "description": "The script starts from required entryState and ends at required exitState; adjacent state carryover is exact."},
     {"id": "no-repeated-exposition", "description": "No fact already established in a prior chunk is restated or paraphrased."},
-    {"id": "ending-beat-guard", "description": "The ending is not resolved before endingBeatId and a final payoff occurs only in its assigned final beat."},
+    {"id": "ending-beat-guard", "description": "A chunkPosition of non-final withholds resolution; a chunkPosition of final places the payoff only in endingBeatId, the final assigned beat."},
     {"id": "short-duration-limit", "description": "The overall short duration is no greater than 300 seconds."}
   ],
   "dimensions": [

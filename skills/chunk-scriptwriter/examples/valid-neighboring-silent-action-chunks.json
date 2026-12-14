@@ -9,6 +9,7 @@
   "chunks": [
     {
       "chunkId": "chunk:1",
+      "chunkPosition": "non-final",
       "fps": 24,
       "frameRange": {"start": 0, "end": 180, "endExclusive": true},
       "entryState": {"bead@3": "balanced above chute at [-0.82, 0.62, 0]", "flower@1": "drooping, petal opening angle 0 deg"},
@@ -21,6 +22,7 @@
     },
     {
       "chunkId": "chunk:2",
+      "chunkPosition": "final",
       "fps": 24,
       "frameRange": {"start": 180, "end": 360, "endExclusive": true},
       "entryState": {"bead@3": "midway down chute, moving left to right", "flower@1": "drooping, petal opening angle 0 deg"},

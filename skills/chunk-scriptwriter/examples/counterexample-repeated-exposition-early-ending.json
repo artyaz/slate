@@ -9,6 +9,7 @@
   "chunks": [
     {
       "chunkId": "chunk:1",
+      "chunkPosition": "non-final",
       "frameRange": {"start": 0, "end": 180, "endExclusive": true},
       "entryState": {"bead@3": "balanced above chute", "flower@1": "closed"},
       "exitState": {"bead@3": "midway down chute", "flower@1": "closed"},
@@ -16,6 +17,7 @@
     },
     {
       "chunkId": "chunk:2",
+      "chunkPosition": "final",
       "frameRange": {"start": 180, "end": 360, "endExclusive": true},
       "entryState": {"bead@3": "midway down chute", "flower@1": "closed"},
       "exitState": {"bead@3": "resting in basin", "flower@1": "open"},
