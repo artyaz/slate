@@ -8,10 +8,12 @@
 #![forbid(unsafe_code)]
 
 mod identity;
+mod shot;
 mod time;
 mod timeline;
 
 pub use identity::*;
+pub use shot::*;
 pub use time::*;
 pub use timeline::*;
 

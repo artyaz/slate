@@ -6,8 +6,12 @@
 
 #![deny(warnings)]
 
+pub mod shot_gate;
+
 use slate_domain::*;
 use slate_ports::*;
+
+pub use shot_gate::*;
 
 #[derive(Debug)]
 pub enum WorkflowError {
@@ -15,6 +19,7 @@ pub enum WorkflowError {
     RunStore(RunStoreError),
     ArtifactStore(ArtifactStoreError),
     RoleRunner(RoleRunnerError),
+    ShotGate(ShotGateError),
     Message(String),
 }
 impl std::fmt::Display for WorkflowError {
@@ -24,6 +29,7 @@ impl std::fmt::Display for WorkflowError {
             Self::RunStore(e) => write!(f, "{e}"),
             Self::ArtifactStore(e) => write!(f, "{e}"),
             Self::RoleRunner(e) => write!(f, "{e}"),
+            Self::ShotGate(e) => write!(f, "{e}"),
             Self::Message(m) => write!(f, "{m}"),
         }
     }
@@ -47,6 +53,16 @@ impl From<ArtifactStoreError> for WorkflowError {
 impl From<RoleRunnerError> for WorkflowError {
     fn from(e: RoleRunnerError) -> Self {
         Self::RoleRunner(e)
+    }
+}
+impl From<ShotGateError> for WorkflowError {
+    fn from(e: ShotGateError) -> Self {
+        Self::ShotGate(e)
+    }
+}
+impl From<ShotDiagnostic> for WorkflowError {
+    fn from(e: ShotDiagnostic) -> Self {
+        Self::ShotGate(ShotGateError::Diagnostic(e))
     }
 }
 
