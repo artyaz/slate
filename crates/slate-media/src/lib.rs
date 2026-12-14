@@ -9,6 +9,7 @@ pub mod blender_compiler;
 pub mod dialogue_timing;
 pub mod export_verifier;
 pub mod ffmpeg_encoder;
+pub mod headless_renderer;
 pub mod process_config;
 pub mod resumable_render;
 pub mod speech_adapter;
@@ -56,6 +57,15 @@ pub use ffmpeg_encoder::{
     RecordsEncodeRequest, DEFAULT_ENCODE_TIMEOUT_SECS, DEFAULT_MAX_AUDIO_BYTES,
     DEFAULT_MAX_CAPTIONS_BYTES, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_MAX_TOTAL_INPUT_BYTES, DEFAULT_PROBE_TIMEOUT_SECS, MAX_ENCODE_TIMEOUT_SECS,
+};
+pub use headless_renderer::{
+    build_headless_blender_args, frame_file_name, FrameSelection, HeadlessBlenderRenderer,
+    HeadlessFrameRangeRenderer, HeadlessRenderConfig, HeadlessRenderDiagnostics,
+    HeadlessRenderError, HeadlessRenderReport, HeadlessRenderRequest, RenderProgressEvent,
+    RenderResourceLimits, RenderedFrameOutput, DEFAULT_HEADLESS_MAX_THREADS,
+    DEFAULT_HEADLESS_TIMEOUT, DEFAULT_MAX_DIAGNOSTICS_BYTES, DEFAULT_MAX_OUTPUT_FRAME_BYTES,
+    HEADLESS_RENDER_STAGE, MAX_DIAGNOSTICS_BYTES_CAP, MAX_HEADLESS_RENDER_FPS,
+    MAX_HEADLESS_RENDER_FRAMES, MAX_HEADLESS_THREADS, MAX_HEADLESS_TIMEOUT_SECS,
 };
 pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
 pub use resumable_render::{
