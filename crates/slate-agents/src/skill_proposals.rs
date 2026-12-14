@@ -49,6 +49,16 @@ pub const MAX_PROPOSAL_EXAMPLES: usize = 64;
 pub const MAX_REPLAY_INPUT_BYTES: usize = 64 * 1024;
 /// Maximum bytes accepted by a JSONL proposal-store import/export.
 pub const MAX_PROPOSAL_STORE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum bytes of one serialized proposal (one JSONL line).
+///
+/// This single bound is enforced during proposal validation, during
+/// `export_jsonl`/`save_to_file`, and during
+/// `import_jsonl`/`load_from_file`, so any proposal the store accepts
+/// is guaranteed to round-trip through export then import. It is
+/// strictly within [`MAX_PROPOSAL_STORE_BYTES`].
+pub const MAX_PROPOSAL_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+const _: () = assert!(MAX_PROPOSAL_LINE_BYTES <= MAX_PROPOSAL_STORE_BYTES);
 
 fn has_line_separator(s: &str) -> bool {
     s.chars().any(|c| c == '\u{2028}' || c == '\u{2029}')
@@ -421,6 +431,41 @@ fn validate_candidate(package: &SkillPackage) -> ProposalResult<SkillPackage> {
         )));
     }
     load_package_str(&raw).map_err(ProposalError::from)
+}
+
+/// Read an optional string field from an imported JSONL object.
+/// Missing keys and JSON `null` mean absent; any other non-string
+/// value (number, bool, array, object) is malformed and rejected
+/// instead of silently erasing revision metadata.
+fn opt_string_field(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    line: usize,
+) -> ProposalResult<Option<String>> {
+    match obj.get(name) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(ProposalError::invalid_draft(format!(
+            "proposal import line {line}: field {name:?} must be a string or null"
+        ))),
+    }
+}
+
+/// Classify an active-registry read for replay: only the expected
+/// `SkillNotFound` variant means "no active pin"; every other error
+/// (including lock poisoning) propagates so replay never reports
+/// `active_registry_unchanged` from a read that could not be made.
+fn active_ref_or_none(
+    result: crate::versioned_registry::VersionedResult<PinnedSkillRef>,
+) -> ProposalResult<Option<PinnedSkillRef>> {
+    match result {
+        Ok(pin) => Ok(Some(pin)),
+        Err(VersionedSkillRegistryError::SkillNotFound { .. }) => Ok(None),
+        Err(VersionedSkillRegistryError::LockPoisoned) => Err(ProposalError::LockPoisoned),
+        Err(e) => Err(ProposalError::Registry {
+            reason: e.to_string(),
+        }),
+    }
 }
 
 fn check_subset(requested: &[String], ceiling: &[String]) -> Result<(), ProposalError> {
@@ -898,6 +943,17 @@ impl SkillProposalStore {
             content_hash,
             status: ProposalStatus::Proposed,
         };
+        // The serialized proposal must fit the one JSONL line bound
+        // enforced on import, so an accepted proposal always
+        // round-trips through export -> import.
+        let serialized = serde_json::to_string(&Self::proposal_to_json(&proposal))
+            .map_err(|e| ProposalError::invalid_draft(format!("cannot serialize proposal: {e}")))?;
+        if serialized.len() > MAX_PROPOSAL_LINE_BYTES {
+            return Err(ProposalError::invalid_draft(format!(
+                "serialized proposal exceeds {MAX_PROPOSAL_LINE_BYTES} bytes ({} bytes)",
+                serialized.len()
+            )));
+        }
         map.insert(key, proposal.clone());
         Ok(proposal)
     }
@@ -1021,6 +1077,13 @@ impl SkillProposalStore {
             let line = serde_json::to_string(&Self::proposal_to_json(proposal)).map_err(|e| {
                 ProposalError::invalid_draft(format!("cannot serialize proposal: {e}"))
             })?;
+            if line.len() > MAX_PROPOSAL_LINE_BYTES {
+                return Err(ProposalError::invalid_draft(format!(
+                    "serialized proposal {} exceeds {MAX_PROPOSAL_LINE_BYTES} bytes ({} bytes)",
+                    proposal.proposal_id,
+                    line.len()
+                )));
+            }
             out.push_str(&line);
             out.push('\n');
         }
@@ -1050,10 +1113,11 @@ impl SkillProposalStore {
             if line.is_empty() {
                 continue;
             }
-            if line.len() > crate::versioned_registry::MAX_PACKAGE_JSON_BYTES {
+            if line.len() > MAX_PROPOSAL_LINE_BYTES {
                 return Err(ProposalError::invalid_draft(format!(
-                    "proposal import line {} exceeds size bound",
-                    index + 1
+                    "proposal import line {} exceeds {MAX_PROPOSAL_LINE_BYTES} bytes ({} bytes)",
+                    index + 1,
+                    line.len()
                 )));
             }
             let value: serde_json::Value = serde_json::from_str(line).map_err(|e| {
@@ -1078,11 +1142,6 @@ impl SkillProposalStore {
                             index + 1
                         ))
                     })
-            };
-            let get_opt_str = |name: &str| -> Option<String> {
-                obj.get(name)
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
             };
             let get_str_vec = |name: &str| -> ProposalResult<Vec<String>> {
                 let arr = obj
@@ -1165,8 +1224,8 @@ impl SkillProposalStore {
                     ))
                 })?,
                 source_role: role_from_str(&get_str("source_role")?)?,
-                base_skill_id: get_opt_str("base_skill_id"),
-                base_version: get_opt_str("base_version"),
+                base_skill_id: opt_string_field(obj, "base_skill_id", index + 1)?,
+                base_version: opt_string_field(obj, "base_version", index + 1)?,
                 base_capabilities: None,
                 permitted_capabilities: Some(ceiling.clone()),
                 motivation: get_str("motivation")?,
@@ -1395,7 +1454,8 @@ pub fn replay_candidate_in_isolation(
 
     let candidate_skill_id = candidate.pinned_ref.skill_id.clone();
     let snapshot_pin_before = snapshot.pin_for(&candidate_skill_id).cloned();
-    let active_pin_before = registry.active_ref(project_id, &candidate_skill_id).ok();
+    let active_pin_before =
+        active_ref_or_none(registry.active_ref(project_id, &candidate_skill_id))?;
     let snapshot_pins_before = snapshot.pins();
 
     // Baseline: the snapshot's package for this skill, when present.
@@ -1408,6 +1468,35 @@ pub fn replay_candidate_in_isolation(
         return Err(ProposalError::BaseSkillNotFound {
             skill_id: candidate_skill_id.clone(),
         });
+    }
+    // A revision proposal is based on one recorded baseline version;
+    // replay must substitute over exactly that snapshot baseline.
+    match (&proposal.base_skill_id, &proposal.base_version) {
+        (Some(base_skill_id), Some(base_version)) => {
+            let baseline = baseline_package.as_ref().expect("checked above");
+            if baseline.pinned_ref.skill_id != *base_skill_id {
+                return Err(ProposalError::BaseMismatch {
+                    reason: format!(
+                        "snapshot baseline skill {} does not match proposal base skill {base_skill_id}",
+                        baseline.pinned_ref.skill_id
+                    ),
+                });
+            }
+            if baseline.pinned_ref.version != *base_version {
+                return Err(ProposalError::BaseMismatch {
+                    reason: format!(
+                        "proposal base version {base_version} does not match snapshot baseline version {} for {base_skill_id}",
+                        baseline.pinned_ref.version
+                    ),
+                });
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(ProposalError::BaseMismatch {
+                reason: "base_skill_id and base_version must be set together".to_string(),
+            });
+        }
+        (None, None) => {}
     }
     if let Some(baseline) = &baseline_package {
         check_subset(
@@ -1452,10 +1541,10 @@ pub fn replay_candidate_in_isolation(
     }
 
     // Prove nothing live moved.
-    let active_pin_after = registry.active_ref(project_id, &candidate_skill_id).ok();
+    let active_pin_after =
+        active_ref_or_none(registry.active_ref(project_id, &candidate_skill_id))?;
     let snapshot_pin_after = snapshot.pin_for(&candidate_skill_id).cloned();
-    let active_registry_unchanged = active_pin_before == active_pin_after
-        && registry.active_ref(project_id, &candidate_skill_id).ok() == active_pin_before;
+    let active_registry_unchanged = active_pin_before == active_pin_after;
     let run_snapshot_unchanged =
         snapshot_pins_before == snapshot.pins() && snapshot_pin_before == snapshot_pin_after;
     if !active_registry_unchanged {
@@ -1532,5 +1621,86 @@ impl CandidateReplayHarness {
             proposal_id,
             test_input,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pin() -> PinnedSkillRef {
+        PinnedSkillRef {
+            skill_id: "slate.x".to_string(),
+            version: "1.0.0".to_string(),
+            content_hash: ContentHash::new("0".repeat(64)).expect("valid hash"),
+        }
+    }
+
+    #[test]
+    fn active_ref_or_none_only_treats_skill_not_found_as_none() {
+        assert_eq!(active_ref_or_none(Ok(pin())).unwrap(), Some(pin()));
+        assert_eq!(
+            active_ref_or_none(Err(VersionedSkillRegistryError::SkillNotFound {
+                skill_id: "slate.x".to_string(),
+            }))
+            .unwrap(),
+            None
+        );
+        // Lock poisoning must propagate, never read as "no pin".
+        let err = active_ref_or_none(Err(VersionedSkillRegistryError::LockPoisoned)).unwrap_err();
+        assert!(matches!(err, ProposalError::LockPoisoned), "got {err:?}");
+        // Any other registry error must also propagate.
+        let err = active_ref_or_none(Err(VersionedSkillRegistryError::Internal {
+            reason: "boom".to_string(),
+        }))
+        .unwrap_err();
+        assert!(matches!(err, ProposalError::Registry { .. }), "got {err:?}");
+        let err = active_ref_or_none(Err(VersionedSkillRegistryError::Io {
+            path: PathBuf::from("x"),
+            reason: "boom".to_string(),
+        }))
+        .unwrap_err();
+        assert!(matches!(err, ProposalError::Registry { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn opt_string_field_distinguishes_null_and_missing_from_malformed() {
+        for field in ["base_skill_id", "base_version"] {
+            let missing = serde_json::Map::new();
+            assert_eq!(opt_string_field(&missing, field, 1).unwrap(), None);
+
+            let null_obj: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&format!(r#"{{"{field}": null}}"#)).unwrap();
+            assert_eq!(opt_string_field(&null_obj, field, 1).unwrap(), None);
+
+            let str_obj: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&format!(r#"{{"{field}": "1.0.0"}}"#)).unwrap();
+            assert_eq!(
+                opt_string_field(&str_obj, field, 1).unwrap(),
+                Some("1.0.0".to_string())
+            );
+
+            for raw in [
+                format!(r#"{{"{field}": 123}}"#),
+                format!(r#"{{"{field}": true}}"#),
+                format!(r#"{{"{field}": []}}"#),
+                format!(r#"{{"{field}": {{}}}}"#),
+            ] {
+                let obj: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&raw).unwrap();
+                let err = opt_string_field(&obj, field, 7).unwrap_err();
+                assert!(
+                    matches!(err, ProposalError::InvalidDraft { .. }),
+                    "{raw} got {err:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn proposal_line_bound_is_within_store_bound() {
+        let (line, store) = (MAX_PROPOSAL_LINE_BYTES, MAX_PROPOSAL_STORE_BYTES);
+        assert!(line <= store);
+        assert_eq!(line, 4 * 1024 * 1024);
     }
 }

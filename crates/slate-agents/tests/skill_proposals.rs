@@ -749,3 +749,163 @@ fn status_lifecycle_is_store_local_and_jsonl_roundtrips() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn oversized_serialized_proposal_is_rejected_at_proposal_time() {
+    use slate_agents::skill_proposals::MAX_PROPOSAL_LINE_BYTES;
+
+    let proj = project("project-alpha");
+    let store = SkillProposalStore::new();
+
+    // A candidate that is itself valid Contract v1, plus the maximum
+    // number of maximum-size examples: every individual field is in
+    // bounds, but the serialized proposal exceeds the JSONL line bound.
+    let mut pkg = candidate_package();
+    pkg.instructions = format!("{} {}", MARKER, "x".repeat(1_500_000));
+    pkg = slate_agents::canonicalize_skill_package(pkg);
+    let big_examples: Vec<ProposalExample> = (0..64)
+        .map(|_| ProposalExample::new("i".repeat(15_000), "o".repeat(15_000), "e".repeat(15_000)))
+        .collect();
+    let draft = SkillProposalDraft::new(
+        proj.clone(),
+        run_id("run-env-50"),
+        ProductionRoleKind::EnvironmentDesigner,
+        pkg,
+    )
+    .with_proposal_id(ProposalId::new("env-too-large-1").unwrap())
+    .with_motivation("Motivation with enough detail.")
+    .with_examples(big_examples)
+    .with_expected_improvement("Expected improvement is measurable.")
+    .as_revision(ENV_SKILL, "1.0.0");
+    let err = store.propose(draft).unwrap_err();
+    assert!(
+        matches!(&err, ProposalError::InvalidDraft { reason } if reason.contains("serialized proposal exceeds")),
+        "got {err:?}"
+    );
+    assert!(
+        store.list(&proj).unwrap().is_empty(),
+        "oversized proposal must never be stored"
+    );
+
+    // A proposal within the line bound round-trips cleanly through
+    // export -> import.
+    let registry = registry_with_builtins();
+    let proposal = propose_env_rule(&store, &registry, &proj);
+    let exported = store.export_jsonl(&proj).unwrap();
+    for line in exported.lines() {
+        assert!(line.len() <= MAX_PROPOSAL_LINE_BYTES);
+    }
+    let fresh = SkillProposalStore::new();
+    assert_eq!(fresh.import_jsonl(&exported).unwrap(), 1);
+    assert_eq!(
+        fresh
+            .get(&proj, &proposal.proposal_id)
+            .unwrap()
+            .content_hash,
+        proposal.content_hash
+    );
+}
+
+#[test]
+fn malformed_base_metadata_in_import_is_rejected() {
+    let registry = registry_with_builtins();
+    let proj = project("project-alpha");
+    let store = SkillProposalStore::new();
+    propose_env_rule(&store, &registry, &proj);
+    let exported = store.export_jsonl(&proj).unwrap();
+
+    // Non-string, non-null base_skill_id / base_version must fail
+    // cleanly instead of being silently treated as absent.
+    for (field, value) in [
+        ("base_skill_id", serde_json::json!(123)),
+        ("base_skill_id", serde_json::json!(true)),
+        (
+            "base_skill_id",
+            serde_json::json!(["slate.environment-designer"]),
+        ),
+        ("base_version", serde_json::json!(123)),
+        ("base_version", serde_json::json!(true)),
+        ("base_version", serde_json::json!({"version": "1.0.0"})),
+    ] {
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(exported.trim()).expect("one exported JSON object");
+        parsed[field] = value;
+        let malformed = format!("{}\n", serde_json::to_string(&parsed).unwrap());
+        let fresh = SkillProposalStore::new();
+        let err = fresh.import_jsonl(&malformed).unwrap_err();
+        assert!(
+            matches!(err, ProposalError::InvalidDraft { .. }),
+            "{field} got {err:?}"
+        );
+        assert!(fresh.list(&proj).unwrap().is_empty());
+    }
+
+    // JSON null (a brand-new skill with no baseline) still imports.
+    let mut raw: serde_json::Value =
+        serde_json::from_str(&candidate_raw()).expect("candidate parses");
+    raw["id"] = serde_json::json!("slate.project-local-frustum");
+    raw["version"] = serde_json::json!("0.1.0");
+    let local_raw = serde_json::to_string(&raw).unwrap();
+    let local_draft = SkillProposalDraft::from_raw_candidate(
+        proj.clone(),
+        run_id("run-env-51"),
+        ProductionRoleKind::EnvironmentDesigner,
+        &local_raw,
+        "Project-local framing checks keep being rediscovered per run.",
+        examples(),
+        "New local skill passes the two recurring layouts in replay.",
+        vec![
+            "canon.read".to_string(),
+            "project.read".to_string(),
+            "assets.read".to_string(),
+        ],
+    )
+    .expect("raw candidate loads")
+    .with_proposal_id(ProposalId::new("local-frustum-null").unwrap());
+    let local_store = SkillProposalStore::new();
+    local_store.propose(local_draft).unwrap();
+    let local_exported = local_store.export_jsonl(&proj).unwrap();
+    assert!(local_exported.contains("\"base_skill_id\":null"));
+    assert!(local_exported.contains("\"base_version\":null"));
+    let fresh = SkillProposalStore::new();
+    assert_eq!(fresh.import_jsonl(&local_exported).unwrap(), 1);
+    let restored = fresh
+        .get(&proj, &ProposalId::new("local-frustum-null").unwrap())
+        .unwrap();
+    assert!(restored.base_skill_id.is_none());
+    assert!(restored.base_version.is_none());
+}
+
+#[test]
+fn replay_rejects_snapshot_that_pins_a_different_base_version() {
+    let registry = registry_with_builtins();
+    let proj = project("project-alpha");
+    let store = SkillProposalStore::new();
+    // Proposal is recorded against base foo@1.0.0.
+    let proposal = propose_env_rule(&store, &registry, &proj);
+    assert_eq!(proposal.base_version.as_deref(), Some("1.0.0"));
+
+    // The snapshot now pins foo@2.0.0 for the same project.
+    let raw_v2 = mutated_env_raw(|v| {
+        v["version"] = serde_json::json!("2.0.0");
+    });
+    registry
+        .register_project_override(&proj, &raw_v2)
+        .expect("2.0.0 override registers");
+    let snapshot = registry.snapshot_for_run(&proj).unwrap();
+    assert_eq!(snapshot.pin_for(ENV_SKILL).unwrap().version, "2.0.0");
+
+    let err = replay_candidate_in_isolation(
+        &store,
+        &registry,
+        &snapshot,
+        &proj,
+        &proposal.proposal_id,
+        "Replay against the wrong baseline.",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, ProposalError::BaseMismatch { reason } if reason.contains("1.0.0") && reason.contains("2.0.0")),
+        "got {err:?}"
+    );
+}
