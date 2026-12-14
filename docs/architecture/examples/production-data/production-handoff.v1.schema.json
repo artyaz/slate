@@ -122,7 +122,7 @@
       "type": "string",
       "pattern": "^chunk:[0-9]+$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
-      "description": "Generic chunk identifier, used only for model-attempt traceability links (run.modelAttempts[].chunkId). Role-bearing chunkId fields are stricter and do not use this definition: setup.chunkId is const chunk:0, and timedChunk.chunkId must match ^chunk:[1-9][0-9]*$ (a nonzero timed chunk; the semantic step additionally requires it to equal chunk:<index>). A chunk is a span of story work, neither a shot nor a model call."
+      "description": "Generic chunk identifier, used only for model-attempt traceability links (run.modelAttempts[].chunkId). Role-bearing chunkId fields are stricter and do not use this definition: setup.chunkId is const chunk:0, and timedChunk.chunkId must match ^chunk:[1-9][0-9]*$ (a nonzero timed chunk; the semantic step additionally requires the positional sequence chunks[i].chunkId == chunk:<i + 1>). A chunk is a span of story work, neither a shot nor a model call."
     },
     "shotId": {
       "type": "string",
@@ -349,15 +349,15 @@
     },
     "timedChunk": {
       "type": "object",
-      "description": "One timed story chunk 1..N: a span of the timeline split at natural beats. A chunk is neither a shot nor a model call; model attempts are recorded on the Run.",
-      "required": ["chunkId", "index", "kind", "frameRange", "shots", "upstreamRefs"],
+      "description": "One timed story chunk 1..N: a span of the timeline split at natural beats. A chunk is neither a shot nor a model call; model attempts are recorded on the Run. Every timed chunk must carry both entryState and exitState (either may be an empty object declaring no facts at that boundary, but neither map may be omitted); the exit state of each chunk is reconciled against the entry state of the next chunk by pipeline step 14 (CHUNK_CONTINUITY_MISMATCH).",
+      "required": ["chunkId", "index", "kind", "frameRange", "shots", "entryState", "exitState", "upstreamRefs"],
       "additionalProperties": false,
       "properties": {
         "chunkId": {
           "type": "string",
           "pattern": "^chunk:[1-9][0-9]*$",
           "not": { "pattern": "[\\r\\n\\u2028\\u2029]" },
-          "description": "Timed chunk identifier. Role-locked to a nonzero positive chunk number (^chunk:[1-9][0-9]*$): chunk:0 is schema-invalid here because chunk:0 is reserved for setup. The pattern checks shape only; the mandatory semantic step (pipeline step 11) additionally requires chunkId to equal chunk:<index> exactly for this chunk's index >= 1, rejected with CHUNK_ID_INDEX_MISMATCH otherwise."
+          "description": "Timed chunk identifier. Role-locked to a nonzero positive chunk number (^chunk:[1-9][0-9]*$): chunk:0 is schema-invalid here because chunk:0 is reserved for setup. The pattern checks shape only; the mandatory semantic step (pipeline step 11) additionally requires the timed chunks, in array order, to form the exact unique contiguous sequence 1..=N: for every position i (0-based) chunks[i].index must equal i + 1 and chunks[i].chunkId must equal chunk:<i + 1>, rejected with CHUNK_ID_INDEX_MISMATCH otherwise (duplicate or non-contiguous indexes included)."
         },
         "index": { "type": "integer", "minimum": 1 },
         "kind": { "const": "timed" },
@@ -381,7 +381,7 @@
         },
         "exitState": {
           "type": "object",
-          "description": "Ending state returned by the chunk for reconciliation in story order, keyed by subject reference. Keys must be valid pinned subject references (pinnedRef syntax, e.g. bead@3) with no line terminators; values are strings.",
+          "description": "Ending state returned by the chunk for reconciliation in story order, keyed by subject reference. Required on every timed chunk (may be an empty object). Keys must be valid pinned subject references (pinnedRef syntax, e.g. bead@3) with no line terminators; values are strings. For every subject key that the next timed chunk declares in its entryState, pipeline step 14 requires this map's value for that key to equal the next entryState value exactly (CHUNK_CONTINUITY_MISMATCH otherwise).",
           "propertyNames": {
             "allOf": [
               { "$ref": "#/$defs/pinnedRef" },

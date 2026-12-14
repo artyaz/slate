@@ -1,5 +1,5 @@
 {
-  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage (including nested shot/beat/line containment and shot partition), artifact grant project binding, timed chunkId/index equality, revision-pin consistency, and setup-reference matching. Each case pins the exact stage and structured error code that order must produce.",
+  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage (including nested shot/beat/line containment and shot partition), artifact grant project binding, positional timed chunkId/index contiguity (exact sequence 1..=N in array order), revision-pin consistency, setup-reference matching, and semantic chunk-continuity matching. Each case pins the exact stage and structured error code that order must produce.",
   "documentVersion": 1,
   "schema": "production-handoff.v1.schema.json",
   "validationOrder": [
@@ -19,7 +19,7 @@
       "step": 3,
       "stage": "schema",
       "errorCode": "SCHEMA_INVALID",
-      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields and on entryState/exitState keys (propertyNames: pinned subject-reference syntax plus the line-terminator not-pattern), closed fixed-shape objects (additionalProperties: false; entryState/exitState are keyed maps allowing only propertyNames-validated keys with string values), the Chunk 0 frameRange/duration ban and zero consts, setup.chunkId const chunk:0, timed chunkId pattern ^chunk:[1-9][0-9]*$ (nonzero), and modelAttempt upstreamRefs required with minItems 1. totalFrames carries only minimum 0 here so 0 reaches step 7. Any schema or semantic failure on setup.frameRange, setup.durationFrames (likewise durationSeconds), setup.screenTimeFrames, a nonzero setup.speechInEditFrames, or a nonzero setup.captionsInEdit is reported with the specific code TIMED_SETUP, never SCHEMA_INVALID."
+      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields and on entryState/exitState keys (propertyNames: pinned subject-reference syntax plus the line-terminator not-pattern), closed fixed-shape objects (additionalProperties: false; entryState/exitState are keyed maps allowing only propertyNames-validated keys with string values), the Chunk 0 frameRange/duration ban and zero consts, setup.chunkId const chunk:0, timed chunkId pattern ^chunk:[1-9][0-9]*$ (nonzero), entryState and exitState required on every timed chunk (empty object declares no facts; omission is schema-invalid), and modelAttempt upstreamRefs required with minItems 1. totalFrames carries only minimum 0 here so 0 reaches step 7. Any schema or semantic failure on setup.frameRange, setup.durationFrames (likewise durationSeconds), setup.screenTimeFrames, a nonzero setup.speechInEditFrames, or a nonzero setup.captionsInEdit is reported with the specific code TIMED_SETUP, never SCHEMA_INVALID."
     },
     {
       "step": 4,
@@ -67,7 +67,7 @@
       "step": 11,
       "stage": "semantic-chunk-id-index",
       "errorCode": "CHUNK_ID_INDEX_MISMATCH",
-      "rule": "Every timed chunk chunkId must equal chunk:<index> exactly for its own index >= 1 (e.g. index 2 with chunkId chunk:3 is rejected here). The schema already role-locks setup.chunkId to const chunk:0 and timed chunkId to ^chunk:[1-9][0-9]*$ at step 3; this step enforces the cross-field equality JSON Schema cannot express."
+      "rule": "Timed chunks in array order must form the exact unique contiguous sequence 1..=N: for every position i (0-based), chunks[i].index must equal i + 1 and chunks[i].chunkId must equal chunk:<i + 1>. Duplicate indexes (e.g. a second chunk with index 1 and chunkId chunk:1, giving [1, 1]) and non-contiguous indexes (e.g. [1, 3], or index 2 with chunkId chunk:3) are rejected here, never renumbered. The schema already role-locks setup.chunkId to const chunk:0 and timed chunkId to ^chunk:[1-9][0-9]*$ at step 3; this step enforces the positional cross-field equality JSON Schema cannot express."
     },
     {
       "step": 12,
@@ -80,6 +80,12 @@
       "stage": "semantic-setup-reference",
       "errorCode": "SETUP_REFERENCE_MISMATCH",
       "rule": "Every setup:* entry in any upstreamRefs array must equal the exact declared <setup.setupId>@<setup.revision> by exact string equality with the declared Chunk 0 record and its authoritative revision (e.g. setup:last-drop-chunk0@1 when setup.revision is 1; setup:last-drop@1 and setup:last-drop-chunk0@999 resolve nowhere and are rejected here)."
+    },
+    {
+      "step": 14,
+      "stage": "semantic-chunk-continuity",
+      "errorCode": "CHUNK_CONTINUITY_MISMATCH",
+      "rule": "For every adjacent timed chunk pair (chunks[i], chunks[i + 1]) in array order, for every subject key k in chunks[i + 1].entryState, if k is in chunks[i].exitState then chunks[i].exitState[k] must equal chunks[i + 1].entryState[k] by exact string equality (e.g. chunk:1 exitState bead@3 must equal chunk:2 entryState bead@3). Every key in chunks[0].entryState must match Chunk 0 initial state for that key if declared; in v1 Chunk 0 declares no initial-state map, so chunks[0].entryState is the initial timed state. A contradictory boundary value is rejected here, never repaired by copying one side over the other."
     }
   ],
   "cases": [
@@ -88,7 +94,7 @@
       "expected": "pass",
       "stage": null,
       "errorCode": null,
-      "detail": "The Last Drop at 24 fps: untimed Chunk 0 setup with no frameRange, timed chunks [0,120) and [120,360), three shots, no lines, synchronized foley audio track, model attempts recorded only on the Run."
+      "detail": "The Last Drop at 24 fps: untimed Chunk 0 setup with no frameRange, timed chunks [0,120) and [120,360) with positional indexes [1, 2], three shots, no lines, synchronized foley audio track, model attempts recorded only on the Run. Every timed chunk carries entryState and exitState, and the chunk:1 exitState bead@3 value equals the chunk:2 entryState bead@3 value exactly, satisfying step 14."
     },
     {
       "fixture": "invalid-duplicate-ids.json",

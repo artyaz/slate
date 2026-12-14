@@ -44,7 +44,7 @@ case-folded similarity.
 | `shortId` | `short:<slug>` | One short inside the project, e.g. `short:last-drop` |
 | `runId` | `run:<slug>` | One attempt at a specific short revision |
 | `setupId` | `setup:<slug>` | The Chunk 0 setup record; pinned references to it are `<setupId>@<setup.revision>` exactly, matched by §8 step 13 |
-| `chunkId` | `chunk:0` (setup only); `chunk:<n>` with `n >= 1` (timed only) | Role-locked: `setup.chunkId` is exactly `chunk:0`, a timed chunk's `chunkId` is a nonzero `chunk:<n>` and must equal `chunk:<index>` (§8 step 11) |
+| `chunkId` | `chunk:0` (setup only); `chunk:<n>` with `n >= 1` (timed only) | Role-locked: `setup.chunkId` is exactly `chunk:0`, a timed chunk's `chunkId` is a nonzero `chunk:<n>`; timed chunks in array order must form the exact sequence `1..=N` with `chunks[i].index == i + 1` and `chunks[i].chunkId == "chunk:<i + 1>"` (§8 step 11) |
 | `beatId` | `beat:<slug>` | One story beat; unique across the whole short |
 | `shotId` | `shot:<n>` | One shot on the timeline |
 | `lineId` | `line:<slug>` | One attributed line inside a shot |
@@ -74,7 +74,11 @@ schema, without exception:
   `"propertyNames"` — `pinnedRef` syntax (e.g. `bead@3`) plus
   `"not": { "pattern": "[\\r\\n\\u2028\\u2029]" }`, so a key containing
   a line terminator is schema-invalid — and string values via
-  `"additionalProperties": { "type": "string" }`.
+  `"additionalProperties": { "type": "string" }`. Both maps are
+  **required on every timed chunk** (`timedChunk.required` in the
+  schema): a chunk that declares no facts at a boundary carries the
+  empty object `{}`, never an omitted map, so no chunk can silently
+  skip the continuity reconciliation of §8 step 14.
 
 An `artifact` object bundles its `artifactId` with a `contentHash` of the
 form `sha256:` plus 64 lowercase hex digits, a positive `sizeBytes`, the
@@ -279,7 +283,7 @@ code, so every invalid bundle produces exactly one declared code:
 | --- | --- | --- | --- |
 | 1 | `json-parse` | `INVALID_JSON` | The file parses as JSON |
 | 2 | `version-dispatch` | `UNSUPPORTED_SCHEMA_VERSION` | `schemaVersion` is the integer 1, checked before any v1 schema work |
-| 3 | `schema` | `SCHEMA_INVALID` (or `TIMED_SETUP` for any timing/screen-time/edit-speech/caption failure on `setup`) | Validates against `production-handoff.v1.schema.json`; `setup.chunkId` must be `chunk:0` and each timed `chunkId` must match `^chunk:[1-9][0-9]*$` |
+| 3 | `schema` | `SCHEMA_INVALID` (or `TIMED_SETUP` for any timing/screen-time/edit-speech/caption failure on `setup`) | Validates against `production-handoff.v1.schema.json`; `setup.chunkId` must be `chunk:0`, each timed `chunkId` must match `^chunk:[1-9][0-9]*$`, and every timed chunk must carry both `entryState` and `exitState` (required; an empty object declares no facts, omission is schema-invalid) |
 | 4 | `semantic-duplicate-beat-id` | `DUPLICATE_BEAT_ID` | Beat IDs unique bundle-wide, across chunks and shots |
 | 5 | `semantic-unknown-speaker` | `UNKNOWN_SPEAKER` | Every line `speakerId` resolves in Chunk 0 or the pinned directory |
 | 6 | `semantic-run-id` | `RUN_ID_MISMATCH` | Top-level `runId` equals `run.runId` |
@@ -287,9 +291,10 @@ code, so every invalid bundle produces exactly one declared code:
 | 8 | `semantic-frame-range` | `FRAME_RANGE_INVALID` | Every `frameRange` has `end > start` |
 | 9 | `semantic-timeline` | `TIMELINE_GAP` / `TIMELINE_OVERLAP` / `TIMELINE_RANGE_OUT_OF_BOUNDS` / `TIMELINE_COVERAGE_INVALID` | Timed chunks cover `[0, totalFrames)` exactly; every shot and beat inside a timed chunk satisfies `chunk.start <= item.start < item.end <= chunk.end`, shots partition each chunk's `[start, end)`, and every beat/line stays inside its enclosing shot/chunk and within `[0, totalFrames)` |
 | 10 | `semantic-artifact-grant` | `ARTIFACT_GRANT_PROJECT_MISMATCH` | Every artifact `grantRef` equals `grant:<projectId>@<projectRevision>` (§2) |
-| 11 | `semantic-chunk-id-index` | `CHUNK_ID_INDEX_MISMATCH` | Every timed chunk's `chunkId` equals `chunk:<index>` exactly, for its `index >= 1` |
+| 11 | `semantic-chunk-id-index` | `CHUNK_ID_INDEX_MISMATCH` | Timed chunks in array order form the exact unique contiguous sequence `1..=N`: for every position `i` (0-based), `chunks[i].index == i + 1` and `chunks[i].chunkId == "chunk:<i + 1>"`. Duplicate or non-contiguous indexes (e.g. two chunks with `index: 1`, or indexes `1, 3`) are rejected, never renumbered |
 | 12 | `semantic-revision-pins` | `REVISION_PIN_MISMATCH` | `projectRef` equals `"<projectId>@<projectRevision>"` and `shortRef` equals `"<shortId>@<shortRevision>"`; repeated pins `run.projectRef`/`run.shortRef` and `pinnedDirectory.projectRef` (with `pinnedDirectory.revision` vs `projectRevision`) equal the top-level pins exactly (§6) |
 | 13 | `semantic-setup-reference` | `SETUP_REFERENCE_MISMATCH` | Every `setup:*` upstream reference equals the exact declared `"<setup.setupId>@<setup.revision>"` by exact string equality (§6) |
+| 14 | `semantic-chunk-continuity` | `CHUNK_CONTINUITY_MISMATCH` | For every adjacent timed chunk pair `(chunks[i], chunks[i + 1])` in array order, for every subject key `k` in `chunks[i + 1].entryState`, if `k` is in `chunks[i].exitState` then `chunks[i].exitState[k]` must equal `chunks[i + 1].entryState[k]` by exact string equality. Every key in `chunks[0].entryState` must likewise match Chunk 0's initial state for that key if Chunk 0 declares one; in v1 Chunk 0 declares no initial-state map, so `chunks[0].entryState` is the initial timed state and no Chunk 0 comparison applies |
 
 Two classification rules matter for the fixtures. First, the
 `TIMED_SETUP` classification matches the schema and this pipeline
@@ -303,12 +308,13 @@ screen-time, edit-speech, or caption violation on `setup`, at whichever
 pipeline stage it is detected. The `invalid-timed-setup.json` fixture
 proves the `frameRange` case; the same rule covers a nonzero
 `speechInEditFrames` or a nonzero `captionsInEdit` identically. Second,
-steps 4–13 are semantic because JSON Schema cannot express them
+steps 4–14 are semantic because JSON Schema cannot express them
 (cross-chunk uniqueness, speaker resolution against two sources,
 duration arithmetic over two fields, exact chunk coverage and nested
 range containment, artifact grant binding to the pinned project,
-timed-chunk `chunkId`/`index` equality, top-level revision-pin
-consistency, and setup-reference matching). Step 7 owns both duration bounds
+positional timed-chunk `index`/`chunkId` contiguity, top-level
+revision-pin consistency, setup-reference matching, and cross-chunk
+state continuity). Step 7 owns both duration bounds
 because the schema sets `"minimum": 0` on `totalFrames`, so zero and
 overlong durations alike reach step 7 and emit `DURATION_OUT_OF_RANGE`
 rather than a step-3 `SCHEMA_INVALID`. Each semantic
@@ -334,14 +340,19 @@ Timed chunk identifiers deserve one precise statement: the schema
 role-locks the two `chunkId` fields — `setup.chunkId` must be exactly
 `chunk:0` (with the line-terminator ban), and a timed chunk's `chunkId`
 must match `^chunk:[1-9][0-9]*$` (a nonzero positive chunk number, never
-`chunk:0`). JSON Schema cannot compare across fields, so step 11
-additionally requires every timed chunk's `chunkId` to equal
-`chunk:<index>` exactly for its own `index >= 1`. A chunk with
-`index: 2` and `chunkId: "chunk:3"` is schema-valid in shape but is
-rejected at step 11 with `CHUNK_ID_INDEX_MISMATCH`, never silently
-renumbered or accepted. By contrast `setup.chunkId: "chunk:7"` and a
-timed `chunkId: "chunk:0"` already fail the step-3 schema role locks
-and never reach step 11.
+`chunk:0`). JSON Schema cannot compare across fields or across array
+positions, so step 11 additionally requires the timed chunks, **in
+array order**, to form the exact unique contiguous sequence `1..=N`:
+for every position `i` (0-based), `chunks[i].index == i + 1` and
+`chunks[i].chunkId == "chunk:<i + 1>"`. A chunk with `index: 2` and
+`chunkId: "chunk:3"` is schema-valid in shape but is rejected at
+step 11 with `CHUNK_ID_INDEX_MISMATCH`, never silently renumbered or
+accepted — and so is a second chunk carrying `index: 1` with
+`chunkId: "chunk:1"`, which satisfies the old per-chunk equality in
+isolation but duplicates an index and breaks the positional sequence
+`[1, 1] != 1..=2`, as do non-contiguous indexes `[1, 3]`. By contrast
+`setup.chunkId: "chunk:7"` and a timed `chunkId: "chunk:0"` already
+fail the step-3 schema role locks and never reach step 11.
 
 Revision pins deserve one precise statement: step 12 requires
 `projectRef` to equal `"<projectId>@<projectRevision>"` and `shortRef`
@@ -366,6 +377,35 @@ similarly-prefixed but different id such as `"setup:last-drop@1"`, and
 the same id at any other revision such as
 `"setup:last-drop-chunk0@999"`, resolve nowhere and are rejected at
 step 13 with `SETUP_REFERENCE_MISMATCH` (§6).
+
+Chunk continuity deserves one precise statement: step 14
+(`semantic-chunk-continuity`, `CHUNK_CONTINUITY_MISMATCH`) reconciles
+story state across every adjacent timed chunk boundary. For every
+adjacent pair `(chunks[i], chunks[i + 1])` in array order, for every
+subject key `k` present in `chunks[i + 1].entryState`, if `k` is also
+present in `chunks[i].exitState` then
+`chunks[i].exitState[k] == chunks[i + 1].entryState[k]` must hold by
+**exact string equality** — no trimming, case-folding, or semantic
+equivalence of differently phrased values. A key the next chunk
+declares that the previous chunk never exited imposes no equality (a
+subject first declared at that boundary); a key the previous chunk
+exited that the next chunk does not enter likewise imposes none. For
+the first chunk, every key in `chunks[0].entryState` must match Chunk
+0's initial state for that key if Chunk 0 declares one; in v1 `setup`
+declares no initial-state map (its `resolvedRefs` are pinned
+references, not state values), so `chunks[0].entryState` is itself the
+initial timed state and no Chunk 0 comparison applies. Because both
+state maps are required on every timed chunk (§2, step 3), no chunk
+can opt out of this reconciliation by omitting a map. The valid
+fixture satisfies the boundary exactly:
+`chunk:1.exitState["bead@3"]` and `chunk:2.entryState["bead@3"]` are
+both `"balanced above chute at [-0.82, 0.62, 0]"`. Mutating either
+side — for example setting `chunk:2.entryState["bead@3"]` to
+`"resting in basin at [0.62, -0.56, 0]"` while `chunk:1.exitState`
+still reports the bead balanced above the chute — is schema-valid and
+passes steps 1–13 but is rejected at step 14 with
+`CHUNK_CONTINUITY_MISMATCH`, never silently repaired by copying one
+side over the other.
 
 Nested timeline ranges deserve one precise statement: step 9 first
 requires the timed chunks to cover `[0, totalFrames)` exactly
@@ -430,7 +470,13 @@ schema-invalid via `propertyNames`; and that both `totalFrames: 0` and
 `DURATION_OUT_OF_RANGE` at step 7; that `setup.chunkId: "chunk:7"` and
 a timed `chunkId: "chunk:0"` are schema-invalid at step 3 while
 `index: 2` with `chunkId: "chunk:3"` passes the schema shape but is
-rejected at step 11 with `CHUNK_ID_INDEX_MISMATCH`; and that failures
+rejected at step 11 with `CHUNK_ID_INDEX_MISMATCH`, that a second
+chunk mutated to a duplicate `index: 1` with `chunkId: "chunk:1"` is
+likewise rejected at step 11 (positional sequence `[1, 1]`, not
+`1..=2`), and that a timed chunk with `entryState` omitted is
+schema-invalid at step 3 (`entryState` and `exitState` are required on
+every timed chunk, while all five bundle fixtures carry both maps on
+every timed chunk and so still pass the schema); and that failures
 on `setup.frameRange`, `setup.durationFrames`, a nonzero
 `setup.speechInEditFrames`, and a nonzero `setup.captionsInEdit` each
 classify as `TIMED_SETUP`; that a contradictory top-level
@@ -443,7 +489,12 @@ with `TIMELINE_RANGE_OUT_OF_BOUNDS`; and that a setup parent reference
 `"setup:last-drop@1"` against declared
 `setupId: "setup:last-drop-chunk0"`, and a parent reference
 `"setup:last-drop-chunk0@999"` against declared `setup.revision: 1`,
-are each rejected at step 13 with `SETUP_REFERENCE_MISMATCH`. Schema validation of a bundle is
+are each rejected at step 13 with `SETUP_REFERENCE_MISMATCH`; and
+that `chunk:2.entryState["bead@3"]` mutated to contradict
+`chunk:1.exitState["bead@3"]` passes steps 1–13 but is rejected at
+step 14 with `CHUNK_CONTINUITY_MISMATCH`, while the unmutated boundary
+(`"balanced above chute at [-0.82, 0.62, 0]"` on both sides) passes.
+Schema validation of a bundle is
 the receiving stage's job at handoff time; the commands above prove
 the artifacts themselves are well-formed and behave as declared.
 
