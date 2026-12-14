@@ -1405,8 +1405,9 @@ import bpy
 from mathutils import Vector
 
 
-def load_manifest():
-    path = sys.argv[sys.argv.index("--") + 1]
+def load_manifest(path=None):
+    if path is None:
+        path = sys.argv[sys.argv.index("--") + 1]
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
 
@@ -1713,8 +1714,9 @@ def apply_channel(channel):
             keyframe.get("handleIn"), keyframe.get("handleOut"))
 
 
-def main():
-    manifest = load_manifest()
+def main(manifest=None):
+    if manifest is None:
+        manifest = load_manifest()
     meshes_by_name = {m["blenderName"]: m for m in manifest["meshes"]}
     materials_by_name = {}
     for entry in manifest["materials"]:

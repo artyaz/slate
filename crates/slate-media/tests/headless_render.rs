@@ -210,6 +210,9 @@ async fn renders_first_and_last_frame_without_gui() {
     #[cfg(unix)]
     assert_eq!(mode_of(&run_dir.join("loader.py")), 0o600);
     #[cfg(unix)]
+    assert_eq!(mode_of(&run_dir.join("render_driver.py")), 0o600);
+    assert!(run_dir.join("render_driver.py").exists());
+    #[cfg(unix)]
     assert_eq!(mode_of(&run_dir.join("scene_manifest.json")), 0o600);
     assert!(run_dir.join("loader.py").exists());
     assert!(run_dir.join("scene_manifest.json").exists());
@@ -221,6 +224,12 @@ async fn renders_first_and_last_frame_without_gui() {
     assert!(evidence.1.iter().any(|a| a == "--python-exit-code"));
     let threads_pos = evidence.1.iter().position(|a| a == "--threads").unwrap();
     assert_eq!(evidence.1[threads_pos + 1], "2");
+    let python_pos = evidence.1.iter().position(|a| a == "--python").unwrap();
+    assert!(
+        evidence.1[python_pos + 1].ends_with("render_driver.py"),
+        "Blender must run the render driver, got {}",
+        evidence.1[python_pos + 1]
+    );
     assert!(evidence.2.ends_with("blender-config"));
     assert!(evidence.3.ends_with("tmp"));
     let _ = std::fs::remove_dir_all(&run_dir);
@@ -600,4 +609,170 @@ async fn invalid_limits_and_out_of_range_frames_fail_before_spawn() {
         FrameSelection::Keyframes(vec![]).frames(),
         Err(HeadlessRenderError::InvalidRequest { .. })
     ));
+}
+
+#[test]
+fn trusted_render_driver_parses_and_renders_each_requested_frame() {
+    let driver = TRUSTED_BLENDER_HEADLESS_RENDER_PY;
+    // Static contract of the emitted driver.
+    assert!(driver.contains("from loader import load_manifest"));
+    assert!(driver.contains("load_manifest(manifest_path)"));
+    assert!(driver.contains("loader.main(manifest)"));
+    assert!(driver.contains("argv.index(\"--output-dir\")"));
+    assert!(driver.contains("argv.index(\"--frames\")"));
+    assert!(driver.contains("scene.render.image_settings.file_format = 'PNG'"));
+    assert!(driver.contains("scene.frame_set(f)"));
+    assert!(driver.contains("bpy.ops.render.render(write_still=True)"));
+    assert!(driver.contains("print(f\"SLATE_PROGRESS frame={f}\", flush=True)"));
+    for forbidden in ["eval(", "exec(", "subprocess", "os.system"] {
+        assert!(!driver.contains(forbidden), "driver contains {forbidden}");
+    }
+
+    let root = TempRoot::new("driver");
+    // AST validity of the exact emitted bytes.
+    let driver_path = root.path().join("render_driver.py");
+    std::fs::write(&driver_path, driver).unwrap();
+    let output = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("import ast,sys; ast.parse(open(sys.argv[1]).read()); print('ok')")
+        .arg(&driver_path)
+        .output()
+        .expect("python3 must be available for the offline AST check");
+    assert!(
+        output.status.success(),
+        "driver AST check failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Clean end-to-end run of `--python <render_driver.py> -- <manifest>
+    // --output-dir <dir> --frames <csv>` against stub bpy/loader modules
+    // placed next to the driver (real Blender is unavailable offline).
+    std::fs::write(
+        root.path().join("loader.py"),
+        "import json, os\n\
+         def load_manifest(path=None):\n\
+         \x20   here = os.path.dirname(os.path.abspath(__file__))\n\
+         \x20   with open(os.path.join(here, 'load_calls.json'), 'w') as fh:\n\
+         \x20       json.dump({'load_manifest': path}, fh)\n\
+         \x20   with open(path) as fh:\n\
+         \x20       return json.load(fh)\n\
+         def main(manifest=None):\n\
+         \x20   here = os.path.dirname(os.path.abspath(__file__))\n\
+         \x20   with open(os.path.join(here, 'main_calls.json'), 'w') as fh:\n\
+         \x20       json.dump(manifest, fh)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("bpy.py"),
+        "class _ImageSettings:\n\
+         \x20   file_format = None\n\
+         class _Render:\n\
+         \x20   def __init__(self):\n\
+         \x20       self.image_settings = _ImageSettings()\n\
+         \x20       self.filepath = ''\n\
+         class _Scene:\n\
+         \x20   def __init__(self):\n\
+         \x20       self.render = _Render()\n\
+         \x20   def frame_set(self, f):\n\
+         \x20       self.frame = f\n\
+         class _Context:\n\
+         \x20   def __init__(self):\n\
+         \x20       self.scene = _Scene()\n\
+         context = _Context()\n\
+         class _RenderOp:\n\
+         \x20   @staticmethod\n\
+         \x20   def render(write_still=False):\n\
+         \x20       assert write_still is True\n\
+         \x20       assert context.scene.render.image_settings.file_format == 'PNG'\n\
+         \x20       with open(context.scene.render.filepath, 'wb') as fh:\n\
+         \x20           fh.write(b'\\x89PNG\\r\\n\\x1a\\nfake')\n\
+         class _Ops:\n\
+         \x20   render = _RenderOp()\n\
+         ops = _Ops()\n",
+    )
+    .unwrap();
+    let manifest_path = root.path().join("scene_manifest.json");
+    std::fs::write(&manifest_path, "{\"fake\": true}").unwrap();
+    let frames_dir = root.path().join("frames");
+    let output = std::process::Command::new("python3")
+        .arg(&driver_path)
+        .arg("--")
+        .arg(&manifest_path)
+        .arg("--output-dir")
+        .arg(&frames_dir)
+        .arg("--frames")
+        .arg("0,2")
+        .output()
+        .expect("python3 must run the render driver");
+    assert!(
+        output.status.success(),
+        "driver run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("SLATE_PROGRESS frame=0"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("SLATE_PROGRESS frame=2"),
+        "stdout: {stdout}"
+    );
+    assert!(frames_dir.join("frame_000000.png").exists());
+    assert!(frames_dir.join("frame_000002.png").exists());
+    let load_calls = std::fs::read_to_string(root.path().join("load_calls.json")).unwrap();
+    assert!(
+        load_calls.contains(&manifest_path.to_string_lossy().into_owned()),
+        "load_manifest(manifest_path) must be called, got {load_calls}"
+    );
+    let main_calls = std::fs::read_to_string(root.path().join("main_calls.json")).unwrap();
+    assert!(main_calls.contains("\"fake\": true"), "got {main_calls}");
+}
+
+#[tokio::test]
+async fn failed_batch_rollback_preserves_preexisting_frame() {
+    let root = TempRoot::new("pubpreserve");
+    let mock = write_mock(root.path(), "ok", "pubpreserve");
+    let dest = root.path().join("published");
+    std::fs::create_dir_all(&dest).unwrap();
+    // Pre-existing frame in the reused output dir, plus a directory at
+    // the second frame's path so publication fails after frame 0 has
+    // replaced the pre-existing file.
+    let sentinel = b"pre-existing-old-frame-bytes";
+    std::fs::write(dest.join("frame_000000.png"), sentinel).unwrap();
+    std::fs::create_dir(dest.join("frame_000001.png")).unwrap();
+    let renderer = HeadlessBlenderRenderer::new(
+        HeadlessRenderConfig::new(
+            mock.clone(),
+            root.path().join("ws"),
+            limits(Duration::from_secs(20), DEFAULT_MAX_DIAGNOSTICS_BYTES),
+        )
+        .unwrap()
+        .with_output_dir(&dest),
+    )
+    .unwrap();
+    let request =
+        HeadlessRenderRequest::new(compiled_shot(), FrameSelection::Keyframes(vec![0, 1]));
+    match renderer.render(&request).await {
+        Err(HeadlessRenderError::SpawnFailed { .. }) => {}
+        other => panic!("expected SpawnFailed, got {other:?}"),
+    }
+    // Rollback must restore (never delete) the pre-existing file.
+    let restored = std::fs::read(dest.join("frame_000000.png"))
+        .expect("pre-existing frame must survive rollback");
+    assert_eq!(
+        restored, sentinel,
+        "pre-existing frame bytes must be restored untouched"
+    );
+    assert!(dest.join("frame_000001.png").is_dir());
+    let leftovers: Vec<PathBuf> = std::fs::read_dir(&dest)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.file_name().unwrap() != "frame_000000.png")
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no staged/backup leftovers may remain, got {leftovers:?}"
+    );
 }

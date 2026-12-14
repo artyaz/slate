@@ -3,10 +3,13 @@
 //!
 //! [`HeadlessBlenderRenderer`] launches Blender in an isolated,
 //! owner-only run directory for a single frame, a contiguous range, or
-//! an explicit keyframe set. The trusted static loader
-//! ([`crate::blender_compiler::TRUSTED_BLENDER_LOADER_PY`]) receives the
-//! compiled scene manifest ([`crate::to_blender_payload_json`]) as pure
-//! data: no model-authored string is ever interpolated into code.
+//! an explicit keyframe set. The trusted static render driver
+//! ([`TRUSTED_BLENDER_HEADLESS_RENDER_PY`]) imports the trusted static
+//! loader ([`crate::blender_compiler::TRUSTED_BLENDER_LOADER_PY`]),
+//! loads the compiled scene manifest
+//! ([`crate::to_blender_payload_json`]) as pure data, builds the scene,
+//! and renders every requested frame: no model-authored string is ever
+//! interpolated into code.
 //!
 //! The worker runs with a strict wall-clock deadline, cooperative
 //! cancellation, scrubbed environment, and bounded stdout/stderr drains
@@ -58,6 +61,68 @@ pub const DEFAULT_MAX_DIAGNOSTICS_BYTES: usize = 256 * 1024;
 pub const MAX_DIAGNOSTICS_BYTES_CAP: usize = 16 * 1024 * 1024;
 /// Grace bound for pipe drains after a kill.
 const POST_KILL_GRACE: Duration = Duration::from_secs(1);
+
+/// Trusted static headless render driver, emitted as `render_driver.py`
+/// next to `loader.py` ([`TRUSTED_BLENDER_LOADER_PY`]) in the isolated
+/// run directory and invoked as
+/// `--python <render_driver.py> -- <manifest> --output-dir <dir> --frames <spec>`.
+/// It calls `load_manifest(manifest_path)` from `loader.py`, builds the
+/// scene via `loader.main(manifest)`, then parses `--output-dir` and
+/// `--frames` from `sys.argv` after `--` and renders each requested
+/// frame as PNG. No model-authored string is interpolated into it.
+pub const TRUSTED_BLENDER_HEADLESS_RENDER_PY: &str = r##""""Trusted Slate headless render driver: manifest scene -> PNG frames.
+
+Imports load_manifest(manifest_path) from loader.py, builds the scene
+via loader.main(manifest), parses --output-dir and --frames from
+sys.argv after "--", and renders every requested frame.
+"""
+
+import os
+import sys
+
+try:
+    _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    _SCRIPT_DIR = os.getcwd()
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import bpy
+
+import loader
+from loader import load_manifest
+
+
+def parse_frames(spec):
+    spec = spec.strip()
+    if ":" in spec:
+        start, end_exclusive = spec.split(":", 1)
+        return list(range(int(start), int(end_exclusive)))
+    if "," in spec:
+        return [int(part) for part in spec.split(",") if part.strip()]
+    return [int(spec)]
+
+
+def main():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    manifest_path = argv[0]
+    manifest = load_manifest(manifest_path)
+    loader.main(manifest)
+    output_dir = argv[argv.index("--output-dir") + 1]
+    frames_spec = argv[argv.index("--frames") + 1]
+    scene = bpy.context.scene
+    scene.render.image_settings.file_format = 'PNG'
+    os.makedirs(output_dir, exist_ok=True)
+    for f in parse_frames(frames_spec):
+        scene.frame_set(f)
+        scene.render.filepath = os.path.join(output_dir, f"frame_{f:06d}.png")
+        bpy.ops.render.render(write_still=True)
+        print(f"SLATE_PROGRESS frame={f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+"##;
 /// Sensitive environment variables stripped from the child.
 const SENSITIVE_ENV_VARS: [&str; 6] = [
     "SLATE_PROVIDER_API_KEY",
@@ -528,9 +593,9 @@ impl std::error::Error for HeadlessRenderError {}
 
 /// Exact argv (excluding the executable) for one headless job. Pure and
 /// offline-testable: the manifest and selector travel as data after
-/// `--python <loader> --`.
+/// `--python <render_driver> --`.
 pub fn build_headless_blender_args(
-    loader_path: &Path,
+    driver_path: &Path,
     manifest_path: &Path,
     output_dir: &Path,
     max_threads: u32,
@@ -544,7 +609,7 @@ pub fn build_headless_blender_args(
         "--threads".to_string(),
         max_threads.to_string(),
         "--python".to_string(),
-        loader_path.to_string_lossy().into_owned(),
+        driver_path.to_string_lossy().into_owned(),
         "--".to_string(),
         manifest_path.to_string_lossy().into_owned(),
         "--output-dir".to_string(),
@@ -964,12 +1029,18 @@ impl HeadlessBlenderRenderer {
             })?;
         }
         let loader_path = run_dir.join("loader.py");
+        let driver_path = run_dir.join("render_driver.py");
         let manifest_path = run_dir.join("scene_manifest.json");
         write_file_600(&loader_path, TRUSTED_BLENDER_LOADER_PY.as_bytes()).map_err(|e| {
             HeadlessRenderError::SpawnFailed {
                 reason: format!("cannot write loader.py: {e}"),
             }
         })?;
+        write_file_600(&driver_path, TRUSTED_BLENDER_HEADLESS_RENDER_PY.as_bytes()).map_err(
+            |e| HeadlessRenderError::SpawnFailed {
+                reason: format!("cannot write render_driver.py: {e}"),
+            },
+        )?;
         write_file_600(
             &manifest_path,
             to_blender_payload_json(&request.scene).as_bytes(),
@@ -979,7 +1050,7 @@ impl HeadlessBlenderRenderer {
         })?;
 
         let args = build_headless_blender_args(
-            &loader_path,
+            &driver_path,
             &manifest_path,
             &frames_dir,
             limits.max_threads,
@@ -1106,6 +1177,7 @@ impl HeadlessBlenderRenderer {
             diagnostics,
             exit_code,
             started,
+            deadline,
         )
     }
 
@@ -1122,12 +1194,29 @@ impl HeadlessBlenderRenderer {
         diagnostics: HeadlessRenderDiagnostics,
         exit_code: Option<i32>,
         started: tokio::time::Instant,
+        deadline: tokio::time::Instant,
     ) -> Result<HeadlessRenderReport, HeadlessRenderError> {
         let width = u32::try_from(request.scene.width_px).unwrap_or(0);
         let height = u32::try_from(request.scene.height_px).unwrap_or(0);
+        // The deadline spans worker run AND verification/publication:
+        // exceeding it at any point in this phase is a clean TimedOut,
+        // never a successful report.
+        let timed_out = |diagnostics: &HeadlessRenderDiagnostics,
+                         partial_files_discarded: Vec<PathBuf>| {
+            HeadlessRenderError::TimedOut {
+                diagnostics: Box::new(diagnostics.clone()),
+                partial_files_discarded,
+            }
+        };
         let mut verified: Vec<RenderedFrameOutput> = Vec::with_capacity(frames.len());
         let mut missing: Vec<u64> = Vec::new();
         for &frame in frames {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(timed_out(
+                    &diagnostics,
+                    self.partial_files(frames_dir, frames),
+                ));
+            }
             let path = frames_dir.join(frame_file_name(frame));
             let metadata = match std::fs::symlink_metadata(&path) {
                 Ok(m) => m,
@@ -1186,6 +1275,12 @@ impl HeadlessBlenderRenderer {
                 size_bytes: size,
             });
         }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(timed_out(
+                &diagnostics,
+                self.partial_files(frames_dir, frames),
+            ));
+        }
         if !missing.is_empty() {
             return Err(HeadlessRenderError::IncompleteOutput {
                 reason: format!(
@@ -1200,16 +1295,43 @@ impl HeadlessBlenderRenderer {
         let progress_events = diagnostics.progress_events.clone();
         let duration = started.elapsed();
         if let Some(dest) = &self.config.output_dir {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(timed_out(
+                    &diagnostics,
+                    self.partial_files(frames_dir, frames),
+                ));
+            }
             std::fs::create_dir_all(dest).map_err(|e| HeadlessRenderError::SpawnFailed {
                 reason: format!("cannot create output dir {}: {e}", dest.display()),
             })?;
             let mut moved: Vec<RenderedFrameOutput> = Vec::with_capacity(verified.len());
-            // Every destination path published by this batch, so a
-            // later failure rolls the whole batch back and leaves no
-            // partial frames in `dest`.
-            let mut published: Vec<PathBuf> = Vec::with_capacity(verified.len());
+            // One destination published by this batch, plus the backup
+            // of any pre-existing file it replaced. `dest` may be
+            // caller-supplied and reused, so rollback must NEVER delete
+            // a pre-existing file: newly created destinations are
+            // removed, pre-existing ones are restored from backup.
+            struct Published {
+                final_path: PathBuf,
+                backup_path: Option<PathBuf>,
+            }
+            fn rollback_published(published: &[Published]) {
+                for entry in published.iter().rev() {
+                    let _ = std::fs::remove_file(&entry.final_path);
+                    if let Some(backup) = &entry.backup_path {
+                        let _ = std::fs::rename(backup, &entry.final_path);
+                    }
+                }
+            }
+            let mut published: Vec<Published> = Vec::with_capacity(verified.len());
             let mut publish_error: Option<HeadlessRenderError> = None;
             for frame in &verified {
+                if tokio::time::Instant::now() >= deadline {
+                    publish_error = Some(timed_out(
+                        &diagnostics,
+                        self.partial_files(frames_dir, frames),
+                    ));
+                    break;
+                }
                 let final_path = dest.join(frame_file_name(frame.frame));
                 let tmp_path = dest.join(format!(
                     ".tmp-{}-{}",
@@ -1229,14 +1351,53 @@ impl HeadlessBlenderRenderer {
                     let _ =
                         std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
                 }
+                // Back up a pre-existing regular file/symlink before
+                // replacing it. A directory is left in place so the
+                // rename below fails and the batch rolls back.
+                let mut backup_path: Option<PathBuf> = None;
+                match std::fs::symlink_metadata(&final_path) {
+                    Ok(meta) if !meta.file_type().is_dir() => {
+                        let backup = dest.join(format!(
+                            ".tmp-backup-{}-{}",
+                            frame_file_name(frame.frame),
+                            entropy_suffix()
+                        ));
+                        match std::fs::rename(&final_path, &backup) {
+                            Ok(()) => backup_path = Some(backup),
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&tmp_path);
+                                publish_error = Some(HeadlessRenderError::SpawnFailed {
+                                    reason: format!("cannot back up {}: {e}", final_path.display()),
+                                });
+                                break;
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        publish_error = Some(HeadlessRenderError::SpawnFailed {
+                            reason: format!("cannot stat {}: {e}", final_path.display()),
+                        });
+                        break;
+                    }
+                }
                 if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
                     let _ = std::fs::remove_file(&tmp_path);
+                    // Restore the pre-existing file displaced above.
+                    if let Some(backup) = &backup_path {
+                        let _ = std::fs::rename(backup, &final_path);
+                    }
                     publish_error = Some(HeadlessRenderError::SpawnFailed {
                         reason: format!("cannot publish {}: {e}", final_path.display()),
                     });
                     break;
                 }
-                published.push(final_path.clone());
+                published.push(Published {
+                    final_path: final_path.clone(),
+                    backup_path,
+                });
                 moved.push(RenderedFrameOutput {
                     frame: frame.frame,
                     path: final_path,
@@ -1244,11 +1405,22 @@ impl HeadlessBlenderRenderer {
                     size_bytes: frame.size_bytes,
                 });
             }
+            if tokio::time::Instant::now() >= deadline && publish_error.is_none() {
+                publish_error = Some(timed_out(
+                    &diagnostics,
+                    self.partial_files(frames_dir, frames),
+                ));
+            }
             if let Some(error) = publish_error {
-                for path in &published {
-                    let _ = std::fs::remove_file(path);
-                }
+                rollback_published(&published);
                 return Err(error);
+            }
+            // Success: pre-existing files superseded by this batch are
+            // replaced, so their backups are now discarded.
+            for entry in &published {
+                if let Some(backup) = &entry.backup_path {
+                    let _ = std::fs::remove_file(backup);
+                }
             }
             let _ = std::fs::remove_dir_all(run_dir);
             return Ok(HeadlessRenderReport {
@@ -1261,6 +1433,12 @@ impl HeadlessBlenderRenderer {
                 exit_code,
                 duration,
             });
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(timed_out(
+                &diagnostics,
+                self.partial_files(frames_dir, frames),
+            ));
         }
         Ok(HeadlessRenderReport {
             shot_id: request.scene.shot_id.clone(),
