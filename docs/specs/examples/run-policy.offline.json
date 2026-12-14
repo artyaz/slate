@@ -66,49 +66,49 @@
   },
   "retries": {
     "provider_unavailable": {
-      "maxAttempts": 2,
+      "maxRetries": 2,
       "backoffBaseSeconds": 1,
       "backoffCapSeconds": 30,
       "maxElapsedSeconds": 120
     },
     "rate_limited": {
-      "maxAttempts": 2,
+      "maxRetries": 2,
       "backoffBaseSeconds": 2,
       "backoffCapSeconds": 60,
       "maxElapsedSeconds": 120,
       "honorRetryAfter": true
     },
     "transient_io": {
-      "maxAttempts": 2,
+      "maxRetries": 2,
       "backoffBaseSeconds": 1,
       "backoffCapSeconds": 15,
       "maxElapsedSeconds": 60
     },
     "schema_invalid": {
-      "maxAttempts": 0
+      "maxRetries": 0
     },
     "preview_failed": {
-      "maxAttempts": 0
+      "maxRetries": 0
     },
     "tool_denied": {
-      "maxAttempts": 0
+      "maxRetries": 0
     },
     "budget_exhausted": {
-      "maxAttempts": 0
+      "maxRetries": 0
     },
     "budget_overage_recorded": {
-      "maxAttempts": 0
+      "maxRetries": 0
     },
     "outcome_unknown": {
-      "maxAttempts": 0
+      "maxRetries": 0
     }
   },
   "quality": {
     "requireSchemaValid": true,
     "requirePreviewPass": true,
     "repair": {
-      "maxAttemptsPerStage": 1,
-      "maxAttemptsPerRun": 3,
+      "maxRepairsPerStage": 1,
+      "maxRepairsPerRun": 3,
       "scope": "smallest-invalid-part"
     },
     "thresholds": {
