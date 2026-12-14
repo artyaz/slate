@@ -113,7 +113,7 @@ dispatchable.
 | WP-3 | `allowedPaths` is missing or empty. A packet with nowhere it may write cannot be dispatched. | Schema (`minItems: 1`) |
 | WP-4 | Any `allowedPaths` entry is a wildcard or root path: it contains `*`, or equals `.`, `./`, `/`, or `**`, or is an absolute path, or contains a `..` segment. v1 allows literal file and directory paths only. | Schema + semantic |
 | WP-5 | `acceptanceCriteria` is missing or empty, or `verificationChecks` is missing or empty. Work with no stated completion condition or no runnable check cannot be dispatched. | Schema (`minItems: 1`) |
-| WP-6 | **Ambiguous scope.** The `objective` is under 20 characters, or is a generic phrase with no specific object or outcome (for example `Improve things.`, `Fix the code.`, `Make it better.`), or `outOfScope` is empty so the work has no stated boundary. | Schema + semantic |
+| WP-6 | **Ambiguous scope.** The `objective` is under 20 characters (schema `minLength`), matches a generic-filler pattern with no specific object or outcome (for example `Do some work on this.`, `Fix stuff`, `Make improvements`, `Improve things.`), or names no concrete artifact, contract, path, or behaviour/deliverable, or `outOfScope` is empty so the work has no stated boundary. WP-6 combines these schema/length and `outOfScope` deliverable-boundary checks with automated heuristic checks (generic-filler pattern matching plus a concrete-signal requirement); it is not an exact-string blocklist, so paraphrases of a vague objective are rejected too. | Schema + semantic |
 | WP-7 | Any `allowedPaths` entry is empty, duplicated, contains whitespace or a `//` or `.` segment, or escapes the repository (`..` or a leading `/`). | Semantic |
 | WP-8 | Any `relevantContracts` entry is not a pinned reference of the form `<path>@<40-hex commit>`, or the pinned path does not exist at that commit. Floating references are rejected so the worker reads the revision the orchestrator intended. | Semantic |
 | WP-9 | Any `prerequisites` entry has a `status` other than `resolved`, an empty `evidence`, or an `issueRef` that does not match the Linear pattern. Unresolved blockers are never dispatched around. | Schema + semantic |
@@ -171,7 +171,11 @@ python3 -m json.tool docs/specs/examples/work-packet/invalid-missing-acceptance.
 Schema and semantic check, where a `jsonschema` library is available.
 Schema validation (`Draft202012Validator`) enforces WP-1 to WP-5 and the
 shape parts of WP-4, WP-6, WP-9, and WP-12. Semantic validation then applies
-WP-6 to WP-12, which no schema can fully express: generic objectives (WP-6),
+WP-6 to WP-12, which no schema can fully express: generic objectives (WP-6
+combines the schema length and `outOfScope` deliverable-boundary checks with
+automated semantic heuristics — generic-filler patterns and a concrete
+artifact/contract/path/deliverable signal — so vague paraphrases are rejected,
+not only exact example phrases),
 path hygiene (WP-4, WP-7), pinned `relevantContracts` paths that exist at the
 pinned commit (WP-8), unresolved prerequisites (WP-9), empty or duplicate
 list entries (WP-10), the skill directory allowlist entry (WP-11), and
@@ -185,7 +189,22 @@ from jsonschema import Draft202012Validator
 
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 ISSUE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-[0-9]+$")
-GENERIC = {"improve things.", "fix the code.", "make it better."}
+# WP-6 heuristics (not an exact-string blocklist): generic filler verbs or
+# phrases with no concrete object, plus a positive concrete-signal check.
+GENERIC = re.compile(
+    r"\b(do some work|do the work|work on (this|it)"
+    r"|fix (stuff|things|the code|it)|improve (things|stuff|it|the code)"
+    r"|make (it better|improvements?|changes|things better)"
+    r"|handle (this|it|the task))\b",
+    re.IGNORECASE,
+)
+CONCRETE = re.compile(
+    r"([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+"
+    r"|\b(implement|author|create|add|build|define|specify|deliver|introduce)\b"
+    r"|\b(port|adapter|interface|contract|schema|package|module|store"
+    r"|validator|skill|endpoint|migration)\b)",
+    re.IGNORECASE,
+)
 
 def in_git(*args):
     return subprocess.run(["git", *args], capture_output=True).returncode == 0
@@ -193,7 +212,8 @@ def in_git(*args):
 def semantic_errors(p):
     errs = []
     objective = p.get("objective", "")
-    if len(objective) < 20 or objective.strip().lower() in GENERIC or not p.get("outOfScope"):
+    if (len(objective) < 20 or GENERIC.search(objective)
+            or not CONCRETE.search(objective) or not p.get("outOfScope")):
         errs.append("WP-6")
     allowed = p.get("allowedPaths") or []
     if len(allowed) != len(set(allowed)):
@@ -236,6 +256,21 @@ for name in ("invalid-ambiguous-scope", "invalid-missing-acceptance"):
     packet = json.load(open(f"{base}/{name}.json"))
     rejected = list(validator.iter_errors(packet)) or semantic_errors(packet)
     assert rejected, name  # must fail pre-dispatch validation
+# WP-6 probe: a generic objective is rejected even though it is a paraphrase
+# of none of the examples above, while both valid packets pass WP-6.
+probe = json.load(open(f"{base}/valid-implementation-packet.json"))
+probe["objective"] = "Do some work on this."
+assert "WP-6" in semantic_errors(probe), semantic_errors(probe)
+# WR-4: every packet verificationCheck is accounted for in the paired
+# evidence checksRun with exitCode 0.
+for packet_name, evidence_name in (
+    ("valid-implementation-packet", "valid-implementation-evidence"),
+    ("valid-skill-packet", "valid-skill-evidence"),
+):
+    packet = json.load(open(f"{base}/{packet_name}.json"))
+    evidence = json.load(open(f"{base}/{evidence_name}.json"))
+    ran = {c["command"]: c.get("exitCode") for c in evidence.get("checksRun", [])}
+    assert all(ran.get(cmd) == 0 for cmd in packet["verificationChecks"]), evidence_name
 print("work-packet examples behave as documented")
 PY
 ```
