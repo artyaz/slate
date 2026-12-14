@@ -552,7 +552,7 @@ const SQL_SELECT_BY_PROPOSAL: &str = "SELECT proposal_id, project_id, short_id, 
 const SQL_SELECT_BY_PROJECT: &str = "SELECT proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision FROM staged_asset_promotions WHERE project_id = ?1 ORDER BY proposal_id ASC";
 const SQL_SELECT_BY_PROJECT_RUN: &str = "SELECT proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision FROM staged_asset_promotions WHERE project_id = ?1 AND run_id = ?2 ORDER BY proposal_id ASC";
 const SQL_SELECT_BY_PROJECT_TARGET: &str = "SELECT proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision FROM staged_asset_promotions WHERE project_id = ?1 AND target_asset_id = ?2 ORDER BY proposal_id ASC";
-const SQL_UPDATE_STATUS: &str = "UPDATE staged_asset_promotions SET status = ?1, status_reason = ?2, published_revision = ?3 WHERE proposal_id = ?4";
+const SQL_UPDATE_STATUS_FROM_STAGED: &str = "UPDATE staged_asset_promotions SET status = ?1, status_reason = ?2, published_revision = ?3 WHERE project_id = ?4 AND proposal_id = ?5 AND status = 'staged'";
 
 #[derive(Debug)]
 struct Inner {
@@ -694,24 +694,34 @@ fn status_to_columns(
     }
 }
 
-fn update_status(
+/// Conditional CAS transition out of `staged`. Runs inside a
+/// `BEGIN IMMEDIATE` transaction on the caller's connection and
+/// returns the row as reloaded inside the same transaction together
+/// with whether this call performed the transition (`rows_changed`).
+/// A `rows_changed` of 0 means a concurrent caller on another
+/// connection already recorded a terminal outcome, which is returned
+/// unchanged; this function never overwrites a terminal status.
+fn cas_update_status_from_staged(
     conn: &rusqlite::Connection,
+    project_id: &ProjectId,
     proposal_id: &str,
     status: &PromotionStatus,
-) -> Result<(), PromotionError> {
+) -> Result<(StagedAssetCandidate, bool), PromotionError> {
+    if matches!(status, PromotionStatus::Staged) {
+        return Err(invalid(
+            "promotion status transition target must be terminal",
+        ));
+    }
     let (raw, reason, published) = status_to_columns(status)?;
     let changed = conn
         .execute(
-            SQL_UPDATE_STATUS,
-            rusqlite::params![raw, reason, published, proposal_id],
+            SQL_UPDATE_STATUS_FROM_STAGED,
+            rusqlite::params![raw, reason, published, project_id.as_str(), proposal_id],
         )
         .map_err(db_err)?;
-    if changed != 1 {
-        return Err(db_err(format!(
-            "promotion status update touched {changed} rows for {proposal_id}"
-        )));
-    }
-    Ok(())
+    let reloaded = load_candidate(conn, proposal_id)?;
+    let candidate = reloaded.ok_or_else(|| not_found(proposal_id))?;
+    Ok((candidate, changed == 1))
 }
 
 fn map_directory_error(err: DirectoryError) -> PromotionError {
@@ -935,34 +945,155 @@ impl AssetPromotionStore {
         )
     }
 
-    fn mark_status(
+    /// CAS transition from `staged` inside `BEGIN IMMEDIATE`. Returns
+    /// the proposal as reloaded in the same transaction and whether
+    /// this call performed the transition. When another connection
+    /// won the race, the winning terminal outcome is returned
+    /// unchanged (`transitioned == false`) and is never overwritten.
+    fn try_transition_from_staged(
         &self,
+        project_id: &ProjectId,
         proposal_id: &str,
-        status: &PromotionStatus,
-    ) -> Result<(), PromotionError> {
+        new_status: &PromotionStatus,
+    ) -> Result<(StagedAssetCandidate, bool), PromotionError> {
         let mut inner = self.lock()?;
         let tx = inner
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        update_status(&tx, proposal_id, status)?;
-        tx.commit().map_err(db_err)
+        let outcome = cas_update_status_from_staged(&tx, project_id, proposal_id, new_status)?;
+        tx.commit().map_err(db_err)?;
+        Ok(outcome)
     }
 
-    fn mark_conflicted(&self, proposal_id: &str, reason: &str) -> PromotionError {
-        let status = PromotionStatus::Conflicted {
-            reason: reason.to_string(),
-        };
-        if let Err(e) = self.mark_status(proposal_id, &status) {
-            return db_err(format!(
-                "failed to mark proposal {proposal_id} conflicted: {e}"
-            ));
+    /// Record a successful publication. If a concurrent duplicate
+    /// promotion of the same proposal already recorded `Promoted`,
+    /// returns that winning published entry instead of failing.
+    fn finish_promoted(
+        &self,
+        directory: &ProjectDirectoryStore,
+        candidate: &StagedAssetCandidate,
+        published_revision: Revision,
+        published_entry: DirectoryEntry,
+    ) -> Result<DirectoryEntry, PromotionError> {
+        let (current, transitioned) = self.try_transition_from_staged(
+            &candidate.project_id,
+            &candidate.proposal_id,
+            &PromotionStatus::Promoted { published_revision },
+        )?;
+        if transitioned {
+            return Ok(published_entry);
         }
-        conflict_err(reason.to_string())
+        match current.status {
+            PromotionStatus::Promoted {
+                published_revision: winning_revision,
+            } => directory
+                .get_revision(
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    winning_revision,
+                )
+                .map_err(map_directory_error),
+            PromotionStatus::Rejected { reason } => Err(PromotionError::Rejected { reason }),
+            PromotionStatus::Conflicted { reason } => Err(conflict_err(reason)),
+            PromotionStatus::Staged => Err(db_err(format!(
+                "promotion {} CAS transition to promoted matched no row but the proposal is still staged",
+                candidate.proposal_id
+            ))),
+        }
     }
 
-    /// Reject a still-staged proposal with a recorded reason. Terminal
-    /// proposals keep their recorded outcome.
+    /// Record a guard/register conflict for this proposal only. A
+    /// concurrent duplicate promotion of the same proposal may
+    /// already have published the payload-identical entry (only
+    /// `created_at_ms` differs), which is treated as idempotent
+    /// success rather than a conflict. Otherwise the transition is
+    /// CAS-guarded from `staged`, so a winning terminal outcome is
+    /// reflected unchanged and never overwritten.
+    fn finish_conflicted(
+        &self,
+        directory: &ProjectDirectoryStore,
+        candidate: &StagedAssetCandidate,
+        intended_revision: Revision,
+        reason: String,
+    ) -> Result<DirectoryEntry, PromotionError> {
+        if let Ok(existing) = directory.get_revision(
+            &candidate.project_id,
+            &candidate.target_asset_id,
+            intended_revision,
+        ) {
+            if entry_matches_candidate(&existing, candidate) {
+                return self.finish_promoted(directory, candidate, intended_revision, existing);
+            }
+        }
+        let (current, transitioned) = self.try_transition_from_staged(
+            &candidate.project_id,
+            &candidate.proposal_id,
+            &PromotionStatus::Conflicted {
+                reason: reason.clone(),
+            },
+        )?;
+        if transitioned {
+            return Err(conflict_err(reason));
+        }
+        match current.status {
+            PromotionStatus::Promoted { published_revision } => {
+                let existing = directory
+                    .get_revision(
+                        &candidate.project_id,
+                        &candidate.target_asset_id,
+                        published_revision,
+                    )
+                    .map_err(map_directory_error)?;
+                if entry_matches_candidate(&existing, candidate) {
+                    Ok(existing)
+                } else {
+                    Err(conflict_err(reason))
+                }
+            }
+            PromotionStatus::Rejected { reason: winning } => {
+                Err(PromotionError::Rejected { reason: winning })
+            }
+            PromotionStatus::Conflicted { reason: winning } => Err(conflict_err(winning)),
+            PromotionStatus::Staged => Err(conflict_err(reason)),
+        }
+    }
+
+    fn reject_terminal_outcome(
+        current: StagedAssetCandidate,
+        reason: &str,
+    ) -> Result<StagedAssetCandidate, PromotionError> {
+        match &current.status {
+            PromotionStatus::Rejected { .. } => Ok(current),
+            PromotionStatus::Promoted {
+                published_revision,
+            } => Err(conflict_err(format!(
+                "proposal {} is already promoted at revision {} and cannot be rejected",
+                current.proposal_id,
+                published_revision.value()
+            ))),
+            PromotionStatus::Conflicted { reason: stored } => Err(conflict_err(if stored.is_empty() {
+                format!(
+                    "proposal {} is already conflicted and cannot be rejected",
+                    current.proposal_id
+                )
+            } else {
+                stored.clone()
+            })),
+            PromotionStatus::Staged => Err(db_err(format!(
+                "proposal {} CAS transition to rejected matched no row but the proposal is still staged; rejection reason was: {reason}",
+                current.proposal_id
+            ))),
+        }
+    }
+
+    /// Reject a still-staged proposal with a recorded reason, via a
+    /// CAS update guarded on `status = 'staged'` inside
+    /// `BEGIN IMMEDIATE`. A concurrently promoted or conflicted
+    /// outcome is never overwritten: rejection then fails with that
+    /// winning outcome, while an already-rejected proposal is
+    /// returned unchanged (idempotent, including with the matching
+    /// rejection reason).
     pub fn reject_candidate(
         &self,
         proposal_id: &str,
@@ -975,15 +1106,19 @@ impl AssetPromotionStore {
         }
         let current = self.get_candidate(proposal_id)?;
         if !current.status.is_staged() {
-            return Ok(current);
+            return Self::reject_terminal_outcome(current, reason);
         }
-        self.mark_status(
+        let (current, transitioned) = self.try_transition_from_staged(
+            &current.project_id,
             proposal_id,
             &PromotionStatus::Rejected {
                 reason: reason.to_string(),
             },
         )?;
-        self.get_candidate(proposal_id)
+        if transitioned {
+            return Ok(current);
+        }
+        Self::reject_terminal_outcome(current, reason)
     }
 }
 
@@ -1091,13 +1226,7 @@ impl AssetPromotionStore {
             intended_revision,
         ) {
             if entry_matches_candidate(&existing, &candidate) {
-                self.mark_status(
-                    proposal_id,
-                    &PromotionStatus::Promoted {
-                        published_revision: intended_revision,
-                    },
-                )?;
-                return Ok(existing);
+                return self.finish_promoted(directory, &candidate, intended_revision, existing);
             }
         }
 
@@ -1114,7 +1243,12 @@ impl AssetPromotionStore {
                         candidate.project_id.as_str(),
                         latest.value()
                     );
-                    return Err(self.mark_conflicted(proposal_id, &reason));
+                    return self.finish_conflicted(
+                        directory,
+                        &candidate,
+                        intended_revision,
+                        reason,
+                    );
                 }
             }
             Some(base) => {
@@ -1134,7 +1268,12 @@ impl AssetPromotionStore {
                             base.value()
                         ),
                     };
-                    return Err(self.mark_conflicted(proposal_id, &reason));
+                    return self.finish_conflicted(
+                        directory,
+                        &candidate,
+                        intended_revision,
+                        reason,
+                    );
                 }
                 let current = directory
                     .get_latest(&candidate.project_id, &candidate.target_asset_id)
@@ -1147,7 +1286,12 @@ impl AssetPromotionStore {
                         current.kind.as_str(),
                         candidate.kind.as_str()
                     );
-                    return Err(self.mark_conflicted(proposal_id, &reason));
+                    return self.finish_conflicted(
+                        directory,
+                        &candidate,
+                        intended_revision,
+                        reason,
+                    );
                 }
             }
         }
@@ -1168,17 +1312,34 @@ impl AssetPromotionStore {
         let published = match directory.register(&entry) {
             Ok(published) => published,
             Err(DirectoryError::Conflict { reason }) => {
-                return Err(self.mark_conflicted(proposal_id, &reason));
+                // A concurrent duplicate promotion of this same
+                // proposal may have just published the identical
+                // payload; `register` conflicts only because its
+                // `created_at_ms` differs. Reload the published
+                // entry at the target revision and compare the
+                // substantive payload fields, ignoring
+                // `created_at_ms`, exactly like the recovery check
+                // above. A payload match is idempotent success,
+                // never a conflict for this proposal.
+                match directory.get_revision(
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    intended_revision,
+                ) {
+                    Ok(existing) if entry_matches_candidate(&existing, &candidate) => existing,
+                    _ => {
+                        return self.finish_conflicted(
+                            directory,
+                            &candidate,
+                            intended_revision,
+                            reason,
+                        );
+                    }
+                }
             }
             Err(other) => return Err(map_directory_error(other)),
         };
-        self.mark_status(
-            proposal_id,
-            &PromotionStatus::Promoted {
-                published_revision: published.revision,
-            },
-        )?;
-        Ok(published)
+        self.finish_promoted(directory, &candidate, published.revision, published)
     }
 
     /// Promote with approval split into its two supplied parts. Either
