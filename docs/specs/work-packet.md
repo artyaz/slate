@@ -55,6 +55,10 @@ fails validation instead of being silently ignored.
 - An entry ending in `/` names a directory: every file under that directory
   subtree is allowed.
 - Any other entry names one exact file.
+- Entries use `/` separators only. Any entry containing a backslash (`\\`)
+  or a Windows drive prefix (`^[A-Za-z]:`, with either separator after the
+  colon) is rejected, so both `C:\outside\` and `C:/outside/` are rejected
+  by the schema and by WP-4 (Section 4).
 - Wildcards are not part of v1. List each writable file, or the containing
   directory, explicitly. This is deliberate: containment of `filesChanged`
   (Section 5) is then a plain string-prefix check the orchestrator can
@@ -70,6 +74,13 @@ fixed diff base for return validation: because the packet carries it,
 `<packet.baseSha>..<evidence.headSha>` stays defined even if `development`
 advances after dispatch (WR-3). At return, `baseSha` must be an ancestor of
 `headSha`.
+
+The `baseSha` and the pinned `relevantContracts` commit used in the packet
+examples (`2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c`) are the actual initial
+commit of this repository, not a nonexistent placeholder: that commit exists
+in a full checkout, so the WP-8 and WP-12 `git cat-file -e` checks pass
+against it. By contrast, `ReturnEvidence.headSha` in the example evidence
+files is illustrative only (see Section 3).
 
 ## 3. `ReturnEvidence`
 
@@ -94,9 +105,12 @@ orchestrator applies Section 5 to every return.
 It never merges anything by itself; the orchestrator still verifies and
 reviews (Section 1, step 4).
 
-Example SHAs in `docs/specs/examples/work-packet/` are illustrative 40-hex
-placeholders. Real evidence must carry the actual `headSha` of the returned
-branch.
+The packet examples' `baseSha` and pinned `relevantContracts` commit
+(`2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c`) are the actual initial commit of
+this repository, not placeholders: they exist in a full checkout and pass the
+WP-8 and WP-12 `git cat-file -e` checks. By contrast, `ReturnEvidence.headSha`
+in the example evidence files is illustrative only. Real evidence must carry
+the actual `headSha` of the returned branch.
 
 ## 4. Pre-dispatch validation
 
@@ -112,7 +126,7 @@ dispatchable.
 | WP-1 | The packet is not valid JSON, fails `work-packet.v1.schema.json`, omits any required field, or carries an unknown field. | Schema |
 | WP-2 | `issueRef` does not match the Linear pattern, or `workType` is outside the enum. | Schema |
 | WP-3 | `allowedPaths` is missing or empty. A packet with nowhere it may write cannot be dispatched. | Schema (`minItems: 1`) |
-| WP-4 | Any `allowedPaths` entry is a wildcard or root path: it contains `*`, or equals `.`, `./`, `/`, or `**`, or is an absolute path, or contains a `..` segment. v1 allows literal file and directory paths only. | Schema + semantic |
+| WP-4 | Any `allowedPaths` entry is a wildcard or root path: it contains `*`, or equals `.`, `./`, `/`, or `**`, or is an absolute path, or contains a `..` segment, or contains a backslash (`\\`), or has a Windows drive prefix (`^[A-Za-z]:`). Both Windows forms are rejected, so `C:\outside\` (backslash separator) and `C:/outside/` (forward-slash separator) fail WP-4 in both the schema and the semantic validator: the schema main pattern excludes `\\` and its `not.anyOf` carries `{"pattern": "^[A-Za-z]:"}` and `{"pattern": "\\\\"}`, and the Section 7 validator rejects any entry containing `\` or matching `^[A-Za-z]:`. v1 allows literal POSIX-style repository-relative file and directory paths only. | Schema + semantic |
 | WP-5 | `acceptanceCriteria` is missing or empty, or `verificationChecks` is missing or empty. Work with no stated completion condition or no runnable check cannot be dispatched. | Schema (`minItems: 1`) |
 | WP-6 | **Ambiguous scope.** The `objective` is under 20 characters (schema `minLength`), matches a generic-filler pattern with no specific object or outcome (for example `Do some work on this.`, `Fix stuff`, `Make improvements`, `Improve things.`), or names no concrete artifact, contract, path, or behaviour/deliverable, or `outOfScope` is empty so the work has no stated boundary. The concrete requirement is not satisfied by a bare generic action verb alone (for example `add` or `fix` with no concrete noun): the objective must name a concrete artifact, deliverable, contract, path, or identifier, such as a file path, a crate, module, trait, schema, contract, skill, fixture, endpoint, command, or test, or an issue ID. WP-6 combines these schema/length and `outOfScope` deliverable-boundary checks with automated heuristic checks (generic-filler pattern matching plus a concrete-signal requirement); it is not an exact-string blocklist, so paraphrases of a vague objective are rejected too. | Schema + semantic |
 | WP-7 | Any `allowedPaths` entry is empty, duplicated, contains whitespace or a `//` or `.` segment, or escapes the repository (`..` or a leading `/`). | Semantic |
@@ -184,6 +198,20 @@ list entries (WP-10), the skill directory allowlist entry (WP-11), and
 `baseSha` format and existence as a commit (WP-12). A packet is dispatchable
 only when both layers pass.
 
+`semantic_errors(p, check_git_objects: bool = True)` carries an optional
+`check_git_objects` parameter (default `True`). The repository-dependent Git
+object checks are exactly the `git cat-file -e` calls in WP-8 (pinned path at
+the pinned commit) and WP-12 (`baseSha` exists as a commit); every other
+check is pure syntax or semantics and needs no repository. Pass
+`check_git_objects=False` to run only the pure checks, cleanly separated from
+the Git object checks, in a shallow clone or an isolated environment where
+the pinned objects may be absent. Run with `check_git_objects=True` (the
+default, as the snippet below does) in a full repository checkout, where the
+examples' `baseSha` and pinned contract commit
+`2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c` — the actual initial commit of this
+repository — exist. The examples' illustrative `ReturnEvidence.headSha`
+values are not Git-checked here (see Sections 3 and 6).
+
 ```sh
 python3 - <<'PY'
 import json, re, subprocess
@@ -222,7 +250,7 @@ CONCRETE = re.compile(
 def in_git(*args):
     return subprocess.run(["git", *args], capture_output=True).returncode == 0
 
-def semantic_errors(p):
+def semantic_errors(p, check_git_objects: bool = True):
     errs = []
     if not _single_line(p.get("issueRef", "")) or not ISSUE.match(p.get("issueRef", "")):
         errs.append("WP-2")
@@ -235,14 +263,17 @@ def semantic_errors(p):
         errs.append("WP-7")
     for path in allowed:
         segments = path.split("/")
-        if "*" in path or path in {".", "./", "/", "**", "*"} or path.startswith("/"):
+        if ("*" in path or path in {".", "./", "/", "**", "*"}
+                or path.startswith("/") or "\\" in path
+                or re.match(r"\A[A-Za-z]:", path)):
             errs.append("WP-4")
         if (not path or any(c.isspace() for c in path) or "//" in path
                 or ".." in segments or "." in segments):
             errs.append("WP-7")
     for ref in p.get("relevantContracts") or []:
         m = re.match(r"\A(.+)@([0-9a-f]{40})\Z", ref) if _single_line(ref) else None
-        if not m or not in_git("cat-file", "-e", f"{m.group(2)}:{m.group(1)}"):
+        if not m or (check_git_objects
+                     and not in_git("cat-file", "-e", f"{m.group(2)}:{m.group(1)}")):
             errs.append("WP-8")
     for pre in p.get("prerequisites") or []:
         if (pre.get("status") != "resolved" or not (pre.get("evidence") or "").strip()
@@ -257,7 +288,8 @@ def semantic_errors(p):
         errs.append("WP-11")
     base_sha = p.get("baseSha", "")
     if (not _single_line(base_sha) or not SHA40.match(base_sha)
-            or not in_git("cat-file", "-e", f"{base_sha}^{{commit}}")):
+            or (check_git_objects
+                and not in_git("cat-file", "-e", f"{base_sha}^{{commit}}"))):
         errs.append("WP-12")
     return sorted(set(errs))
 
@@ -283,6 +315,14 @@ assert "WP-6" in semantic_errors(probe), semantic_errors(probe)
 probe = json.load(open(f"{base}/valid-implementation-packet.json"))
 probe["objective"] = "Add something useful to the project."
 assert "WP-6" in semantic_errors(probe), semantic_errors(probe)
+# WP-4 Windows-path probes: a backslash path and a drive-prefix path with
+# forward slashes are both rejected by the schema and by WP-4.
+for windows_path in ("C:\\outside\\", "C:/outside/"):
+    win_probe = json.load(open(f"{base}/valid-implementation-packet.json"))
+    win_probe["allowedPaths"] = [windows_path]
+    assert list(validator.iter_errors(win_probe)), windows_path
+    assert "WP-4" in semantic_errors(win_probe), (windows_path, semantic_errors(win_probe))
+    assert "WP-4" in semantic_errors(win_probe, check_git_objects=False), windows_path
 # WR-1, WR-2, WR-4, WR-5, and WR-6: the checkable return rules for both
 # valid pairs. (Section 5 numbers the skill-field rule WR-6 and the
 # acceptanceStatus rule WR-5.) The WR-1 branch-tip equality check and the

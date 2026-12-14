@@ -67,7 +67,7 @@
       "items": {
         "type": "string",
         "minLength": 1,
-        "pattern": "^[^\\s*]+$",
+        "pattern": "^[^\\s*\\\\]+$",
         "not": {
           "anyOf": [
             {
@@ -81,6 +81,12 @@
             },
             {
               "pattern": "[\\r\\n\\u2028\\u2029]"
+            },
+            {
+              "pattern": "^[A-Za-z]:"
+            },
+            {
+              "pattern": "\\\\"
             }
           ]
         }
