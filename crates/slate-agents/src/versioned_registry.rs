@@ -23,6 +23,16 @@ use std::sync::{Arc, Mutex};
 /// Runtime contract this registry validates against.
 pub const RUNTIME_CONTRACT: u32 = 1;
 
+/// Maximum JSON nesting depth accepted by the raw duplicate-key scanner.
+/// Deeper input is rejected as [`VersionedSkillRegistryError::InvalidPackage`]
+/// instead of recursing until the thread stack overflows.
+pub const MAX_JSON_DEPTH: usize = 64;
+
+/// Maximum raw JSON byte size accepted for a skill package. Larger input
+/// is rejected as [`VersionedSkillRegistryError::InvalidPackage`] before
+/// the scanner copies it into a `Vec<char>`.
+pub const MAX_PACKAGE_JSON_BYTES: usize = 2 * 1024 * 1024;
+
 const PACKAGE_FIELDS: [&str; 9] = [
     "id",
     "version",
@@ -69,6 +79,11 @@ pub enum VersionedSkillRegistryError {
         reason: String,
     },
     LockPoisoned,
+    /// Internal registry failure that is not attributable to the supplied
+    /// package, e.g. a poisoned lock while capturing a run snapshot.
+    Internal {
+        reason: String,
+    },
 }
 
 impl VersionedSkillRegistryError {
@@ -79,6 +94,11 @@ impl VersionedSkillRegistryError {
     }
     fn lock() -> Self {
         Self::LockPoisoned
+    }
+    fn internal(reason: impl Into<String>) -> Self {
+        Self::Internal {
+            reason: reason.into(),
+        }
     }
 }
 
@@ -119,6 +139,9 @@ impl std::fmt::Display for VersionedSkillRegistryError {
             ),
             Self::Io { path, reason } => write!(f, "cannot read {}: {reason}", path.display()),
             Self::LockPoisoned => write!(f, "versioned skill registry lock poisoned"),
+            Self::Internal { reason } => {
+                write!(f, "internal versioned skill registry error: {reason}")
+            }
         }
     }
 }
@@ -176,6 +199,11 @@ impl From<VersionedSkillRegistryError> for SkillRegistryError {
             VersionedSkillRegistryError::LockPoisoned => SkillRegistryError::InvalidPackage {
                 reason: "versioned skill registry lock poisoned".to_string(),
             },
+            VersionedSkillRegistryError::Internal { reason } => {
+                SkillRegistryError::InvalidPackage {
+                    reason: format!("internal versioned skill registry error: {reason}"),
+                }
+            }
         }
     }
 }
@@ -397,7 +425,19 @@ pub fn canonical_json_string(value: &serde_json::Value) -> String {
 /// the last value for a repeated key, so duplicates are detected by
 /// scanning the raw text before parsing (string escapes decoded, so
 /// `"id"` and `"i\u0064"` still collide).
+///
+/// Raw input is bounded first: at most [`MAX_PACKAGE_JSON_BYTES`] bytes
+/// and [`MAX_JSON_DEPTH`] nesting levels. Oversized or over-deep input
+/// returns `Err(InvalidPackage)` instead of recursing on the stack until
+/// it overflows or copying an arbitrarily large document into a
+/// `Vec<char>`.
 fn reject_duplicate_keys(raw: &str) -> VersionedResult<()> {
+    if raw.len() > MAX_PACKAGE_JSON_BYTES {
+        return invalid(format!(
+            "skill package JSON exceeds {MAX_PACKAGE_JSON_BYTES} bytes ({} bytes)",
+            raw.len()
+        ));
+    }
     struct Scanner {
         chars: Vec<char>,
         pos: usize,
@@ -488,7 +528,12 @@ fn reject_duplicate_keys(raw: &str) -> VersionedResult<()> {
             }
             Ok(value)
         }
-        fn value(&mut self) -> VersionedResult<()> {
+        fn value(&mut self, depth: usize) -> VersionedResult<()> {
+            if depth > MAX_JSON_DEPTH {
+                return invalid(format!(
+                    "malformed JSON: nesting deeper than {MAX_JSON_DEPTH} levels"
+                ));
+            }
             self.skip_ws();
             match self.peek() {
                 Some('{') => {
@@ -505,7 +550,7 @@ fn reject_duplicate_keys(raw: &str) -> VersionedResult<()> {
                             return invalid(format!("duplicate JSON key: {key:?}"));
                         }
                         self.expect(':')?;
-                        self.value()?;
+                        self.value(depth + 1)?;
                         self.skip_ws();
                         match self.bump() {
                             Some(',') => {}
@@ -526,7 +571,7 @@ fn reject_duplicate_keys(raw: &str) -> VersionedResult<()> {
                         return Ok(());
                     }
                     loop {
-                        self.value()?;
+                        self.value(depth + 1)?;
                         self.skip_ws();
                         match self.bump() {
                             Some(',') => {}
@@ -562,7 +607,7 @@ fn reject_duplicate_keys(raw: &str) -> VersionedResult<()> {
         chars: raw.chars().collect(),
         pos: 0,
     };
-    scanner.value()?;
+    scanner.value(1)?;
     scanner.skip_ws();
     if scanner.pos != scanner.chars.len() {
         return invalid("malformed JSON: trailing characters");
@@ -1139,11 +1184,15 @@ impl State {
         let pinned = package.pinned_ref.clone();
         let project = self.projects.entry(project_id.clone()).or_default();
         let records = project.history.entry(pinned.skill_id.clone()).or_default();
-        let already_known = records.iter().any(|r| r.pinned_ref == pinned);
+        let previous_active = project.active.get(&pinned.skill_id).cloned();
         project
             .active
             .insert(pinned.skill_id.clone(), pinned.clone());
-        if !already_known {
+        // Audit every active-pointer change, including reactivating a
+        // previously-seen pin (A -> B -> A): the history must never omit
+        // a change of the effective skill. Re-registering the pin that
+        // is already active changes nothing and stays idempotent.
+        if previous_active.as_ref() != Some(&pinned) {
             let sequence = records.len() as u64 + 1;
             records.push(SkillRevisionRecord {
                 sequence,
@@ -1465,33 +1514,33 @@ impl VersionedSkillRegistry {
 
     /// Capture the project's current active pins as an immutable snapshot
     /// for one run. Later overrides and rollbacks never mutate it.
-    pub fn snapshot_for_run(&self, project_id: &ProjectId) -> SkillSnapshot {
-        let packages = {
-            let Ok(state) = self.state.lock() else {
-                return SkillSnapshot {
-                    project_id: project_id.clone(),
-                    packages: BTreeMap::new(),
-                };
-            };
-            let mut pins: BTreeMap<String, PinnedSkillRef> = state.builtin_active.clone();
-            if let Some(project) = state.projects.get(project_id) {
-                for (skill_id, pinned) in &project.active {
-                    pins.insert(skill_id.clone(), pinned.clone());
-                }
+    ///
+    /// Fallible: a poisoned registry lock returns
+    /// `Err(VersionedSkillRegistryError::Internal(..))` instead of a
+    /// silently empty snapshot, and a pin whose package fails
+    /// verification propagates its error instead of being dropped, so a
+    /// partial snapshot is never mistaken for a complete one.
+    pub fn snapshot_for_run(&self, project_id: &ProjectId) -> VersionedResult<SkillSnapshot> {
+        let state = self.state.lock().map_err(|_| {
+            VersionedSkillRegistryError::internal(
+                "versioned skill registry lock poisoned while capturing a run snapshot",
+            )
+        })?;
+        let mut pins: BTreeMap<String, PinnedSkillRef> = state.builtin_active.clone();
+        if let Some(project) = state.projects.get(project_id) {
+            for (skill_id, pinned) in &project.active {
+                pins.insert(skill_id.clone(), pinned.clone());
             }
-            pins.iter()
-                .filter_map(|(skill_id, pinned)| {
-                    state
-                        .package_for_pin(pinned)
-                        .ok()
-                        .map(|p| (skill_id.clone(), p))
-                })
-                .collect()
-        };
-        SkillSnapshot {
+        }
+        let mut packages = BTreeMap::new();
+        for (skill_id, pinned) in &pins {
+            let package = state.package_for_pin(pinned)?;
+            packages.insert(skill_id.clone(), package);
+        }
+        Ok(SkillSnapshot {
             project_id: project_id.clone(),
             packages,
-        }
+        })
     }
 
     /// Resolve a skill from a run snapshot: always the snapshot's exact
@@ -1636,6 +1685,132 @@ mod tests {
         assert_eq!(
             semver_cmp("1.0.0-alpha.100000000000000000000", "1.0.0-alpha.99"),
             Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn deeply_nested_json_is_rejected_without_stack_overflow() {
+        // 128 levels of nesting (and far deeper) must fail closed with
+        // InvalidPackage, never overflow the scanner's call stack.
+        let nested_array = format!("{}0{}", "[".repeat(128), "]".repeat(128));
+        assert!(
+            matches!(
+                load_package_str(&nested_array),
+                Err(VersionedSkillRegistryError::InvalidPackage { .. })
+            ),
+            "128 nested arrays must be rejected cleanly"
+        );
+        let nested_object = format!("{}0{}", "{\"a\":".repeat(128), "}".repeat(128));
+        assert!(
+            matches!(
+                load_package_str(&nested_object),
+                Err(VersionedSkillRegistryError::InvalidPackage { .. })
+            ),
+            "128 nested objects must be rejected cleanly"
+        );
+        let very_deep = format!("{}0{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert!(
+            matches!(
+                load_package_str(&very_deep),
+                Err(VersionedSkillRegistryError::InvalidPackage { .. })
+            ),
+            "10,000 nested arrays must be rejected cleanly"
+        );
+        assert!(matches!(
+            reject_duplicate_keys(&nested_array),
+            Err(VersionedSkillRegistryError::InvalidPackage { .. })
+        ));
+    }
+
+    #[test]
+    fn oversized_json_is_rejected_before_scanning() {
+        let raw = " ".repeat(MAX_PACKAGE_JSON_BYTES + 1);
+        let err = load_package_str(&raw).expect_err("oversized JSON must be rejected");
+        assert!(
+            matches!(&err, VersionedSkillRegistryError::InvalidPackage { reason } if reason.contains("exceeds")),
+            "got {err:?}"
+        );
+    }
+
+    fn unit_probe_raw(version: &str, marker: &str) -> String {
+        serde_json::to_string(&serde_json::json!({
+            "id": "slate.unit-probe",
+            "version": version,
+            "contract": 1,
+            "requires": [],
+            "instructions": format!("{marker} Do the visible thing."),
+            "input": {"premise": "text"},
+            "output": {"result": "text"},
+            "examples": [{"key": "k1", "input": {"premise": "x"}, "output": {"result": "y"}}],
+            "evaluations": [{"id": "e1", "given": "g", "expect": "e"}]
+        }))
+        .expect("unit probe package serializes")
+    }
+
+    #[test]
+    fn reactivating_a_known_override_appends_an_audit_transition() {
+        let registry = VersionedSkillRegistry::new();
+        let proj = ProjectId::new("proj-unit".to_string()).expect("valid project id");
+        let raw_a = unit_probe_raw("1.1.0", "ALPHA.");
+        let raw_b = unit_probe_raw("1.2.0", "BETA.");
+        let pin_a = registry
+            .register_project_override(&proj, &raw_a)
+            .expect("override A valid");
+        let pin_b = registry
+            .register_project_override(&proj, &raw_b)
+            .expect("override B valid");
+        let pin_a_again = registry
+            .register_project_override(&proj, &raw_a)
+            .expect("reactivating override A valid");
+        assert_eq!(pin_a, pin_a_again);
+        assert_ne!(pin_a, pin_b);
+
+        let history = registry.history(&proj, "slate.unit-probe").unwrap();
+        assert_eq!(
+            history.len(),
+            3,
+            "A -> B -> A must record 3 audit transitions: {history:?}"
+        );
+        let pins: Vec<PinnedSkillRef> = history.iter().map(|r| r.pinned_ref.clone()).collect();
+        assert_eq!(
+            pins,
+            vec![pin_a.clone(), pin_b.clone(), pin_a_again.clone()]
+        );
+        let sequences: Vec<u64> = history.iter().map(|r| r.sequence).collect();
+        assert_eq!(sequences, vec![1, 2, 3]);
+        assert!(history.iter().all(|r| r.kind == RevisionKind::Override));
+
+        // Re-registering the pin that is already active changes nothing
+        // and appends no duplicate audit entry.
+        registry
+            .register_project_override(&proj, &raw_a)
+            .expect("idempotent re-register valid");
+        assert_eq!(
+            registry.history(&proj, "slate.unit-probe").unwrap().len(),
+            3
+        );
+        assert_eq!(
+            registry.active_ref(&proj, "slate.unit-probe").unwrap(),
+            pin_a
+        );
+    }
+
+    #[test]
+    fn snapshot_for_run_errors_on_a_poisoned_lock_instead_of_empty_snapshot() {
+        let registry = VersionedSkillRegistry::new();
+        let proj = ProjectId::new("proj-unit".to_string()).expect("valid project id");
+        let state = Arc::clone(&registry.state);
+        let poisoner = std::thread::spawn(move || {
+            let _guard = state.lock().expect("lock before poisoning");
+            panic!("poison the registry lock");
+        });
+        assert!(poisoner.join().is_err(), "poisoning thread must panic");
+        let err = registry
+            .snapshot_for_run(&proj)
+            .expect_err("poisoned lock must surface as an error, not an empty snapshot");
+        assert!(
+            matches!(err, VersionedSkillRegistryError::Internal { .. }),
+            "got {err:?}"
         );
     }
 }

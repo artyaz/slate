@@ -198,8 +198,8 @@ fn two_projects_use_different_revisions_of_one_skill_without_leakage() {
         .register_project_override(&proj_a, &custom)
         .unwrap();
     assert_eq!(custom_pin.skill_id, "slate.project-only");
-    let snapshot_a = registry.snapshot_for_run(&proj_a);
-    let snapshot_b = registry.snapshot_for_run(&proj_b);
+    let snapshot_a = registry.snapshot_for_run(&proj_a).unwrap();
+    let snapshot_b = registry.snapshot_for_run(&proj_b).unwrap();
     assert!(snapshot_a.resolve("slate.project-only").is_ok());
     assert!(matches!(
         snapshot_b.resolve("slate.project-only"),
@@ -339,7 +339,7 @@ async fn active_run_snapshot_is_immune_to_overrides_failures_and_rollback() {
     let builtin_pin = registry.builtin_ref(CREATIVE).unwrap();
 
     // Run 1 starts on the built-in revision.
-    let run1 = registry.snapshot_for_run(&proj);
+    let run1 = registry.snapshot_for_run(&proj).unwrap();
     assert_eq!(run1.pin_for(CREATIVE), Some(&builtin_pin));
 
     // A newer valid override becomes the project's active revision...
@@ -371,7 +371,7 @@ async fn active_run_snapshot_is_immune_to_overrides_failures_and_rollback() {
     assert_eq!(registry.active_ref(&proj, CREATIVE).unwrap(), pin110);
 
     // Run 2 snapshots v1.1.0; run 3 would snapshot v1.2.0.
-    let run2 = registry.snapshot_for_run(&proj);
+    let run2 = registry.snapshot_for_run(&proj).unwrap();
     let pin120 = registry
         .register_project_override(&proj, &override_raw("1.2.0", "RUN THREE DIRECTION."))
         .unwrap();
@@ -382,7 +382,7 @@ async fn active_run_snapshot_is_immune_to_overrides_failures_and_rollback() {
             .pinned_ref,
         pin110
     );
-    let run3 = registry.snapshot_for_run(&proj);
+    let run3 = registry.snapshot_for_run(&proj).unwrap();
     assert_eq!(run3.pin_for(CREATIVE), Some(&pin120));
 
     // Rolling the project back changes the active pointer only.
