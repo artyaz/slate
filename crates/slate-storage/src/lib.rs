@@ -8,6 +8,7 @@
 pub mod artifact_store;
 pub mod asset_promotion;
 pub mod invalidation;
+pub mod issue_selector;
 pub mod project_directory;
 pub mod provenance;
 pub mod run_manifest;
@@ -24,6 +25,11 @@ pub use invalidation::{
     local_override_node, pinned_shared_node, preview_invalidation, ArtifactKind, DependencyNode,
     DependencyNodeId, InputChange, InvalidationError, InvalidationGraph, InvalidationPreview,
     NodeVersion, PinnedAssetRef, PinnedAssetSkip, RebuildStep, UnpinPolicy,
+};
+pub use issue_selector::{
+    select_ready_issues, ExcludedIssue, IneligibilityReason, IssueEligibilityReport,
+    IssueSelectorError, LinearIssueNode, LinearIssueStatus, LinearProjectSnapshot, ReadyIssue,
+    ReconciledPrerequisite, SelectionResult, WorkPacketFields,
 };
 pub use project_directory::{
     AssetSource, DirectoryAssetKind, DirectoryEntry, DirectoryError, DirectoryQuery,
