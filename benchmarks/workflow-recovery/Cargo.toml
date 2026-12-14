@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "slate-workflow-recovery-benchmark"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SLA-41 offline prototype: Laravel Rust 0.3.0 durable-workflow recovery (fan-out, worker restart, retry, join, duplicate-execution windows) on a local SQLite store."
+
+# Standalone crate with its own [workspace] table and Cargo.lock, mirroring
+# benchmarks/agent-frameworks. It must never join the root workspace: the
+# [workspace] table above makes Cargo treat this directory as its own
+# workspace root, so the root Cargo.toml is not edited.
+
+# Pinned framework version (see docs/architecture/workflow-recovery.md).
+# Exact `=` pin so the trial is reproducible from the local registry cache.
+[dependencies]
+laravel-rust = { version = "=0.3.0", default-features = false, features = ["database-sqlite"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
