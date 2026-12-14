@@ -3522,6 +3522,7 @@ version = "0.1.0"
 dependencies = [
  "slate-domain",
  "slate-ports",
+ "slate-storage",
  "tokio",
 ]
 

@@ -8,12 +8,14 @@
 
 pub mod policy_guard;
 pub mod shot_gate;
+pub mod stage_executor;
 
 use slate_domain::*;
 use slate_ports::*;
 
 pub use policy_guard::*;
 pub use shot_gate::*;
+pub use stage_executor::*;
 
 #[derive(Debug)]
 pub enum WorkflowError {
@@ -22,6 +24,7 @@ pub enum WorkflowError {
     ArtifactStore(ArtifactStoreError),
     RoleRunner(RoleRunnerError),
     ShotGate(ShotGateError),
+    StageExecution(StageExecutionError),
     Message(String),
 }
 impl std::fmt::Display for WorkflowError {
@@ -32,6 +35,7 @@ impl std::fmt::Display for WorkflowError {
             Self::ArtifactStore(e) => write!(f, "{e}"),
             Self::RoleRunner(e) => write!(f, "{e}"),
             Self::ShotGate(e) => write!(f, "{e}"),
+            Self::StageExecution(e) => write!(f, "{e}"),
             Self::Message(m) => write!(f, "{m}"),
         }
     }
@@ -60,6 +64,11 @@ impl From<RoleRunnerError> for WorkflowError {
 impl From<ShotGateError> for WorkflowError {
     fn from(e: ShotGateError) -> Self {
         Self::ShotGate(e)
+    }
+}
+impl From<StageExecutionError> for WorkflowError {
+    fn from(e: StageExecutionError) -> Self {
+        Self::StageExecution(e)
     }
 }
 impl From<ShotDiagnostic> for WorkflowError {
