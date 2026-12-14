@@ -15,8 +15,9 @@ use slate_domain::{
 };
 use slate_media::{
     check_animatic_preview, generate_animatic, run_animatic_preview, run_animatic_preview_auto,
-    AnimaticConfig, AnimaticError, AnimaticPlan, KeyframeSampling, PlannedShotExpectation,
-    PreviewCheckKind, PreviewDecision, PreviewPolicy, SubjectRequirement,
+    run_animatic_preview_with_repair, AnimaticConfig, AnimaticError, AnimaticPlan,
+    KeyframeSampling, PlannedShotExpectation, PreviewCheckKind, PreviewDecision, PreviewPolicy,
+    SubjectRequirement, MAX_PREVIEW_RETRIES,
 };
 
 fn node(
@@ -421,8 +422,13 @@ fn deliberately_cropped_subject_pinpoints_shot_subject_and_frame() {
         "{cropped:?}"
     );
     // The cropped preview must not advance.
-    let outcome =
-        run_animatic_preview(&docs, &clean_plan(), &config(), &PreviewPolicy::new(0)).unwrap();
+    let outcome = run_animatic_preview(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(0).unwrap(),
+    )
+    .unwrap();
     assert!(!outcome.decision.is_auto_advance());
 }
 
@@ -520,17 +526,60 @@ fn screen_direction_reversal_across_cut_is_detected() {
     );
 }
 
-#[test]
-fn repeated_failures_stop_under_configured_policy() {
+fn cropped_docs() -> Vec<ShotDocument> {
     let mut docs = clean_docs();
+    // Bead ends at x=1.62: cropped past the right edge (see
+    // `deliberately_cropped_subject_pinpoints_shot_subject_and_frame`).
     docs[1] = shot2(&[
         (120, [-0.82, 0.0, 0.62]),
         (228, [1.62, 0.0, -0.2]),
         (239, [1.62, 0.0, -0.2]),
     ]);
-    let outcome =
-        run_animatic_preview(&docs, &clean_plan(), &config(), &PreviewPolicy::new(2)).unwrap();
-    assert_eq!(outcome.attempts_used, 3, "initial attempt + 2 retries");
+    docs
+}
+
+#[test]
+fn repeated_failures_stop_under_configured_policy() {
+    let docs = cropped_docs();
+    // Single pass (`run_animatic_preview`) must NOT burn retries
+    // re-running identical inputs: one attempt, then `RepairRequired`
+    // so the caller can repair and submit revised documents.
+    let outcome = run_animatic_preview(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(2).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome.attempts_used, 1,
+        "single pass never retries unchanged inputs"
+    );
+    assert_eq!(
+        outcome.decision,
+        PreviewDecision::RepairRequired { attempts_used: 1 }
+    );
+    assert!(!outcome.diagnostics.is_empty());
+
+    // Driven repairs that keep failing stop after `1 + max_retries`
+    // attempts as `repair_exhausted`, invoking the callback exactly
+    // `max_retries` times.
+    let mut repair_calls = 0u32;
+    let outcome = run_animatic_preview_with_repair(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(2).unwrap(),
+        |attempt, diagnostics, current| {
+            repair_calls += 1;
+            assert_eq!(attempt, repair_calls, "attempt index is the failed attempt");
+            assert!(!diagnostics.is_empty());
+            Some(current.to_vec())
+        },
+    )
+    .unwrap();
+    assert_eq!(repair_calls, 2, "one repair invocation per retry");
+    assert_eq!(outcome.attempts_used, 3, "initial attempt + 2 repairs");
     match &outcome.decision {
         PreviewDecision::ResumableStop {
             reason_code,
@@ -548,9 +597,31 @@ fn repeated_failures_stop_under_configured_policy() {
     }
     assert!(!outcome.diagnostics.is_empty());
 
-    // Zero retries: a single attempt, then the same policy stop.
-    let outcome =
-        run_animatic_preview(&docs, &clean_plan(), &config(), &PreviewPolicy::new(0)).unwrap();
+    // Zero retries: a single attempt, then the same policy stop (and
+    // the repair callback is never invoked without budget).
+    let outcome = run_animatic_preview(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(0).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(outcome.attempts_used, 1);
+    assert_eq!(outcome.decision.reason_code(), Some("repair_exhausted"));
+
+    let mut repair_calls = 0u32;
+    let outcome = run_animatic_preview_with_repair(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(0).unwrap(),
+        |_, _, current| {
+            repair_calls += 1;
+            Some(current.to_vec())
+        },
+    )
+    .unwrap();
+    assert_eq!(repair_calls, 0, "no repair budget means no callback");
     assert_eq!(outcome.attempts_used, 1);
     assert_eq!(outcome.decision.reason_code(), Some("repair_exhausted"));
 }
@@ -970,4 +1041,302 @@ fn total_frames_is_checked_span_and_huge_intervals_are_rejected() {
         )]),
         Err(AnimaticError::InvalidShotInterval { .. })
     ));
+}
+
+// --- Regression tests for the PR #59 second-round findings (SLA-77) ---
+
+/// Finding 1a: a single `run_animatic_preview` pass with retries
+/// remaining returns `RepairRequired` after one attempt instead of
+/// burning every retry re-checking identical, unchanged inputs.
+#[test]
+fn single_pass_failing_preview_returns_repair_required_without_burning_retries() {
+    let docs = cropped_docs();
+    let outcome = run_animatic_preview(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(2).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(outcome.attempts_used, 1);
+    assert_eq!(
+        outcome.decision,
+        PreviewDecision::RepairRequired { attempts_used: 1 }
+    );
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == PreviewCheckKind::CroppedSubject
+                && d.shot_id == "shot:2"
+                && d.subject_id.as_deref() == Some("node:bead")),
+        "{:?}",
+        outcome.diagnostics
+    );
+    // A clean preview still auto-advances in the same single pass.
+    let clean = run_animatic_preview(
+        &clean_docs(),
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(2).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(clean.decision, PreviewDecision::AutoAdvance);
+    assert_eq!(clean.attempts_used, 1);
+}
+
+/// Finding 1b: when the repair callback supplies documents that fix
+/// the cropped subject, the preview auto-advances on attempt 2.
+#[test]
+fn repair_callback_fixing_cropped_subject_auto_advances_on_second_attempt() {
+    let docs = cropped_docs();
+    let mut repair_calls = 0u32;
+    let outcome = run_animatic_preview_with_repair(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(2).unwrap(),
+        |attempt, diagnostics, _current| {
+            repair_calls += 1;
+            assert_eq!(attempt, 1, "first repair follows the first failed attempt");
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.kind == PreviewCheckKind::CroppedSubject),
+                "repair must see the cropped diagnostic: {diagnostics:?}"
+            );
+            let mut fixed = clean_docs();
+            // Sanity: the replacement is exactly the clean shot 2.
+            fixed[1] = clean_shot2();
+            Some(fixed)
+        },
+    )
+    .unwrap();
+    assert_eq!(repair_calls, 1);
+    assert_eq!(outcome.decision, PreviewDecision::AutoAdvance);
+    assert_eq!(
+        outcome.attempts_used, 2,
+        "repair fixes it on the second attempt"
+    );
+    assert!(outcome.passed(), "{:?}", outcome.diagnostics);
+    assert_eq!(outcome.manifest.keyframes.len(), 9);
+}
+
+/// Finding 1c: a repair callback that declines (`None`) stops
+/// resumably at once instead of looping, and repeated supplied-but-
+/// still-failing revisions stop with `repair_exhausted` after
+/// `1 + max_retries` attempts.
+#[test]
+fn repair_callback_none_and_persistent_failures_stop_resumably() {
+    let docs = cropped_docs();
+
+    // Callback declines: resumable stop after the first attempt.
+    let mut repair_calls = 0u32;
+    let outcome = run_animatic_preview_with_repair(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(2).unwrap(),
+        |_, _, _current| {
+            repair_calls += 1;
+            None
+        },
+    )
+    .unwrap();
+    assert_eq!(repair_calls, 1);
+    assert_eq!(outcome.attempts_used, 1);
+    assert_eq!(outcome.decision.reason_code(), Some("repair_exhausted"));
+    assert!(!outcome.diagnostics.is_empty());
+
+    // Callback keeps supplying the still-cropped documents: exactly
+    // `1 + max_retries` attempts, `max_retries` callback invocations.
+    let mut repair_calls = 0u32;
+    let outcome = run_animatic_preview_with_repair(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(3).unwrap(),
+        |attempt, _, current| {
+            repair_calls += 1;
+            assert_eq!(attempt, repair_calls);
+            Some(current.to_vec())
+        },
+    )
+    .unwrap();
+    assert_eq!(repair_calls, 3);
+    assert_eq!(outcome.attempts_used, 4, "initial attempt + 3 repairs");
+    match &outcome.decision {
+        PreviewDecision::ResumableStop {
+            reason_code,
+            detail,
+            attempts_used,
+            max_retries,
+            ..
+        } => {
+            assert_eq!(reason_code, "repair_exhausted");
+            assert!(detail.contains("preview_failed"), "{detail}");
+            assert_eq!(*attempts_used, 4);
+            assert_eq!(*max_retries, 3);
+        }
+        other => panic!("expected ResumableStop, got {other:?}"),
+    }
+}
+
+/// Finding 2: the retry count is capped at `MAX_PREVIEW_RETRIES`;
+/// oversized policies are rejected by the constructors, by
+/// `validate()`, and by both preview runners (including policies
+/// built via struct literal to bypass the constructors).
+#[test]
+fn preview_policy_retry_cap_is_enforced() {
+    assert_eq!(MAX_PREVIEW_RETRIES, 16);
+    // The constructor itself rejects `u32::MAX`.
+    assert!(
+        matches!(
+            PreviewPolicy::new(u32::MAX),
+            Err(AnimaticError::InvalidConfig { .. })
+        ),
+        "PreviewPolicy::new(u32::MAX) must be rejected"
+    );
+    assert!(matches!(
+        PreviewPolicy::new(MAX_PREVIEW_RETRIES + 1),
+        Err(AnimaticError::InvalidConfig { .. })
+    ));
+    assert!(matches!(
+        PreviewPolicy::try_new(u32::MAX),
+        Err(AnimaticError::InvalidConfig { .. })
+    ));
+    // The cap itself is accepted.
+    let at_cap = PreviewPolicy::new(MAX_PREVIEW_RETRIES).unwrap();
+    assert_eq!(at_cap.max_retries, MAX_PREVIEW_RETRIES);
+    assert_eq!(at_cap.max_attempts(), MAX_PREVIEW_RETRIES + 1);
+    assert!(at_cap.validate().is_ok());
+
+    // Struct-literal construction bypasses `new`, so the runners must
+    // validate too.
+    let docs = clean_docs();
+    let plan = clean_plan();
+    let oversized = PreviewPolicy {
+        max_retries: u32::MAX,
+    };
+    assert!(matches!(
+        oversized.validate(),
+        Err(AnimaticError::InvalidConfig { .. })
+    ));
+    assert!(
+        matches!(
+            run_animatic_preview(&docs, &plan, &config(), &oversized),
+            Err(AnimaticError::InvalidConfig { .. })
+        ),
+        "run_animatic_preview must reject max_retries=u32::MAX"
+    );
+    let mut repair_calls = 0u32;
+    assert!(
+        matches!(
+            run_animatic_preview_with_repair(
+                &docs,
+                &plan,
+                &config(),
+                &oversized,
+                |_, _, current| {
+                    repair_calls += 1;
+                    Some(current.to_vec())
+                }
+            ),
+            Err(AnimaticError::InvalidConfig { .. })
+        ),
+        "run_animatic_preview_with_repair must reject max_retries=u32::MAX"
+    );
+    assert_eq!(repair_calls, 0, "rejected policy must not run any attempt");
+    assert!(matches!(
+        run_animatic_preview_auto(&docs, &config(), &oversized),
+        Err(AnimaticError::InvalidConfig { .. })
+    ));
+}
+
+/// Finding 3: shots disagreeing on target resolution (hence on the
+/// derived preview canvas) are rejected instead of being silently
+/// represented by the first shot's manifest dimensions.
+#[test]
+fn mismatched_shot_resolutions_are_rejected() {
+    // Landscape shot inside a portrait sequence.
+    let mut docs = clean_docs();
+    docs[1].resolution = Resolution {
+        width_px: 1920,
+        height_px: 1080,
+    };
+    let plan = clean_plan();
+    assert!(
+        matches!(
+            generate_animatic(&docs, &plan, &config()),
+            Err(AnimaticError::InvalidConfig { reason }) if reason.contains("resolution")
+        ),
+        "generate_animatic must reject mismatched resolutions"
+    );
+    assert!(
+        matches!(
+            check_animatic_preview(&docs, &plan, &config()),
+            Err(AnimaticError::InvalidConfig { reason }) if reason.contains("resolution")
+        ),
+        "check_animatic_preview must reject mismatched resolutions"
+    );
+    assert!(
+        matches!(
+            run_animatic_preview(&docs, &plan, &config(), &PreviewPolicy::default()),
+            Err(AnimaticError::InvalidConfig { .. })
+        ),
+        "run_animatic_preview must reject mismatched resolutions"
+    );
+
+    // Same aspect ratio but a different target resolution is still a
+    // different sequence canvas for the manifest: also rejected.
+    let mut docs = clean_docs();
+    docs[2].resolution = Resolution {
+        width_px: 540,
+        height_px: 960,
+    };
+    assert!(
+        matches!(
+            generate_animatic(&docs, &plan, &config()),
+            Err(AnimaticError::InvalidConfig { reason }) if reason.contains("resolution")
+        ),
+        "generate_animatic must reject a differently-scaled shot resolution"
+    );
+}
+
+/// Finding 4: shots with mixed `fps` are rejected instead of silently
+/// recording only the first shot's frame rate in the manifest.
+#[test]
+fn mixed_fps_shots_are_rejected() {
+    let mut docs = clean_docs();
+    docs[1].fps = 60;
+    docs[2].fps = 60;
+    let plan = clean_plan();
+    assert!(
+        matches!(
+            generate_animatic(&docs, &plan, &config()),
+            Err(AnimaticError::InvalidConfig { reason }) if reason.contains("fps")
+        ),
+        "generate_animatic must reject mixed fps (24 + 60)"
+    );
+    assert!(
+        matches!(
+            check_animatic_preview(&docs, &plan, &config()),
+            Err(AnimaticError::InvalidConfig { reason }) if reason.contains("fps")
+        ),
+        "check_animatic_preview must reject mixed fps (24 + 60)"
+    );
+    assert!(
+        matches!(
+            run_animatic_preview(&docs, &plan, &config(), &PreviewPolicy::default()),
+            Err(AnimaticError::InvalidConfig { .. })
+        ),
+        "run_animatic_preview must reject mixed fps"
+    );
+    // A uniform non-default fps is fine and is what the manifest records.
+    let mut docs = clean_docs();
+    for doc in &mut docs {
+        doc.fps = 60;
+    }
+    let manifest = generate_animatic(&docs, &plan, &config()).unwrap();
+    assert_eq!(manifest.fps, 60);
 }

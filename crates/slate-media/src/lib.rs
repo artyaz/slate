@@ -21,12 +21,12 @@ use slate_ports::*;
 
 pub use animatic::{
     check_animatic_preview, generate_animatic, run_animatic_preview, run_animatic_preview_auto,
-    AnimaticConfig, AnimaticError, AnimaticKeyframe, AnimaticManifest, AnimaticOutcome,
-    AnimaticPlan, KeyframeSampling, NdcBounds, PlannedShotExpectation, PreviewCheckKind,
-    PreviewDecision, PreviewDiagnostic, PreviewPolicy, SubjectRequirement, ANIMATIC_STAGE,
-    DEFAULT_KEYFRAMES_PER_SHOT, DEFAULT_PREVIEW_HEIGHT_PX, DEFAULT_SAFE_MARGIN_NDC,
-    MAX_ANIMATIC_SHOT_SECONDS, MAX_KEYFRAMES_PER_SHOT, MAX_PREVIEW_DIMENSION_PX,
-    SCREEN_TRAVEL_EPSILON_NDC,
+    run_animatic_preview_with_repair, AnimaticConfig, AnimaticError, AnimaticKeyframe,
+    AnimaticManifest, AnimaticOutcome, AnimaticPlan, KeyframeSampling, NdcBounds,
+    PlannedShotExpectation, PreviewCheckKind, PreviewDecision, PreviewDiagnostic, PreviewPolicy,
+    SubjectRequirement, ANIMATIC_STAGE, DEFAULT_KEYFRAMES_PER_SHOT, DEFAULT_PREVIEW_HEIGHT_PX,
+    DEFAULT_SAFE_MARGIN_NDC, MAX_ANIMATIC_SHOT_SECONDS, MAX_KEYFRAMES_PER_SHOT,
+    MAX_PREVIEW_DIMENSION_PX, MAX_PREVIEW_RETRIES, SCREEN_TRAVEL_EPSILON_NDC,
 };
 pub use audio_mixer::{
     db_to_linear, decode_pcm16_wav, encode_pcm16_wav, frame_to_sample, AudioCuePlacement,

@@ -16,11 +16,17 @@
 //! rule), unless the plan explicitly allows the flip. A clean preview
 //! [`PreviewDecision::AutoAdvance`]s to the final render with no human
 //! prompt; failures are structured [`PreviewDiagnostic`]s naming the exact
-//! shot, frame, and subject, and repeated failures terminate under the
-//! configured bounded policy as a `ResumableStop`
+//! shot, frame, and subject. [`run_animatic_preview`] is a single pass: a
+//! failure with retries remaining returns
+//! [`PreviewDecision::RepairRequired`] so the caller can supply revised
+//! documents, and [`run_animatic_preview_with_repair`] re-checks only
+//! revisions supplied by its repair callback, up to `1 + max_retries`
+//! attempts, before terminating as a `ResumableStop`
 //! (`repair_exhausted` / `preview_failed`, mirroring
 //! `docs/specs/unattended-policies.md` §6–§9: a failed preview is handled
-//! as bounded repair, never an unbounded loop and never published).
+//! as bounded repair, never an unbounded loop and never published). All
+//! shots in one sequence must share one target resolution (hence one
+//! preview canvas) and one `fps`, which the manifest records.
 
 #![forbid(unsafe_code)]
 
@@ -47,6 +53,10 @@ pub const MAX_KEYFRAMES_PER_SHOT: u32 = 64;
 pub const DEFAULT_SAFE_MARGIN_NDC: f64 = 0.05;
 /// Screen-space travel below this NDC delta counts as stationary.
 pub const SCREEN_TRAVEL_EPSILON_NDC: f64 = 1e-6;
+/// Hard ceiling on bounded preview repairs (retries after the initial
+/// attempt). Larger policies are rejected so a misconfigured worker can
+/// never stall in an effectively unbounded repair loop.
+pub const MAX_PREVIEW_RETRIES: u32 = 16;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -214,8 +224,31 @@ impl Default for PreviewPolicy {
     }
 }
 impl PreviewPolicy {
-    pub fn new(max_retries: u32) -> Self {
-        Self { max_retries }
+    /// Construct a bounded policy, rejecting `max_retries` above
+    /// [`MAX_PREVIEW_RETRIES`] so an unbounded value (e.g. `u32::MAX`)
+    /// cannot stall a worker in a repair loop.
+    pub fn new(max_retries: u32) -> Result<Self, AnimaticError> {
+        Self::try_new(max_retries)
+    }
+    /// Alias for [`PreviewPolicy::new`]: a validated constructor.
+    pub fn try_new(max_retries: u32) -> Result<Self, AnimaticError> {
+        let policy = Self { max_retries };
+        policy.validate()?;
+        Ok(policy)
+    }
+    /// Validate a policy built directly via the public field (struct
+    /// literal), bypassing the constructors. The preview runners call
+    /// this before any attempt.
+    pub fn validate(&self) -> Result<(), AnimaticError> {
+        if self.max_retries > MAX_PREVIEW_RETRIES {
+            return Err(AnimaticError::InvalidConfig {
+                reason: format!(
+                    "max_retries {} exceeds MAX_PREVIEW_RETRIES {MAX_PREVIEW_RETRIES}",
+                    self.max_retries
+                ),
+            });
+        }
+        Ok(())
     }
     /// Total attempts permitted: the initial attempt plus the retries.
     pub fn max_attempts(&self) -> u32 {
@@ -311,6 +344,60 @@ fn validate_shot_document_interval(doc: &ShotDocument) -> Result<(), AnimaticErr
         doc.frame_interval.end_frame,
         Some(max_frames_for_fps(doc.fps)),
     )
+}
+
+/// The manifest records a single sequence-wide preview canvas and frame
+/// rate, so every shot in the sequence must share them: all documents
+/// must agree on the target resolution (hence on the derived preview
+/// canvas, which is checked explicitly as well) and on `fps`. Mixed
+/// resolutions or frame rates are rejected rather than silently
+/// represented by the first shot's values. An empty slice is left to
+/// the callers' empty-plan / coverage handling.
+fn validate_uniform_shot_sequence(
+    docs: &[ShotDocument],
+    config: &AnimaticConfig,
+) -> Result<(), AnimaticError> {
+    let Some(first) = docs.first() else {
+        return Ok(());
+    };
+    let (first_width, first_height) =
+        config.preview_dimensions(first.resolution.width_px, first.resolution.height_px)?;
+    for doc in &docs[1..] {
+        if doc.resolution.width_px != first.resolution.width_px
+            || doc.resolution.height_px != first.resolution.height_px
+        {
+            return Err(AnimaticError::InvalidConfig {
+                reason: format!(
+                    "shot {} target resolution {}x{} disagrees with shot {} target resolution {}x{}; all shots in one animatic sequence must share the same target resolution and preview canvas",
+                    doc.shot_id,
+                    doc.resolution.width_px,
+                    doc.resolution.height_px,
+                    first.shot_id,
+                    first.resolution.width_px,
+                    first.resolution.height_px
+                ),
+            });
+        }
+        let (width, height) =
+            config.preview_dimensions(doc.resolution.width_px, doc.resolution.height_px)?;
+        if (width, height) != (first_width, first_height) {
+            return Err(AnimaticError::InvalidConfig {
+                reason: format!(
+                    "shot {} preview canvas {width}x{height} disagrees with shot {} preview canvas {first_width}x{first_height}; all shots in one animatic sequence must share the same preview canvas",
+                    doc.shot_id, first.shot_id
+                ),
+            });
+        }
+        if doc.fps != first.fps {
+            return Err(AnimaticError::InvalidConfig {
+                reason: format!(
+                    "shot {} fps {} disagrees with shot {} fps {}; all shots in one animatic sequence must share the same fps",
+                    doc.shot_id, doc.fps, first.shot_id, first.fps
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Checked `[min start, max end)` span over non-empty `intervals`:
@@ -1121,6 +1208,7 @@ pub fn generate_animatic(
         }
         config.preview_dimensions(doc.resolution.width_px, doc.resolution.height_px)?;
     }
+    validate_uniform_shot_sequence(docs, config)?;
 
     let mut ordered: Vec<&ShotDocument> = docs.iter().collect();
     ordered.sort_by_key(|d| d.frame_interval.start_frame);
@@ -1587,6 +1675,7 @@ pub fn check_animatic_preview(
     for doc in docs {
         validate_shot_document_interval(doc)?;
     }
+    validate_uniform_shot_sequence(docs, config)?;
     for shot in &plan.shots {
         validate_frame_interval(&shot.shot_id, shot.start_frame, shot.end_frame, None)?;
     }
@@ -1600,50 +1689,59 @@ pub fn check_animatic_preview(
     Ok(diagnostics)
 }
 
+fn exhausted_decision(
+    attempts_used: u32,
+    policy: &PreviewPolicy,
+    diagnostic_count: usize,
+    note: &str,
+) -> PreviewDecision {
+    PreviewDecision::ResumableStop {
+        reason_code: "repair_exhausted".to_string(),
+        detail: format!(
+            "preview_failed: {diagnostic_count} blocking diagnostic(s) after {attempts_used} attempt(s) (max_retries={}){note}",
+            policy.max_retries
+        ),
+        attempts_used,
+        max_retries: policy.max_retries,
+        next_safe_operation:
+            "inspect the failing shot/frame/subject in the diagnostics, repair the smallest invalid part, then resume the preview stage from checkpoint"
+                .to_string(),
+    }
+}
+
+/// One pass over `docs`: regenerate the manifest and run every check.
+fn preview_once(
+    docs: &[ShotDocument],
+    plan: &AnimaticPlan,
+    config: &AnimaticConfig,
+) -> Result<(AnimaticManifest, Vec<PreviewDiagnostic>), AnimaticError> {
+    let manifest = generate_animatic(docs, plan, config)?;
+    let diagnostics = check_animatic_preview(docs, plan, config)?;
+    Ok((manifest, diagnostics))
+}
+
 /// Generate the animatic and decide, under `policy`, whether it advances.
-///
-/// Deterministic inputs always yield the same manifest, diagnostics, and
-/// decision. A failing preview is re-checked after each bounded repair
-/// attempt (identical inputs keep failing identically) and stops cleanly
-/// as [`PreviewDecision::ResumableStop`] once `1 + max_retries` attempts
-/// are used — it never loops forever and never publishes an invalid
-/// preview as a success.
+/// This is a *single* pass: it never re-runs unchanged inputs. A clean
+/// preview is [`PreviewDecision::AutoAdvance`]; a failing preview is
+/// [`PreviewDecision::RepairRequired`] when `policy.max_retries > 0`
+/// (the caller repairs and submits revised documents, e.g. via
+/// [`run_animatic_preview_with_repair`]), or a `ResumableStop`
+/// (`repair_exhausted`) when no retries are configured.
 pub fn run_animatic_preview(
     docs: &[ShotDocument],
     plan: &AnimaticPlan,
     config: &AnimaticConfig,
     policy: &PreviewPolicy,
 ) -> Result<AnimaticOutcome, AnimaticError> {
-    let manifest = generate_animatic(docs, plan, config)?;
-    let max_attempts = policy.max_attempts();
-    let mut attempts_used = 0u32;
-    let diagnostics = loop {
-        attempts_used += 1;
-        let found = check_animatic_preview(docs, plan, config)?;
-        if found.is_empty() || attempts_used >= max_attempts {
-            break found;
-        }
-        // Bounded repair: re-check the same pinned inputs for the next
-        // attempt instead of looping without a ceiling.
-    };
+    policy.validate()?;
+    let (manifest, diagnostics) = preview_once(docs, plan, config)?;
+    let attempts_used = 1u32;
     let decision = if diagnostics.is_empty() {
         PreviewDecision::AutoAdvance
-    } else if attempts_used >= max_attempts {
-        PreviewDecision::ResumableStop {
-            reason_code: "repair_exhausted".to_string(),
-            detail: format!(
-                "preview_failed: {} blocking diagnostic(s) after {attempts_used} attempt(s) (max_retries={})",
-                diagnostics.len(),
-                policy.max_retries
-            ),
-            attempts_used,
-            max_retries: policy.max_retries,
-            next_safe_operation:
-                "inspect the failing shot/frame/subject in the diagnostics, repair the smallest invalid part, then resume the preview stage from checkpoint"
-                    .to_string(),
-        }
-    } else {
+    } else if policy.max_retries > 0 {
         PreviewDecision::RepairRequired { attempts_used }
+    } else {
+        exhausted_decision(attempts_used, policy, diagnostics.len(), "")
     };
     Ok(AnimaticOutcome {
         manifest,
@@ -1653,8 +1751,83 @@ pub fn run_animatic_preview(
     })
 }
 
+/// Like [`run_animatic_preview`], but drive bounded repairs explicitly.
+///
+/// Runs attempt 1 on `docs`. After each failed attempt for which retry
+/// budget remains, `repair(attempts_used, &diagnostics, &current_docs)`
+/// is invoked (the first failure is attempt 1, invoking the first
+/// repair, which can produce attempt 2, and so on): returning
+/// `Some(revised_docs)` re-checks the revised documents (regenerating
+/// the manifest), while returning `None` stops immediately. If a repair
+/// fixes the preview, the outcome is [`PreviewDecision::AutoAdvance`]
+/// with `attempts_used` counting the successful attempt (e.g. 2 when
+/// the first repair fixes it). If the callback declines or failures
+/// persist through `1 + max_retries` attempts, the outcome is a
+/// `ResumableStop` (`repair_exhausted`); the callback is invoked at
+/// most `max_retries` times, and never when `max_retries == 0`.
+/// Unchanged inputs are never silently re-run: every retry after
+/// attempt 1 checks documents the callback actually supplied. Revised
+/// documents that fail generation (e.g. mixed fps/resolution) surface
+/// as that generation error.
+pub fn run_animatic_preview_with_repair<R>(
+    docs: &[ShotDocument],
+    plan: &AnimaticPlan,
+    config: &AnimaticConfig,
+    policy: &PreviewPolicy,
+    mut repair: R,
+) -> Result<AnimaticOutcome, AnimaticError>
+where
+    R: FnMut(u32, &[PreviewDiagnostic], &[ShotDocument]) -> Option<Vec<ShotDocument>>,
+{
+    policy.validate()?;
+    let mut current: Vec<ShotDocument> = docs.to_vec();
+    let mut attempts_used = 0u32;
+    loop {
+        attempts_used += 1;
+        let (manifest, diagnostics) = preview_once(&current, plan, config)?;
+        if diagnostics.is_empty() {
+            return Ok(AnimaticOutcome {
+                manifest,
+                diagnostics,
+                decision: PreviewDecision::AutoAdvance,
+                attempts_used,
+            });
+        }
+        if attempts_used > policy.max_retries {
+            // `1 + max_retries` attempts used (attempts increment by
+            // one and the policy is capped, so this cannot overshoot).
+            let decision = exhausted_decision(attempts_used, policy, diagnostics.len(), "");
+            return Ok(AnimaticOutcome {
+                manifest,
+                diagnostics,
+                decision,
+                attempts_used,
+            });
+        }
+        match repair(attempts_used, &diagnostics, &current) {
+            Some(revised) => current = revised,
+            None => {
+                let decision = exhausted_decision(
+                    attempts_used,
+                    policy,
+                    diagnostics.len(),
+                    "; repair callback returned no revised documents",
+                );
+                return Ok(AnimaticOutcome {
+                    manifest,
+                    diagnostics,
+                    decision,
+                    attempts_used,
+                });
+            }
+        }
+    }
+}
+
 /// Convenience: derive the plan from the documents' root asset subjects,
-/// then run the full preview under `config`/`policy`.
+/// then run the single-pass preview under `config`/`policy` (clean
+/// previews auto-advance; failures report `RepairRequired` when retries
+/// remain — see [`run_animatic_preview_with_repair`] for driven repairs).
 pub fn run_animatic_preview_auto(
     docs: &[ShotDocument],
     config: &AnimaticConfig,
