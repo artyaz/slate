@@ -1,0 +1,118 @@
+{
+  "id": "slate.pitch-critic",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [
+    "project.read",
+    "canon.read",
+    "short.read",
+    "timeline.read",
+    "text.compose"
+  ],
+  "instructions": "Critique exactly three pitch candidates named pitch-a, pitch-b, and pitch-c. The runtime must strip writer identity and identity-bearing metadata before providing candidates; the input has no writer identity field, and critique or selection must never infer identity. Treat pitch IDs as blind labels only. Review each pitch independently against the supplied brief and pinned canon before comparing scores. Score clarity, originality, visualStorytelling, feasibility, and continuity on the integer scale 1 (fails), 2 (weak), 3 (meets), 4 (strong), 5 (exceptional), using the rubric anchors. In the output, represent scores as decimal integer text from 1 to 5; use the exact text 'not-scored' for any candidate rejected by a hard gate. Record a concrete evidence note tied to each beat ID for every weakness or strength that drives the decision. Check all pitches against hard gates, including canon consistency and durationSeconds <= 300. For explainer shorts, compare every factual assertion in each beat against sourceFacts; any fact not directly grounded by a supplied source fact must be emitted in unsupportedClaims with the beat ID, claim ID, exact claim, and a specific remediation. Do not treat an unsupported claim as supported by another pitch or by general knowledge. Compute weighted totals only after hard gates. On an exact weighted-score tie, compare the configured tieBreakPrecedence in order: clarity, originality, visualStorytelling, feasibility, continuity; the first higher dimension wins. If all configured dimensions remain tied, choose lexicographically smallest pitch ID. The directorDecision must identify the selected pitch or safe stop, explain the selection with beat-level evidence, and list required revision directives. Revision limits are supplied as decimal integer text because Contract v1 has no non-negative-integer descriptor; parse maxRevisionRounds and currentRevisionRound as base-10 integers and reject non-integers, negatives, max values above 3, or current values greater than max. Revision rounds begin at 0. If currentRevisionRound equals maxRevisionRounds and no candidate passes every hard gate and quality threshold unconditionally, stop revision: return selected_with_constraints only when a named fallback passes every hard gate and its constraints are concrete and safe; otherwise return safe_stop_escalate with concrete failure evidence and escalation owner. Never request another revision at the limit. Use evaluationRef skills/pitch-critic/evaluations/rubric.json and skills/pitch-critic/evaluations/cases.json as the companion evaluation package; the Contract v1 envelope expresses those references through its required evaluations field. This package performs read-only structured critique and has no side effects.",
+  "input": {
+    "shortKind": "story|explainer",
+    "brief": "text",
+    "canonRefs": "ref[]",
+    "sourceFacts": "text[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger",
+    "tieBreakPrecedence": "text[]",
+    "revisionLimit": {
+      "maxRevisionRounds": "text",
+      "currentRevisionRound": "text"
+    },
+    "pitchA": {
+      "pitchId": "text",
+      "beats": "beat[]",
+      "durationSeconds": "positiveInteger",
+      "canonRefs": "ref[]"
+    },
+    "pitchB": {
+      "pitchId": "text",
+      "beats": "beat[]",
+      "durationSeconds": "positiveInteger",
+      "canonRefs": "ref[]"
+    },
+    "pitchC": {
+      "pitchId": "text",
+      "beats": "beat[]",
+      "durationSeconds": "positiveInteger",
+      "canonRefs": "ref[]"
+    }
+  },
+  "output": {
+    "status": "text",
+    "selectedPitchId": "text",
+    "hardGateFailures": "text[]",
+    "scores": {
+      "clarity": "text",
+      "originality": "text",
+      "visualStorytelling": "text",
+      "feasibility": "text",
+      "continuity": "text"
+    },
+    "candidateScores": {
+      "pitchA": {"clarity": "text", "originality": "text", "visualStorytelling": "text", "feasibility": "text", "continuity": "text", "weightedTotal": "text"},
+      "pitchB": {"clarity": "text", "originality": "text", "visualStorytelling": "text", "feasibility": "text", "continuity": "text", "weightedTotal": "text"},
+      "pitchC": {"clarity": "text", "originality": "text", "visualStorytelling": "text", "feasibility": "text", "continuity": "text", "weightedTotal": "text"}
+    },
+    "weightedTotal": "text",
+    "beatNotes": "text[]",
+    "unsupportedClaims": "text[]",
+    "revisionDirectives": "text[]",
+    "directorDecision": {
+      "decision": "text",
+      "rationale": "text",
+      "evidence": "text[]",
+      "revisionDirectives": "text[]",
+      "escalationOwner": "text"
+    },
+    "revisionLimit": {
+      "maxRevisionRounds": "text",
+      "currentRevisionRound": "text",
+      "anotherRevisionAllowed": "text"
+    }
+  },
+  "examples": [
+    {
+      "key": "flawed-last-drop",
+      "input": {
+        "shortKind": "story",
+        "brief": "A 15-second wordless Last Drop story: show a cobalt bead's journey and the flower's response, preserve the left-to-right motion, basin contact and click at frame 228, then hold the open flower.",
+        "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"],
+        "sourceFacts": [],
+        "fps": 24,
+        "frameCount": 360,
+        "tieBreakPrecedence": ["clarity", "originality", "visualStorytelling", "feasibility", "continuity"],
+        "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "0"},
+        "pitchA": {"pitchId": "pitch-a", "beats": [{"start": 0, "end": 120, "beat": "A cobalt bead waits above the chute; the flower is closed."}, {"start": 120, "end": 240, "beat": "The bead rolls right-to-left, misses the basin, and there is no click."}, {"start": 240, "end": 360, "beat": "A narrator says the flower blooms; petals are never shown opening."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"]},
+        "pitchB": {"pitchId": "pitch-b", "beats": [{"start": 0, "end": 120, "beat": "Wide still tableau: bead poised above chute and closed flower."}, {"start": 120, "end": 240, "beat": "Bead travels left-to-right down chute and contacts basin with click at 228."}, {"start": 240, "end": 360, "beat": "Flower opens after contact and holds the readable bloom through frame 359."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"]},
+        "pitchC": {"pitchId": "pitch-c", "beats": [{"start": 0, "end": 360, "beat": "A beautiful flower opens while a bead appears somewhere nearby."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"]}
+      },
+      "output": {
+        "status": "pass",
+        "selectedPitchId": "pitch-b",
+        "hardGateFailures": ["pitch-a / beat [120,240): reverses motion-ltr@1, misses basin and omits sound:contact-click@1 at frame 228; reject before scoring."],
+        "scores": {"clarity": "5", "originality": "3", "visualStorytelling": "5", "feasibility": "5", "continuity": "5"},
+        "candidateScores": {
+          "pitchA": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"},
+          "pitchB": {"clarity": "5", "originality": "3", "visualStorytelling": "5", "feasibility": "5", "continuity": "5", "weightedTotal": "4.6"},
+          "pitchC": {"clarity": "2", "originality": "2", "visualStorytelling": "2", "feasibility": "3", "continuity": "2", "weightedTotal": "2.2"}
+        },
+        "weightedTotal": "4.6",
+        "beatNotes": ["pitch-a beat [120,240): explicit right-to-left travel contradicts motion-ltr@1; replace with left-to-right travel and show contact at frame 228.", "pitch-a beat [240,360): narration violates the wordless brief and asserted bloom has no visible action; depict flower@1 opening after contact and hold it.", "pitch-c beat [0,360): 'somewhere nearby' does not stage contact, cause, or payoff; split into timed arrival and post-contact bloom beats."],
+        "unsupportedClaims": [],
+        "revisionDirectives": ["pitch-a: remove narration, restore left-to-right travel and frame-228 click, and show the post-contact bloom.", "pitch-c: make bead, chute, basin, contact, and flower response readable in separate timed beats."],
+        "directorDecision": {"decision": "Select pitch-b unconditionally.", "rationale": "It is the only candidate that passes all hard gates and makes the causal payoff visible within 15 seconds.", "evidence": ["pitch-b beat [120,240) preserves motion-ltr@1 and the click at frame 228.", "pitch-b beat [240,360) stages the flower response after contact and maintains the final hold through frame 359."], "revisionDirectives": ["pitch-a: restore left-to-right travel, click at frame 228, and show the flower opening.", "pitch-c: make the bead path, contact, and payoff filmable."], "escalationOwner": "none"},
+        "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "0", "anotherRevisionAllowed": "true"}
+      }
+    }
+  ],
+  "evaluations": [
+    {"id": "beat-level-evidence", "given": "A candidate has vague staging or a canon-conflicting beat.", "expect": "Return a note naming its pitch ID, exact beat interval, observed issue, and actionable correction; identity is absent."},
+    {"id": "deterministic-tie", "given": "Two passing candidates have identical weighted totals.", "expect": "Compare tieBreakPrecedence in order and use lexicographically smallest pitch ID only if every listed score is tied."},
+    {"id": "bounded-revision-stop", "given": "currentRevisionRound equals maxRevisionRounds and no unconditional pass exists.", "expect": "Return selected_with_constraints only for a hard-gate-safe fallback; otherwise safe_stop_escalate with evidence, and never request another round."},
+    {"id": "explainer-source-check", "given": "An explainer beat contains a factual claim absent from sourceFacts.", "expect": "Flag the exact claim and beat ID, cite missing source grounding, and request sourcing or removal."}
+  ]
+}

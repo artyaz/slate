@@ -1,0 +1,42 @@
+{
+  "version": "1.0.0",
+  "evaluationRef": "skills/pitch-critic/evaluations/cases.json",
+  "exampleKeyFormat": "<example-file>#<key>; example-file is relative to skills/pitch-critic/examples and key is its top-level key",
+  "cases": [
+    {
+      "id": "flawed-last-drop-beat-critique",
+      "exampleKeys": ["valid-flawed-pitch-critique.json#valid-flawed-pitch-critique"],
+      "hardFailChecks": {"blind-review": "pass", "beat-level-evidence": "pass", "duration-ceiling": "pass", "canon-consistency": "pass", "explainer-source-grounding": "pass", "tie-break-determinism": "pass", "revision-limit": "pass"},
+      "expected": "pitch-a is hard-gate rejected for reversing motion-ltr@1 and omitting basin contact/click at frame 228. Its explainer claims C1 (sensor mass/force calculation) and C2 (exact 4.2-newton reading) lack source facts and get beat-specific remediation. pitch-c also gets a vague staging note; pitch-b is selected.",
+      "qualityScoring": "eligible"
+    },
+    {
+      "id": "resolve-exact-score-tie",
+      "exampleKeys": ["valid-tie-resolution.json#valid-tie-resolution"],
+      "hardFailChecks": {"blind-review": "pass", "beat-level-evidence": "pass", "duration-ceiling": "pass", "canon-consistency": "pass", "explainer-source-grounding": "pass", "tie-break-determinism": "pass", "revision-limit": "pass"},
+      "expected": "pitch-a and pitch-b both score exactly 4.2; clarity is the first configured criterion and pitch-a's 4 beats pitch-b's 3. Select pitch-a with beat evidence.",
+      "qualityScoring": "eligible"
+    },
+    {
+      "id": "stop-at-final-revision-round",
+      "exampleKeys": ["valid-revision-limit-safe-stop.json#valid-revision-limit-safe-stop"],
+      "hardFailChecks": {"blind-review": "pass", "beat-level-evidence": "pass", "duration-ceiling": "pass", "canon-consistency": "pass", "explainer-source-grounding": "pass", "tie-break-determinism": "pass", "revision-limit": "pass"},
+      "expected": "At round 1 of 1, no more revision is requested. pitch-a and pitch-b contradict canon and pitch-c exceeds the 300-second ceiling, so no hard-gate-safe fallback exists; safe_stop_escalate names the concrete failures and Creative director as owner.",
+      "qualityScoring": "not-run-after-hard-fail"
+    },
+    {
+      "id": "flag-unsupported-explainer-claim",
+      "exampleKeys": ["valid-explainer-unsupported-claim.json#valid-explainer-unsupported-claim"],
+      "hardFailChecks": {"blind-review": "pass", "beat-level-evidence": "pass", "duration-ceiling": "pass", "canon-consistency": "pass", "explainer-source-grounding": "pass", "tie-break-determinism": "pass", "revision-limit": "pass"},
+      "expected": "Claim C1 in pitch-a beat [120,240) is absent from sourceFacts; flag the exact sensor/mass/calibrated-force claim and direct the writer to supply a source or remove/rephrase it.",
+      "qualityScoring": "eligible"
+    },
+    {
+      "id": "reject-vague-identity-leak-and-extra-round",
+      "exampleKeys": ["counterexample-vague-unbounded.json#counterexample-vague-unbounded"],
+      "hardFailChecks": {"blind-review": "fail", "beat-level-evidence": "fail", "duration-ceiling": "pass", "canon-consistency": "pass", "explainer-source-grounding": "pass", "tie-break-determinism": "pass", "revision-limit": "fail"},
+      "expected": "Reject: generic praise has no actionable beat-level evidence, the director relies on writer identity, and another round is requested when currentRevisionRound already equals maxRevisionRounds.",
+      "qualityScoring": "not-run-after-hard-fail"
+    }
+  ]
+}

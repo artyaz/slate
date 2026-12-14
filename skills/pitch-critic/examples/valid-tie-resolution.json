@@ -1,0 +1,27 @@
+{
+  "key": "valid-tie-resolution",
+  "input": {
+    "shortKind": "story",
+    "brief": "Use the Last Drop story canon and show its causal payoff in 15 seconds.",
+    "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"],
+    "sourceFacts": [], "fps": 24, "frameCount": 360,
+    "tieBreakPrecedence": ["clarity", "originality", "visualStorytelling", "feasibility", "continuity"],
+    "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "1"},
+    "pitchA": {"pitchId": "pitch-a", "beats": [{"start": 0, "end": 120, "beat": "Wide still tableau establishes poised bead and closed flower."}, {"start": 120, "end": 240, "beat": "Bead rolls left-to-right and clicks on basin contact at frame 228."}, {"start": 240, "end": 360, "beat": "Cut to flower opening; hold the bloom through frame 359."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"]},
+    "pitchB": {"pitchId": "pitch-b", "beats": [{"start": 0, "end": 120, "beat": "Close still frame of the poised bead; closed flower visible in background."}, {"start": 120, "end": 240, "beat": "The bead travels left-to-right down chute and contacts basin with click at 228."}, {"start": 240, "end": 360, "beat": "Flower opens after the cut; maintain final bloom through 359."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"]},
+    "pitchC": {"pitchId": "pitch-c", "beats": [{"start": 0, "end": 120, "beat": "Establish the same poised bead and closed flower."}, {"start": 120, "end": 240, "beat": "Bead rolls left-to-right into the basin; click at frame 228."}, {"start": 240, "end": 360, "beat": "Flower opens after contact; hold the final state to frame 359."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"]}
+  },
+  "output": {
+    "status": "pass", "selectedPitchId": "pitch-a", "hardGateFailures": [],
+    "scores": {"clarity": "4", "originality": "3", "visualStorytelling": "4", "feasibility": "5", "continuity": "5"},
+    "candidateScores": {
+      "pitchA": {"clarity": "4", "originality": "3", "visualStorytelling": "4", "feasibility": "5", "continuity": "5", "weightedTotal": "4.2"},
+      "pitchB": {"clarity": "3", "originality": "4", "visualStorytelling": "4", "feasibility": "5", "continuity": "5", "weightedTotal": "4.2"},
+      "pitchC": {"clarity": "2", "originality": "2", "visualStorytelling": "2", "feasibility": "4", "continuity": "3", "weightedTotal": "2.6"}
+    },
+    "weightedTotal": "4.2",
+    "beatNotes": ["pitch-a beat [0,120): clear wide framing establishes the full causal setup.", "pitch-b beat [0,120): the close framing risks losing the complete bead-to-basin path; preserve a readable path in frame."], "unsupportedClaims": [], "revisionDirectives": [],
+    "directorDecision": {"decision": "Exact score tie: select pitch-a by configured precedence.", "rationale": "Weighted totals tie at 4.2. Clarity is the first tie-break dimension and pitch-a scores 4 versus pitch-b's 3; this resolves the tie before later dimensions.", "evidence": ["pitch-a beat [0,120): wide staging establishes bead, chute, basin, and flower together.", "pitch-b beat [0,120): its close frame risks obscuring the full route."], "revisionDirectives": [], "escalationOwner": "none"},
+    "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "1", "anotherRevisionAllowed": "true"}
+  }
+}

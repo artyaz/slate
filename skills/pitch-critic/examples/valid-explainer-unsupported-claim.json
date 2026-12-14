@@ -1,0 +1,26 @@
+{
+  "key": "valid-explainer-unsupported-claim",
+  "input": {
+    "shortKind": "explainer", "brief": "Explain the local gauge response to bead contact using only supplied source facts.",
+    "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "sound:contact-click@1", "local:gauge@1"],
+    "sourceFacts": ["From frames 0 through 119, the bead is poised above the chute.", "The gauge's single segment is empty and unlit before basin contact at frame 228.", "From frame 120 to frame 228, the bead travels left-to-right down the chute.", "At frame 228 the bead contacts the basin and the contact click sounds.", "At frame 240 the gauge's single segment lights amber and stays lit through frame 359."], "fps": 24, "frameCount": 360,
+    "tieBreakPrecedence": ["clarity", "originality", "visualStorytelling", "feasibility", "continuity"], "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "0"},
+    "pitchA": {"pitchId": "pitch-a", "beats": [{"start": 0, "end": 120, "beat": "Show bead poised above chute and one gauge segment off."}, {"start": 120, "end": 240, "beat": "Bead rolls left-to-right; contact click occurs at basin contact on frame 228. Claim C1: the sensor samples the bead's mass and converts it to a calibrated force value."}, {"start": 240, "end": 360, "beat": "At frame 240 the single gauge segment lights amber and stays lit through frame 359."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "sound:contact-click@1", "local:gauge@1"]},
+    "pitchB": {"pitchId": "pitch-b", "beats": [{"start": 0, "end": 120, "beat": "Show the empty gauge."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "local:gauge@1"]},
+    "pitchC": {"pitchId": "pitch-c", "beats": [{"start": 0, "end": 120, "beat": "Show bead and dark gauge segment in a clear wide view."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "local:gauge@1"]}
+  },
+  "output": {
+    "status": "pass", "selectedPitchId": "pitch-a", "hardGateFailures": [], "scores": {"clarity": "4", "originality": "3", "visualStorytelling": "5", "feasibility": "4", "continuity": "5"},
+    "candidateScores": {
+      "pitchA": {"clarity": "4", "originality": "3", "visualStorytelling": "5", "feasibility": "4", "continuity": "5", "weightedTotal": "4.2"},
+      "pitchB": {"clarity": "1", "originality": "1", "visualStorytelling": "1", "feasibility": "2", "continuity": "1", "weightedTotal": "1.2"},
+      "pitchC": {"clarity": "2", "originality": "2", "visualStorytelling": "2", "feasibility": "3", "continuity": "2", "weightedTotal": "2.2"}
+    },
+    "weightedTotal": "4.2",
+    "beatNotes": ["pitch-a beat [120,240), claim C1: sensor sampling, mass measurement, and calibrated force conversion are absent from sourceFacts; this is factual narration unsupported by the brief."],
+    "unsupportedClaims": ["pitch-a; beat [120,240); claim C1: 'the sensor samples the bead's mass and converts it to a calibrated force value'; remediation: add a supplied authoritative source fact for this mechanism or delete/rephrase the claim to describe only the observed contact."],
+    "revisionDirectives": ["Remove claim C1 or provide a pinned source fact establishing the sensor mechanism before retaining it."],
+    "directorDecision": {"decision": "Select pitch-a with the required factual correction.", "rationale": "Its contact-to-indicator sequence is supported and visually continuous, but claim C1 must be removed or sourced before production.", "evidence": ["pitch-a beat [120,240): sourceFacts support basin contact and click at frame 228 only.", "pitch-a beat [240,360): sourceFacts support the amber segment lighting at frame 240 and remaining lit through frame 359."], "revisionDirectives": ["Remove claim C1 or provide a pinned source fact establishing the sensor mechanism before production."], "escalationOwner": "none"},
+    "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "0", "anotherRevisionAllowed": "true"}
+  }
+}
