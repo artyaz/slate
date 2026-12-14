@@ -22,15 +22,32 @@ Module ownership and dependency rules are in
    workflow first acquires the atomic per-`RequestKey` dispatch claim
    (`RunStore::try_claim_dispatch`, section 3), then records attempt intent
    durably (`RunStore::record_attempt`), then reserves spend keyed by that
-   attempt (`RunStore::reserve_spend`), then atomically marks the claim
+   attempt (`RunStore::reserve_spend(&lease, ..)`, lease-fenced: the store
+   derives the reservation's `attempt_id`, `request_key`, `run_id`, `stage`,
+   and `subject` from the verified active `Preparing` lease and rejects a
+   stale lease with `ClaimConflict`), then atomically marks the claim
    dispatched (`RunStore::mark_dispatched`, which verifies the active
-   reservation) immediately before calling an adapter. In order:
+   `Reserved` reservation matches `(lease.attempt_id, lease.ownership)`)
+   immediately before calling an adapter. In order:
    `try_claim_dispatch` (`Preparing`, presenting the structured
    `RequestOwnership { run_id, stage, subject, input_revision }`) ->
-   `record_attempt(&lease, ..)` -> `reserve_spend` -> `mark_dispatched` ->
+   `record_attempt(&lease, ..)` ->
+   `reserve_spend(&lease, NewSpendReservation { reservation_id, currency, amount_minor })`
+   -> `mark_dispatched` ->
    external adapter call (with the run-scoped `CancellationToken` on
    the request) -> the holder records the outcome with
-   `update_attempt(&lease, outcome)`.
+   `update_attempt(&lease, outcome)`. Before invoking ANY adapter
+   (`RoleRunner`, `Renderer`, `SoundEngine`, `VideoEncoder`), the
+   workflow/dispatch guard MUST assert that the adapter request's
+   `(run_id, request_key)` — and, where the request carries them,
+   `stage`, `subject`, and `input_revision` — equal `lease.request_key`
+   and `lease.ownership` (see `validate_request_bound_to_lease`, section 3);
+   requests that do not carry a field take that identity from
+   `lease.ownership` at construction, never from independent caller input.
+   A mismatch fails closed before the adapter is invoked: zero adapter
+   calls. Run lifecycle changes persist only through
+   `RunStore::transition_run_lifecycle` (section 3), optimistic CAS on the
+   run revision.
    Only the claim holder (`Acquired`, presenting its
    `(attempt_id, lease_token)`) may record an attempt, call an adapter,
    or record an outcome; a stale lease fails each with `ClaimConflict`
@@ -38,8 +55,8 @@ Module ownership and dependency rules are in
    first claimant's `RequestOwnership`: a later claim presenting a
    different `(run_id, stage, subject, input_revision)` fails with
    `KeyOwnershipMismatch` before any claim outcome is returned.
-   `record_attempt` is append-only and `reserve_spend` only
-   deduplicates accounting, so neither alone can stop two concurrent
+   `record_attempt` is append-only and `reserve_spend(&lease, ..)` is
+   lease-fenced and only deduplicates accounting, so neither alone can stop two concurrent
    deliveries or two recovering workers from dispatching the same paid work
    twice; the claim is what serializes them. A claim is in phase
    `Preparing` from acquisition until `mark_dispatched` succeeds: in that
@@ -73,7 +90,13 @@ Module ownership and dependency rules are in
    against lifecycle state already committed when their transaction
    runs. A cancellation committed after `mark_dispatched` succeeds
    races the remote call itself, and a database commit is never
-   atomic with a remote HTTP/provider call. Neither a local stop
+   atomic with a remote HTTP/provider call, so this gate cannot catch a
+   cancellation committed after dispatch; that later window is closed at
+   commit instead: `update_attempt` still records the factual outcome of
+   the already-dispatched call for cost and audit accuracy (section 3),
+   while `commit_checkpoint` atomically enforces `RunLifecycle::Active`,
+   so a run cancelled in that window NEVER publishes stage outputs.
+   Neither a local stop
    (future drop or token), nor a timeout, establishes that remote
    work was cancelled (foundations section 3): an attempt cancelled
    after dispatch records `UnknownOutcome`, retains its reservation,
@@ -327,8 +350,8 @@ pub struct SpendReservation {
     /// `attempt_id` (section 3): every retry attempt reserves its own
     /// fresh reservation, so a settled or released reservation from a
     /// prior failed attempt is never reused by a later attempt.
-    /// `reservation_id` and `attempt_id` are BOTH unique (section 3
-    /// `reserve_spend`): a caller-supplied `reservation_id` already
+    /// `reservation_id` and the lease-derived `attempt_id` are BOTH unique (section 3
+    /// `reserve_spend(&lease, ..)`): a caller-supplied `reservation_id` already
     /// owned by a different `attempt_id` is rejected with
     /// `RunStoreError::ReservationConflict`, so retry spend can never
     /// alias onto a prior attempt's reservation by reusing its id.
@@ -350,7 +373,11 @@ pub enum StageStatus { Pending, Running, Succeeded, Failed, UnknownOutcome }
 /// `Active`). `RunStore::try_claim_dispatch` and
 /// `RunStore::mark_dispatched` verify this state atomically inside the
 /// store and fail closed with `RunStoreError::RunNotDispatchable` for
-/// every non-`Active` state (section 3).
+/// every non-`Active` state (section 3). Lifecycle changes themselves
+/// persist only through `RunStore::transition_run_lifecycle` (section 3),
+/// optimistic CAS on the run `Revision`: it persists transitions to
+/// `ResumableStop`, `Cancelled`, `OverageLatched`, and `Succeeded`, and
+/// back to `Active` on an explicit resume or overage-latch clear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RunLifecycle { Active, Succeeded, Cancelled, ResumableStop, OverageLatched }
 impl RunLifecycle {
@@ -379,7 +406,11 @@ Implemented by `slate-storage` on SQLite. Owns run records, directory revisions
 for future runs, durable stage checkpoints, per-attempt records, and spend
 reservation persistence. Every checkpoint write is compare-and-swap on an
 expected revision. A stale writer receives `Conflict` and must reload. It never
-overwrites newer state. Dispatch rights are likewise claimed atomically: one
+overwrites newer state. Run lifecycle changes persist through
+`transition_run_lifecycle` (below) under the same CAS on the run revision,
+and `commit_checkpoint` enforces `RunLifecycle::Active` atomically in its
+transaction, so a `Cancelled` run never publishes stage outputs even when
+cancellation lands after dispatch but before the outcome commit. Dispatch rights are likewise claimed atomically: one
 row per `RequestKey` under a unique constraint, claimed by transactional
 compare-and-swap, so exactly one delivery or recovering worker can hold the
 right to dispatch a given unit of paid work at a time. Each claim also
@@ -523,7 +554,8 @@ pub enum ClaimPhase { Preparing, Dispatched }
 /// reclaim after expiry always mints a strictly greater token), and stored
 /// with the active claim. The store compares the presented token against
 /// the stored one on every fenced operation (`record_attempt`,
-/// `mark_dispatched`, `release_undispatched_claim`, `update_attempt`): a match proves the
+/// `reserve_spend`, `mark_dispatched`, `release_undispatched_claim`,
+/// `update_attempt`): a match proves the
 /// caller still holds the claim, a mismatch proves it was released,
 /// reclaimed, superseded, or reconciled since. `new` exists only so a
 /// `RunStore` implementation can materialize the token it minted; callers
@@ -660,6 +692,22 @@ pub struct ReconciliationRecord {
     pub attempt_id: AttemptId,
     pub resolution: ReconciliationResolution,
 }
+/// Caller-supplied part of one spend reservation, presented to
+/// `reserve_spend(&lease, ..)`. It carries ONLY the caller-chosen
+/// `reservation_id`, `currency`, and `amount_minor`: the store derives
+/// `attempt_id` (= `lease.attempt_id`), `request_key`
+/// (= `lease.request_key`), `run_id` (= `lease.ownership.run_id`),
+/// `stage` (= `lease.ownership.stage`), and `subject`
+/// (= `lease.ownership.subject`) directly from the verified lease, so
+/// ownership can never be asserted independently of the claim that
+/// proved the right to dispatch. `amount_minor` and `currency` become
+/// the reservation's `max_cost: CostEstimate`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSpendReservation {
+    pub reservation_id: String,
+    pub currency: String,
+    pub amount_minor: MinorUnits,
+}
 #[derive(Debug)]
 pub enum RunStoreError {
     NotFound { run_id: RunId },
@@ -719,8 +767,34 @@ pub enum RunStoreError {
 pub trait RunStore: Send + Sync {
     async fn create_run(&self, run: NewRun) -> Result<RunRecord, RunStoreError>;
     async fn load_run(&self, run_id: &RunId) -> Result<RunRecord, RunStoreError>;
+    /// Persist one run lifecycle transition by optimistic CAS on the run
+    /// revision: in one transaction the store verifies the stored run
+    /// revision equals `expected_rev`, sets its lifecycle to
+    /// `new_lifecycle`, bumps the revision, and returns the updated
+    /// `RunRecord`. A stale `expected_rev` fails with
+    /// `RunStoreError::Conflict` and changes nothing; an unknown
+    /// `run_id` fails with `NotFound`. This is the ONLY way lifecycle
+    /// changes persist: transitions to `ResumableStop`, `Cancelled`,
+    /// `OverageLatched`, and `Succeeded`, and back to `Active` on an
+    /// explicit resume of a `ResumableStop` run or clear of an
+    /// `OverageLatched` latch. `Succeeded` and `Cancelled` are terminal:
+    /// no transition out of them is requested, and dispatch stays gated
+    /// off for every non-`Active` state regardless.
+    async fn transition_run_lifecycle(
+        &self, run_id: &RunId, expected_rev: Revision, new_lifecycle: RunLifecycle,
+    ) -> Result<RunRecord, RunStoreError>;
     /// Atomically verify expected_revision, persist the checkpoint, and bump
     /// the run revision. Returns Conflict on a stale expectation.
+    /// Lifecycle gate: in the SAME transaction the store also verifies
+    /// the run's lifecycle is `RunLifecycle::Active` and otherwise fails
+    /// closed with `RunStoreError::RunNotDispatchable { run_id, state }`,
+    /// persisting nothing. So if a run transitioned to `Cancelled` (via
+    /// `transition_run_lifecycle`) while an already-dispatched adapter
+    /// finished, its factual outcome is still recorded by
+    /// `update_attempt` for cost and audit accuracy, but this commit
+    /// NEVER publishes stage outputs for the `Cancelled` run: no
+    /// checkpoint is written, whatever `output_artifacts` the attempt
+    /// recorded. The caller reloads the run and stops.
     async fn commit_checkpoint(
         &self, commit: CheckpointCommit,
     ) -> Result<CommittedCheckpoint, RunStoreError>;
@@ -729,7 +803,7 @@ pub trait RunStore: Send + Sync {
     ) -> Result<Option<Checkpoint>, RunStoreError>;
     /// Atomically claim the right to dispatch one `RequestKey` (unique row
     /// per key, transactional CAS in SQLite). Call this BEFORE
-    /// `record_attempt`, `reserve_spend`, and any adapter call, on every
+    /// `record_attempt`, `reserve_spend(&lease, ..)`, and any adapter call, on every
     /// dispatch and every recovery path. `Acquired` is the only outcome that
     /// may proceed to dispatch, and its lease starts in phase `Preparing`.
     /// Ownership binding: in the same transaction, the store binds
@@ -791,14 +865,20 @@ pub trait RunStore: Send + Sync {
     ) -> Result<AttemptRecord, RunStoreError>;
     /// Atomically transition this lease's claim from `Preparing` to
     /// `Dispatched`, immediately before invoking the external adapter and
-    /// after `record_attempt` and `reserve_spend` are durable. As part of
-    /// the same transition the store verifies that an active (`Reserved`)
-    /// spend reservation exists for this lease's `attempt_id` — every
-    /// attempt, including every retry under the same `RequestKey`, must
-    /// hold its own fresh reservation before it may dispatch — and fails
+    /// after `record_attempt` and `reserve_spend(&lease, ..)` are durable.
+    /// As part of the same transition the store verifies that an active
+    /// (`Reserved`) spend reservation exists AND matches this lease:
+    /// `reservation.attempt_id == lease.attempt_id`,
+    /// `reservation.request_key == lease.request_key`, and
+    /// `(reservation.run_id, reservation.stage, reservation.subject) ==
+    /// (lease.ownership.run_id, lease.ownership.stage,
+    /// lease.ownership.subject)` — every attempt, including every retry
+    /// under the same `RequestKey`, must hold its own fresh reservation
+    /// bound to its lease ownership before it may dispatch — and fails
     /// with `ClaimConflict` (changing nothing) when none exists, when the
     /// reservation for that `attempt_id` is already settled or released,
-    /// or when paid mode is active but no reservation was made. From this
+    /// when the active reservation belongs to a different attempt or
+    /// ownership, or when paid mode is active but no reservation was made. From this
     /// point the claim can no longer be released as undispatched, and a
     /// crash with no recorded outcome reads as `OutcomeUnknown`. Fails with
     /// `ClaimConflict` if the claim is already `Dispatched` or the lease has
@@ -885,6 +965,18 @@ pub trait RunStore: Send + Sync {
     /// or alters the current holder's active claim. This is what stops a
     /// late callback from Worker A (after reconciliation plus Worker B's
     /// takeover) from erasing A's reconciled state or clearing B's claim.
+    /// Cancellation race: if the run transitioned to `Cancelled` (via
+    /// `transition_run_lifecycle`) while this already-dispatched adapter
+    /// call finished, this method STILL records the factual attempt
+    /// outcome (`Succeeded` with its verified `output_artifacts`,
+    /// `Failed`, or `UnknownOutcome` exactly as the dispatched call
+    /// ended) for cost and audit accuracy — the work happened, and the
+    /// books must say so — but it publishes nothing: the run stays
+    /// `Cancelled`, and `commit_checkpoint` atomically enforces
+    /// `RunLifecycle::Active`, so the recorded outputs of a `Cancelled`
+    /// run are never published as stage outputs. Cancellation never
+    /// rewrites a factual outcome into a fabricated one, and a factual
+    /// outcome never resurrects a cancelled run.
     async fn update_attempt(
         &self, lease: &DispatchLease, outcome: AttemptOutcome,
     ) -> Result<AttemptRecord, RunStoreError>;
@@ -917,23 +1009,39 @@ pub trait RunStore: Send + Sync {
     async fn list_attempts(
         &self, run_id: &RunId, request_key: &RequestKey,
     ) -> Result<Vec<AttemptRecord>, RunStoreError>;
-    /// Idempotent per `attempt_id`, with BOTH `UNIQUE(reservation_id)`
-    /// and `UNIQUE(attempt_id)` enforced in the same transaction:
-    /// reserving twice for the same attempt with the same
-    /// `reservation_id` and terms returns the first reservation,
-    /// while a second reserve for the same `attempt_id` with a
-    /// different `reservation_id` or different terms fails with
-    /// `ReservationConflict`. A caller-supplied `reservation_id`
-    /// already owned by a DIFFERENT `attempt_id` also fails with
-    /// `ReservationConflict` and inserts nothing, so a retry can
-    /// never alias its spend onto a prior attempt's reservation by
+    /// Reserve spend for the lease holder's attempt, fenced by the
+    /// dispatch lease, BEFORE `mark_dispatched` and before any external
+    /// or paid call. `reservation` (`NewSpendReservation`) carries ONLY
+    /// `reservation_id`, `currency`, and `amount_minor`: the store
+    /// derives `attempt_id` (= `lease.attempt_id`), `request_key`
+    /// (= `lease.request_key`), `run_id` (= `lease.ownership.run_id`),
+    /// `stage` (= `lease.ownership.stage`), and `subject`
+    /// (= `lease.ownership.subject`) directly from the presented lease
+    /// — ownership is never caller-asserted independently of the claim.
+    /// Lease fence, atomic in the same transaction: the store verifies
+    /// the stored active `Preparing` claim for `lease.request_key`
+    /// still matches `(lease.attempt_id, lease.lease_token)`; a stale,
+    /// released, reclaimed, or superseded lease fails with
+    /// `RunStoreError::ClaimConflict` and inserts NOTHING, so an expired
+    /// `Preparing` lease reclaimed by a successor can never orphan a
+    /// reserved spend hold against the caps, and never fund the
+    /// successor's dispatch. Idempotent per the derived `attempt_id`,
+    /// with BOTH `UNIQUE(reservation_id)` and `UNIQUE(attempt_id)`
+    /// enforced in the same transaction: reserving twice for the same
+    /// attempt with the same `reservation_id` and terms returns the
+    /// first reservation, while a second reserve for the same
+    /// `attempt_id` with a different `reservation_id` or different terms
+    /// fails with `ReservationConflict`. A caller-supplied
+    /// `reservation_id` already owned by a DIFFERENT `attempt_id` also
+    /// fails with `ReservationConflict` and inserts nothing, so a retry
+    /// can never alias its spend onto a prior attempt's reservation by
     /// reusing that reservation's id; a retry must mint a fresh
     /// `reservation_id` for its fresh `attempt_id`. A retry under a
     /// new `AttemptId` for the same `RequestKey` always creates its
     /// own fresh reservation; a prior attempt's settled or released
     /// reservation is never reused.
     async fn reserve_spend(
-        &self, reservation: SpendReservation,
+        &self, lease: &DispatchLease, reservation: NewSpendReservation,
     ) -> Result<SpendReservation, RunStoreError>;
     /// Settle one reservation as an idempotent compare-and-swap keyed by
     /// `ReservationId` (`reservation_id`). Allowed transitions: from
@@ -960,6 +1068,34 @@ pub trait RunStore: Send + Sync {
         &self, attempt_id: &AttemptId,
     ) -> Result<Option<SpendReservation>, RunStoreError>;
 }
+/// Adapter-request binding check for the workflow/dispatch guard. Before
+/// invoking ANY adapter (`RoleRunner`, `Renderer`, `SoundEngine`,
+/// `VideoEncoder`), the guard asserts the request being dispatched is
+/// the work this lease owns: `request_key == lease.request_key` and
+/// `(run_id, stage, subject, input_revision) == lease.ownership`. Pass
+/// the identity fields the request type carries (every `RoleRequest`
+/// carries all of them); for a request that carries only some, build it
+/// from `lease.ownership` at construction and assert the carried fields
+/// against the lease here — never let a request assert an identity the
+/// lease does not own. A mismatch fails closed with
+/// `KeyOwnershipMismatch`, and the guard MUST NOT invoke the adapter.
+pub fn validate_request_bound_to_lease(
+    lease: &DispatchLease, request_key: &RequestKey, run_id: &RunId,
+    stage: &StageId, subject: &SubjectKey, input_revision: Revision,
+) -> Result<(), RunStoreError> {
+    let presented = RequestOwnership {
+        run_id: run_id.clone(), stage: stage.clone(),
+        subject: subject.clone(), input_revision,
+    };
+    if &lease.request_key != request_key || lease.ownership != presented {
+        return Err(RunStoreError::KeyOwnershipMismatch {
+            request_key: request_key.clone(),
+            existing: lease.ownership.clone(),
+            presented,
+        });
+    }
+    Ok(())
+}
 ```
 
 Contract notes. A valid completion verifies immutable output first, then commits
@@ -983,8 +1119,25 @@ The required order is: claim (`Preparing`, with `RequestOwnership`),
 `record_attempt(&lease, ..)` (fenced by `(lease.attempt_id,
 lease.lease_token)` like every other claim operation; a stale lease
 fails with `ClaimConflict` and persists no attempt),
-`reserve_spend`, then `mark_dispatched`, then the external adapter
-call. The first claimant's ownership is stored immutably with the
+`reserve_spend(&lease, NewSpendReservation { reservation_id, currency, amount_minor })`
+(lease-fenced the same way: the store atomically verifies the active
+`Preparing` claim still matches `(lease.attempt_id, lease.lease_token)`
+and derives `attempt_id`, `request_key`, `run_id`, `stage`, and
+`subject` from the lease itself; a stale or reclaimed lease fails with
+`ClaimConflict` and inserts no reservation, so no spend is orphaned
+after reclaim), then `mark_dispatched` (which additionally verifies
+the active `Reserved` reservation matches
+`(lease.attempt_id, lease.ownership)`), then the external adapter call.
+Before that call, the workflow/dispatch guard MUST assert the adapter
+request is bound to this lease — `validate_request_bound_to_lease`
+(section 3) for requests carrying `run_id`, `stage`, `subject`, and
+`input_revision`, and the carried-field equivalent (`request_key`, and
+`run_id` where present, taken from `lease.ownership` at construction)
+for `Renderer`, `SoundEngine`, and `VideoEncoder` requests: every
+adapter request's `(run_id, request_key)` (and stage/subject/input
+revision where carried) equals `lease.ownership`/`lease.request_key`
+before any of `RoleRunner`, `Renderer`, `SoundEngine`, or
+`VideoEncoder` is invoked, and a mismatch dispatches nothing. The first claimant's ownership is stored immutably with the
 claim row: any later `try_claim_dispatch` for the same `RequestKey`
 presenting a different `(run_id, stage, subject, input_revision)`
 fails with `KeyOwnershipMismatch` before `AlreadyCompleted`,
@@ -1022,7 +1175,21 @@ cancelled (foundations section 3). Such an attempt records
 `UnknownOutcome`, retains spend as `UnknownOutcomeRetained`, and
 reconciles through `reconcile_unknown_attempt` before any
 resubmission; no path claims the remote side saw the cancellation.
-If the
+A cancellation committed after dispatch but before the outcome and
+checkpoint commit is the normal end of that race, and the two commits
+split it deliberately: `update_attempt(&lease, outcome)` still records
+the factual attempt outcome for cost and audit accuracy (the dispatched
+call happened; erasing it would corrupt the books), while
+`commit_checkpoint` atomically enforces `RunLifecycle::Active` in its
+transaction and fails with `RunNotDispatchable` for a `Cancelled` run,
+persisting nothing — so stage outputs from a run cancelled in that
+window are retained on the attempt record for audit but NEVER published,
+and no later claim revives them (`try_claim_dispatch` gates non-`Active`
+runs before any outcome, including `AlreadyCompleted`). Lifecycle
+changes themselves persist only through `transition_run_lifecycle`
+(CAS on the run revision: `ResumableStop`, `Cancelled`,
+`OverageLatched`, `Succeeded`, and back to `Active` on resume or latch
+clear). If the
 lease of a still-`Preparing` claim expires instead, recovery reclaims the
 key under a new lease with no provider reconciliation; the old lease is
 fenced, so its `mark_dispatched` and release both fail with
@@ -1051,7 +1218,7 @@ until `reconcile_unknown_attempt` durably records a
 later claims read `AlreadyCompleted`, while `ConfirmedNotExecuted` and
 `ConfirmedFailed` clear the claim so a fresh retry attempt may claim the
 key again. Every retry attempt reserves spend under its own `AttemptId` and its
-own `reservation_id` (`reserve_spend` enforces both
+own `reservation_id` (`reserve_spend(&lease, ..)` enforces both
 `UNIQUE(attempt_id)` and `UNIQUE(reservation_id)`: replaying the
 same attempt and id returns the stored reservation, while reusing a
 `reservation_id` owned by a different attempt — or a second
@@ -1059,8 +1226,9 @@ same attempt and id returns the stored reservation, while reusing a
 `ReservationConflict` and inserts nothing, so retry spend can never
 alias a prior attempt's reservation; never per `RequestKey`
 alone), and `mark_dispatched` refuses to dispatch unless an active
-(`Reserved`) reservation exists for that attempt, so a retry can never
-ride on a prior attempt's already-settled or released reservation.
+(`Reserved`) reservation matching `(lease.attempt_id, lease.ownership)`
+exists for that attempt, so a retry can never ride on a prior attempt's
+already-settled or released reservation.
 
 Spend-settlement notes. `settle_spend` is an idempotent compare-and-swap
 keyed by `ReservationId`: from `Reserved` it may move to `Settled`,
@@ -1518,6 +1686,13 @@ enforces the allowlist before dispatch, and the domain permission check in
 limit before output records one authorized fallback profile at most, per run
 policy. Recorded transcripts are stored through `ArtifactStore` and referenced
 by `transcript_ref`, so a run can be replayed offline from the transcript alone.
+Before `run_role` is invoked, the workflow/dispatch guard MUST also bind
+this request to the dispatch lease: `(request.run_id, request.request_key)`
+and `(request.stage, request.subject, request.input_revision)` must equal
+`lease.request_key` and `lease.ownership`
+(`validate_request_bound_to_lease`, section 3), failing closed with zero
+provider calls on any mismatch — a `RoleRequest` built for other work
+never rides on this lease.
 
 ## 6. `Renderer`: declarative scene in, frames out
 
@@ -1608,7 +1783,12 @@ Contract notes. The manifest must contain exactly one record per frame in
 `[start, end)`. The workflow checks coverage with the domain rule before
 trusting it. A missing or corrupt frame yields `OutputCorrupt` or a manifest
 the domain check rejects. Recovery then rebuilds only the missing or corrupt
-frames, never the whole range.
+frames, never the whole range. Before `render` is invoked, the
+workflow/dispatch guard MUST assert `request.request_key ==
+lease.request_key` and `request.run_id == lease.ownership.run_id`; the
+`stage`, `subject`, and `input_revision` behind the derived `RequestKey`
+are `lease.ownership`, taken from the lease at construction and never
+asserted independently by the request, and a mismatch dispatches nothing.
 
 ## 7. `SoundEngine`: measured speech and mixing
 
@@ -1686,7 +1866,12 @@ Contract notes. A silent character is fine. A missing audio track is not. The
 offline baseline uses recorded voice and effects: the fake engine in section 11
 returns recorded clips with genuinely measured fixture durations. A cue at a
 contact frame (for example the click at the bead landing) is placed by frame
-number, so sync is checkable frame by frame.
+number, so sync is checkable frame by frame. Before `synthesize_speech` or
+`mix` is invoked, the workflow/dispatch guard MUST assert
+`request.request_key == lease.request_key` (these requests carry no
+`run_id`, `stage`, `subject`, or `input_revision` of their own: that
+identity is `lease.ownership`, taken from the lease at construction and
+never asserted independently), and a mismatch dispatches nothing.
 
 ## 8. `VideoEncoder`: timeline frames in, verified MP4 out
 
@@ -1765,7 +1950,12 @@ pub trait VideoEncoder: Send + Sync {
 Contract notes. At 24 fps a 360-frame plan must decode as 360 frames with an
 audio track. A 7,201-frame plan must be rejected by the domain duration rule
 before encoding, and a file that decodes short must fail verification even if
-the encoder exits successfully.
+the encoder exits successfully. Before `encode` is invoked, the
+workflow/dispatch guard MUST assert `request.request_key ==
+lease.request_key` and `request.run_id == lease.ownership.run_id`; the
+`stage`, `subject`, and `input_revision` behind the derived `RequestKey`
+are `lease.ownership`, taken from the lease at construction and never
+asserted independently by the request, and a mismatch dispatches nothing.
 
 ## 9. `SkillRegistry`: immutable pinned skill packages
 
@@ -1846,10 +2036,12 @@ waiting for an interactive prompt. No invalid result is ever published.
 | Crash after a paid request | `RoleOutcome::UnknownOutcome`, `DispatchClaim::OutcomeUnknown`, or a `Dispatched`-phase claim with no recorded outcome | Reconcile by `RequestKey` or provider job ID and record the result with `reconcile_unknown_attempt`. Replay only with verified idempotency. If unknowable, retain the reservation (`UnknownOutcomeRetained`), mark cost unknown, stop resumably; the hold stays non-terminal and counted against caps until a later reconciliation settles it. Lease expiry of a `Dispatched` claim alone never authorizes redispatch. |
 | Crash or local failure before dispatch | Claim still in phase `Preparing`; `release_undispatched_claim` succeeds, or its lease expired unclaimed | No external call was made: release the claim, or let recovery reclaim the key under a new lease. No provider reconciliation. `release_undispatched_claim` atomically releases the claim and any `Reserved` reservation for `lease.attempt_id` to `Released` in the same transaction, so no spend quota is orphaned. Releasing (or marking dispatched) any other phase fails with `ClaimConflict`. |
 | Concurrent delivery or recovery for same `RequestKey` | `DispatchClaim::AlreadyInFlight` or `AlreadyCompleted { attempt_id, output_artifacts }` | Do not dispatch, do not record a new attempt. The in-flight holder (or the recorded completion) owns the work; wait, reload, or reconcile. On `AlreadyCompleted`, finish `commit_checkpoint` from the durable `output_artifacts` persisted atomically with the `Succeeded` outcome — a crash before the checkpoint commit loses no output and dispatches nothing. |
-| Terminal, paused, or cancelled run dispatch attempt | `RunStoreError::RunNotDispatchable { run_id, state }` from `try_claim_dispatch` or `mark_dispatched` | Fail closed: no claim is granted and no adapter call follows. Reload the run; dispatch only after it returns to `RunLifecycle::Active` (explicit resume or overage-latch clear), never for `Succeeded`, `Cancelled`, `ResumableStop`, or `OverageLatched` runs. |
+| Terminal, paused, or cancelled run dispatch attempt | `RunStoreError::RunNotDispatchable { run_id, state }` from `try_claim_dispatch` or `mark_dispatched` | Fail closed: no claim is granted and no adapter call follows. Reload the run; dispatch only after it returns to `RunLifecycle::Active` (explicit resume or overage-latch clear, persisted only through `transition_run_lifecycle` CAS), never for `Succeeded`, `Cancelled`, `ResumableStop`, or `OverageLatched` runs. |
 | `RequestKey` presented under different work identity | `RunStoreError::KeyOwnershipMismatch { request_key, existing, presented }` from `try_claim_dispatch` (or identity mismatch in `record_attempt(&lease, ..)`) | Fail closed before any claim outcome, including `AlreadyCompleted` for the owning identity's work. The key is permanently bound to its first claimant's `(run_id, stage, subject, input_revision)`; different work must derive its own key. Never harvest `output_artifacts` or dispatch under a mismatched ownership. |
 | Cancellation commits after `mark_dispatched`, before the remote call completes | `CancellationToken` fires / future dropped; outcome recorded as `UnknownOutcome` | Stop issuing new calls locally, but never claim the remote work was cancelled: neither a local stop nor a timeout establishes that (foundations section 3). Retain the reservation (`UnknownOutcomeRetained`), reconcile by `RequestKey`/provider job ID, and resubmit only on verified idempotency. A database commit is never atomic with a remote call. |
-| Reservation id aliasing another attempt | `RunStoreError::ReservationConflict { reservation_id, existing_attempt_id, presented_attempt_id }` from `reserve_spend` | Both `UNIQUE(reservation_id)` and `UNIQUE(attempt_id)` hold: insert nothing, alias nothing. Retry under its own fresh `attempt_id` AND fresh `reservation_id`. |
+| Cancellation commits after the dispatched adapter finished, before `update_attempt` / `commit_checkpoint` | `update_attempt` records the factual outcome; `commit_checkpoint` fails `RunNotDispatchable` | `update_attempt` records what the dispatched call actually did (`Succeeded`/`Failed`/`UnknownOutcome`) for cost and audit accuracy and publishes nothing; `commit_checkpoint` atomically enforces `RunLifecycle::Active`, so a `Cancelled` run NEVER publishes stage outputs, whatever the attempt recorded. Lifecycle persists only via `transition_run_lifecycle` CAS. |
+| Adapter request not bound to the dispatch lease | Guard assertion (`validate_request_bound_to_lease`) fails with `KeyOwnershipMismatch` before invocation | Fail closed before ANY adapter (`RoleRunner`, `Renderer`, `SoundEngine`, `VideoEncoder`) is invoked: zero adapter calls. Rebuild the request from `lease.ownership`/`lease.request_key`; never dispatch a request whose `(run_id, request_key)` (and stage/subject/input revision where carried) differs from the lease. |
+| Reservation id aliasing another attempt | `RunStoreError::ReservationConflict { reservation_id, existing_attempt_id, presented_attempt_id }` from `reserve_spend(&lease, ..)`; stale lease: `RunStoreError::ClaimConflict` | Both `UNIQUE(reservation_id)` and `UNIQUE(attempt_id)` hold: insert nothing, alias nothing. Ownership is derived from the verified active `Preparing` lease, so a stale/reclaimed lease inserts nothing and orphans no spend. Retry under its own fresh `attempt_id` AND fresh `reservation_id`. |
 | Role input or skill outside scoped context, or context project not matching the authoritative `RunScope` for `request.run_id` | `RoleRunnerError::UnauthorizedContext` from `validate_scoped_request_with_store(&run_store, &request)` | Fail closed before skill resolution and before dispatch. Zero resolutions, zero provider calls, zero tool handlers. Fix the workflow input construction; never widen `allowed_refs` or `allowed_skill_refs` to fit the input. There is no caller-supplied scope or record to supply: the helper loads the authoritative run record from `RunStore::load_run(&request.run_id)` itself, so a forged `RunRecord`/`RunScope` is never consulted. |
 | Late attempt callback from a superseded worker | `RunStoreError::ClaimConflict` from `update_attempt(&stale_lease, outcome)` | Change nothing. The stale `(attempt_id, lease_token)` no longer owns the stored active claim (released, reclaimed, taken over, or already reconciled), so the store rejects the update without mutating the reconciled attempt or the current holder's claim. The current holder records its outcome with its own lease; the stale worker drops its late result and reconciles from the stored record instead. |
 | Spend settlement retried after a storage timeout | `Ok(existing)` replay, or `RunStoreError::SettlementConflict` | Replaying the stored settlement returns the stored reservation with no second delta. A conflicting terminal settlement changes nothing; treat it as already settled and reconcile the caller's books from the stored record. A reservation held in `UnknownOutcomeRetained` is not terminal: after `reconcile_unknown_attempt` resolves the outcome, `settle_spend` can still move it to `Settled` or `Released`. |
@@ -1861,17 +2053,23 @@ Idempotency rules that bind all ports:
 
 1. `RequestKey` is derived deterministically from run, stage, subject, and
    input revision before dispatch. The same work always derives the same key.
-2. `reserve_spend` is idempotent per `attempt_id` under both
-   `UNIQUE(attempt_id)` and `UNIQUE(reservation_id)`. Replaying the
-   same attempt with the same `reservation_id` and terms returns the
-   existing reservation; a `reservation_id` already owned by a
-   different attempt, or a different `reservation_id` for the same
-   attempt, fails with `ReservationConflict` and inserts nothing.
+2. `reserve_spend(&lease, NewSpendReservation { reservation_id, currency, amount_minor })`
+   is lease-fenced and idempotent per the lease-derived `attempt_id`
+   under both `UNIQUE(attempt_id)` and `UNIQUE(reservation_id)`: the
+   store derives `attempt_id`, `request_key`, `run_id`, `stage`, and
+   `subject` from the verified active `Preparing` lease
+   (`(lease.attempt_id, lease.lease_token)`), and a stale lease fails
+   with `ClaimConflict` inserting nothing, so reclaimed leases orphan
+   no spend. Replaying the same attempt with the same
+   `reservation_id` and terms returns the existing reservation; a
+   `reservation_id` already owned by a different attempt, or a
+   different `reservation_id` for the same attempt, fails with
+   `ReservationConflict` and inserts nothing.
    A retry under a new
    `AttemptId` for the same `RequestKey` always gets its own fresh
    reservation, never a prior attempt's settled or released one, and
    `mark_dispatched` refuses to dispatch without an active (`Reserved`)
-   reservation for that attempt's `attempt_id`. `settle_spend` is idempotent
+   reservation matching `(lease.attempt_id, lease.ownership)`. `settle_spend` is idempotent
    by `ReservationId`: from `Reserved` it applies `Settled { actual_minor }`,
    `Released`, or `RetainUnknownOutcome` (state `UnknownOutcomeRetained`)
    once, and from `UnknownOutcomeRetained` it can still apply `Settled` or
@@ -1891,7 +2089,15 @@ Idempotency rules that bind all ports:
    must return `Acquired` (phase `Preparing`) before any role, render,
    sound, or encode call, on first dispatch and on every recovery, and
    `mark_dispatched` must atomically flip the claim to `Dispatched`
-   immediately before that call. Both calls atomically verify inside
+   immediately before that call, confirming the active `Reserved`
+   reservation matches `(lease.attempt_id, lease.ownership)`. And
+   immediately before invoking any adapter (`RoleRunner`, `Renderer`,
+   `SoundEngine`, `VideoEncoder`), the workflow/dispatch guard MUST
+   assert the request's `(run_id, request_key)` — and stage, subject,
+   and input revision where the request carries them — equals
+   `lease.ownership`/`lease.request_key`
+   (`validate_request_bound_to_lease`, section 3); a mismatch dispatches
+   nothing. Both calls atomically verify inside
    the store that the owning run is `RunLifecycle::Active` (claim via
    `ownership.run_id`, dispatch via `lease.ownership.run_id`), and the
    claim is ownership-bound: a different `(run_id, stage, subject,
@@ -1930,7 +2136,12 @@ Idempotency rules that bind all ports:
    that lease still owns the active claim for `lease.request_key` and
    that the attempt was not already reconciled or superseded, and a stale
    lease fails with `ClaimConflict` while mutating nothing (neither the
-   reconciled attempt nor the successor's active claim). Loading attempts
+   reconciled attempt nor the successor's active claim). Lifecycle
+   changes persist only through `transition_run_lifecycle` CAS, and
+   `commit_checkpoint` enforces `RunLifecycle::Active` atomically: a
+   cancellation after dispatch but before commit still lets
+   `update_attempt` record the factual outcome for cost and audit, but
+   the `Cancelled` run never publishes stage outputs. Loading attempts
    or reserving spend alone is not a claim and must never be treated as
    permission to dispatch.
 5. Changed inputs produce a new input revision, hence a new `RequestKey`.
@@ -2017,7 +2228,7 @@ signature change breaks the fake loudly instead of silently.
 
 | Fake | Implements | Behaviour |
 | -- | -- | -- |
-| `InMemoryRunStore` | `RunStore` | HashMaps behind a mutex. Same CAS semantics: stale `expected_revision` returns `Conflict`. Same idempotent `reserve_spend` per `attempt_id` under both `UNIQUE(attempt_id)` and `UNIQUE(reservation_id)` (a `reservation_id` owned by a different attempt fails with `ReservationConflict`; a retry under a new `AttemptId` gets a fresh reservation under its own fresh id) and idempotent `settle_spend` by `ReservationId` (exact replay returns the stored record; conflicting terminal settlement returns `SettlementConflict`; `UnknownOutcomeRetained` is non-terminal and can still settle after `reconcile_unknown_attempt`). Same durable `reconcile_unknown_attempt`: identical replay returns the stored record, conflicting resolution returns `ReconciliationConflict`. Same atomic `try_claim_dispatch`: a claim map keyed by `RequestKey` (with its `ClaimPhase`) lets exactly one caller win `Acquired` in phase `Preparing`, and only when the owning run (by `ownership.run_id`) is `RunLifecycle::Active` — otherwise `RunNotDispatchable` — after the ownership check: a key already bound to a different `(run_id, stage, subject, input_revision)` fails with `KeyOwnershipMismatch` before any outcome, including `AlreadyCompleted`; losers get `AlreadyInFlight`, `AlreadyCompleted { attempt_id, output_artifacts }` (durable refs from the succeeded attempt), or `OutcomeUnknown` exactly as the SQLite store returns; expired `Preparing` claims are reclaimable, expired `Dispatched` claims read `OutcomeUnknown`; `record_attempt(&lease, ..)` is lease-fenced like `mark_dispatched` (stale lease: `ClaimConflict`, nothing persisted). `mark_dispatched` flips the phase atomically (re-verifying `lease.ownership.run_id` is still `Active`, else `RunNotDispatchable`) and `release_undispatched_claim` succeeds only in `Preparing` (else `ClaimConflict`) and atomically releases any `Reserved` reservation for `lease.attempt_id` to `Released` in the same step. `update_attempt` on `Succeeded` persists `output_artifacts` on the attempt record atomically with the success transition. `update_attempt(&lease, outcome)` is fenced the same way: it atomically verifies the stored active claim still belongs to `(lease.attempt_id, lease.lease_token)` and the attempt was not reconciled or superseded; a stale lease fails with `ClaimConflict` and mutates nothing (successor's claim and reconciled attempt intact). |
+| `InMemoryRunStore` | `RunStore` | HashMaps behind a mutex. Same CAS semantics: stale `expected_revision` returns `Conflict`; `transition_run_lifecycle` persists lifecycle changes (`ResumableStop`, `Cancelled`, `OverageLatched`, `Succeeded`, resume to `Active`) under the same CAS, and `commit_checkpoint` enforces `RunLifecycle::Active` atomically so a `Cancelled` run publishes nothing. Same lease-fenced idempotent `reserve_spend(&lease, ..)` per lease-derived `attempt_id` under both `UNIQUE(attempt_id)` and `UNIQUE(reservation_id)` (a `reservation_id` owned by a different attempt fails with `ReservationConflict`; a retry under a new `AttemptId` gets a fresh reservation under its own fresh id) and idempotent `settle_spend` by `ReservationId` (exact replay returns the stored record; conflicting terminal settlement returns `SettlementConflict`; `UnknownOutcomeRetained` is non-terminal and can still settle after `reconcile_unknown_attempt`). Same durable `reconcile_unknown_attempt`: identical replay returns the stored record, conflicting resolution returns `ReconciliationConflict`. Same atomic `try_claim_dispatch`: a claim map keyed by `RequestKey` (with its `ClaimPhase`) lets exactly one caller win `Acquired` in phase `Preparing`, and only when the owning run (by `ownership.run_id`) is `RunLifecycle::Active` — otherwise `RunNotDispatchable` — after the ownership check: a key already bound to a different `(run_id, stage, subject, input_revision)` fails with `KeyOwnershipMismatch` before any outcome, including `AlreadyCompleted`; losers get `AlreadyInFlight`, `AlreadyCompleted { attempt_id, output_artifacts }` (durable refs from the succeeded attempt), or `OutcomeUnknown` exactly as the SQLite store returns; expired `Preparing` claims are reclaimable, expired `Dispatched` claims read `OutcomeUnknown`; `record_attempt(&lease, ..)` is lease-fenced like `mark_dispatched` (stale lease: `ClaimConflict`, nothing persisted); `reserve_spend(&lease, NewSpendReservation { .. })` is lease-fenced the same way (active `Preparing` claim must still match `(lease.attempt_id, lease.lease_token)`, stale lease: `ClaimConflict`, nothing inserted) and derives `attempt_id`/`request_key`/`run_id`/`stage`/`subject` from the lease itself; `mark_dispatched` additionally confirms the active `Reserved` reservation matches `(lease.attempt_id, lease.ownership)`. `mark_dispatched` flips the phase atomically (re-verifying `lease.ownership.run_id` is still `Active`, else `RunNotDispatchable`) and `release_undispatched_claim` succeeds only in `Preparing` (else `ClaimConflict`) and atomically releases any `Reserved` reservation for `lease.attempt_id` to `Released` in the same step. `update_attempt` on `Succeeded` persists `output_artifacts` on the attempt record atomically with the success transition. `update_attempt(&lease, outcome)` is fenced the same way: it atomically verifies the stored active claim still belongs to `(lease.attempt_id, lease.lease_token)` and the attempt was not reconciled or superseded; a stale lease fails with `ClaimConflict` and mutates nothing (successor's claim and reconciled attempt intact). |
 | `InMemoryArtifactStore` | `ArtifactStore` | Two maps, mirroring production: hash to shared immutable bytes, and `(ProjectId, ContentHash)` to `ArtifactGrant`. `put` hashes with a test-only hashing helper (dev-dependency, never in `slate-domain`), reuses existing bytes, and always records the caller's own grant. `read` and `grant` enforce the caller's grant only. No filesystem. |
 | `RecordedRoleRunner<O>` | `RoleRunner<O>` | Map from `RequestKey` to a scripted outcome: `Validated` output plus usage, a repairable `SchemaRejected`, a rate limit, or `UnknownOutcome`. Runs `validate_scoped_request_with_store(&fake_store, &request)` (the helper loads the authoritative `RunRecord` from the fake store itself via `load_run(&request.run_id)` and checks its project directly — the fake accepts no caller-supplied record or scope — plus closed-`RoleInput` containment and `allowed_skill_refs` membership) before resolving any skill, returning, or recording anything, so unauthorized input, a cross-project context, or an unauthorized skill fails with `UnauthorizedContext`, resolves nothing, and records no dispatch. Captures every accepted `RoleRequest` for containment assertions. |
 | `FakeRenderer` | `Renderer` | Deterministic bytes per frame index. Scriptable per range: success, `MissingAsset`, `TimedOut`, or a manifest with one corrupt frame. Spawns no process. |
@@ -2038,7 +2249,7 @@ production adapters are never constructed.
 
 1. **Two-shot split and join, interrupted shot B.** Shot A completes. The fake
    provider accepts shot B, then the test simulates a crash: the workflow is
-   dropped after `try_claim_dispatch`, `record_attempt`, `reserve_spend`,
+   dropped after `try_claim_dispatch`, `record_attempt`, `reserve_spend(&lease, ..)`,
    and `mark_dispatched`, before any outcome is recorded. Restart loads the
    checkpoint and reclaims or reconciles the same key. Assertions: A is not
    resubmitted (its fake call count stays 1). B is reconciled by `RequestKey`
@@ -2157,9 +2368,20 @@ production adapters are never constructed.
    mismatched identity, and the provider call count is unchanged.
    **Reservation-alias variant:** a retry reuses a prior attempt's
    `reservation_id` under a new `attempt_id`. Assertions:
-   `reserve_spend` fails with `ReservationConflict`, inserts nothing,
-   and `mark_dispatched` for that retry fails until it reserves
-   under a fresh `reservation_id`.
+   `reserve_spend(&lease, NewSpendReservation { .. })` fails with
+   `ReservationConflict`, inserts nothing, and `mark_dispatched` for
+   that retry fails until it reserves under a fresh `reservation_id`.
+   **Stale-lease reserve variant:** worker 1's `Preparing` claim expires
+   and worker 2 reclaims it; worker 1 then calls
+   `reserve_spend(&stale_lease, ..)`. Assertions: it fails with
+   `ClaimConflict`, inserts no reservation, and holds no spend against
+   the caps; worker 2's `reserve_spend(&lease_b, ..)` derives ownership
+   from `lease_b` alone and succeeds. **Cancelled-before-commit
+   variant:** cancellation commits (`transition_run_lifecycle` to
+   `Cancelled`) after the adapter finished but before
+   `update_attempt`/`commit_checkpoint`. Assertions: `update_attempt`
+   records the factual outcome for cost and audit, `commit_checkpoint`
+   fails with `RunNotDispatchable`, and no stage output is published.
 9. **Measured speech locks the edit.** An overlong line is shortened or
    retimed within policy. Assertions: measured durations, not text estimates,
    decide the timeline. No line is truncated. A silent character passes. A
@@ -2189,8 +2411,9 @@ production adapters are never constructed.
     claiming but before `mark_dispatched`. Assertions: after its
     `Preparing` lease expires, worker 2 reclaims the key with a fresh
     `Acquired` lease (strictly greater `lease_token`) and no provider
-    reconciliation; worker 1's fenced lease then fails `mark_dispatched`,
-    `release_undispatched_claim`, and `update_attempt` with
+    reconciliation; worker 1's fenced lease then fails
+    `reserve_spend(&stale_lease, ..)` (inserting no reservation),
+    `mark_dispatched`, `release_undispatched_claim`, and `update_attempt` with
     `ClaimConflict` and never reaches the provider (call count stays 0
     until worker 2 dispatches).
 14. **Late attempt callback cannot clear a successor's claim.** Worker A
@@ -2202,8 +2425,12 @@ production adapters are never constructed.
     (`reconcile_unknown_attempt` with `ConfirmedNotExecuted`), A's spend
     reservation settles to `Released`, and the claim clears. Worker B
     then takes over: fresh `Acquired` lease (token `t2 > t1`, new
-    `AttemptId`), records its attempt, reserves spend under its own
-    `AttemptId`, marks dispatched, and calls the provider. Only now
+    `AttemptId`), records its attempt, reserves spend via
+    `reserve_spend(&lease_b, NewSpendReservation { .. })` under its own
+    `AttemptId` (ownership derived from `lease_b`), marks dispatched,
+    and calls the provider — after the guard asserts the request
+    carries `lease_b`'s `(run_id, request_key)` and ownership identity.
+    Only now
     does A's late callback arrive: `update_attempt(&lease_a,
     AttemptOutcome::Succeeded { provider_job_id: Some(..), output_artifacts: vec![..] })`.
     Assertions: the stale update fails with
@@ -2228,8 +2455,16 @@ per `attempt_id` under both `UNIQUE(attempt_id)` and
 `UNIQUE(reservation_id)` (retry under a new `AttemptId` gets a fresh
 reservation under its own fresh id; a `reservation_id` owned by a
 different attempt, or a second id for the same attempt, fails with
-`ReservationConflict` and inserts nothing; `mark_dispatched` without
-an active reservation for the attempt fails), key-ownership binding
+`ReservationConflict` and inserts nothing; lease-fenced
+`reserve_spend(&lease, ..)` derives ownership from the verified active
+`Preparing` lease and a stale lease fails with `ClaimConflict`
+inserting nothing; `mark_dispatched` without an active reservation
+matching `(lease.attempt_id, lease.ownership)` fails; lifecycle CAS
+(`transition_run_lifecycle` persists `ResumableStop`, `Cancelled`,
+`OverageLatched`, `Succeeded`, and resume to `Active`; stale revision
+fails with `Conflict`) and the `commit_checkpoint` gate (a `Cancelled`
+run fails with `RunNotDispatchable` and publishes nothing, while
+`update_attempt` still records the factual dispatched outcome)), key-ownership binding
 (`try_claim_dispatch` under a different `(run_id, stage, subject,
 input_revision)` for an owned key fails with `KeyOwnershipMismatch`
 before `AlreadyCompleted` or any other outcome; lease-fenced
