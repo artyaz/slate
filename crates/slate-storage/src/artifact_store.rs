@@ -513,6 +513,156 @@ impl LocalArtifactStore {
         Ok(())
     }
 
+    pub(crate) fn staging_dir(&self) -> PathBuf {
+        self.root().join("staging")
+    }
+
+    fn existing_project_grant(
+        &self,
+        project_id: &ProjectId,
+        hash: &ContentHash,
+    ) -> Result<Option<ArtifactGrant>, ArtifactStoreError> {
+        let map = self
+            .inner
+            .grants
+            .lock()
+            .map_err(|_| storage_err("grant lock poisoned"))?;
+        let key = (project_id.as_str().to_string(), hash.as_str().to_string());
+        Ok(map.get(&key).cloned())
+    }
+
+    /// Record a project-wide grant for `hash` if none exists yet for this
+    /// project, otherwise return the existing grant unchanged. Duplicate
+    /// publishes of identical content under a new run/attempt reuse the
+    /// existing grant instead of failing on a run/stage conflict.
+    pub(crate) fn ensure_project_grant(
+        &self,
+        project_id: &ProjectId,
+        hash: &ContentHash,
+        producing_stage: &StageId,
+    ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        if let Some(existing) = self.existing_project_grant(project_id, hash)? {
+            return Ok(existing);
+        }
+        let grant = ArtifactGrant {
+            project_id: project_id.clone(),
+            hash: hash.clone(),
+            run_id: None,
+            producing_stage: producing_stage.clone(),
+        };
+        match self.record_grant(&grant) {
+            Ok(()) => Ok(grant),
+            Err(ArtifactStoreError::Unauthorized { .. }) => {
+                // A concurrent publisher recorded a grant first; it is
+                // authoritative and reusable for this project.
+                self.existing_project_grant(project_id, hash)?
+                    .ok_or_else(|| ArtifactStoreError::Unauthorized { hash: hash.clone() })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Write an immutable blob without recording any grant. Content goes
+    /// to an exclusively created temp file in `staging/`, is synced, then
+    /// published into `blobs/<hash>` by no-replace hard link (or rename
+    /// when the destination is still absent). `pre_publish`, when given,
+    /// runs after the temp file is synced and before the publish link; a
+    /// failure there removes the temp file and leaves no blob behind, so
+    /// an interrupted write never appears complete. An already-present
+    /// blob is verified and reused without invoking `pre_publish`.
+    pub(crate) async fn put_blob_only_with_hook<F>(
+        &self,
+        content: &[u8],
+        media_type: &str,
+        producing_stage: &StageId,
+        pre_publish: Option<F>,
+    ) -> Result<ArtifactRef, ArtifactStoreError>
+    where
+        F: FnOnce() -> Result<(), ArtifactStoreError>,
+    {
+        let hash = ContentHash::new(sha256_hex(content))
+            .map_err(|e| storage_err(format!("computed hash invalid: {e}")))?;
+        let dest = self.blob_path(&hash)?;
+        if dest.exists() {
+            verify_existing_blob(&dest, &hash, content.len() as u64)?;
+            return Ok(ArtifactRef {
+                hash,
+                size_bytes: content.len() as u64,
+                media_type: media_type.to_string(),
+                producing_stage: producing_stage.clone(),
+            });
+        }
+        let staging = self.staging_dir();
+        std::fs::create_dir_all(&staging).map_err(storage_err)?;
+        let mut tmp = PathBuf::new();
+        let mut file: Option<std::fs::File> = None;
+        for _ in 0..64 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+            let candidate = staging.join(format!(
+                ".tmp-{}-{}-{seq}",
+                hash.as_str(),
+                std::process::id()
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    tmp = candidate;
+                    file = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(storage_err(e)),
+            }
+        }
+        let mut file = match file {
+            Some(f) => f,
+            None => return Err(storage_err("could not create unique temp file")),
+        };
+        let write_result = file.write_all(content).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(storage_err(e));
+        }
+        if let Some(hook) = pre_publish {
+            if let Err(e) = hook() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+        match std::fs::hard_link(&tmp, &dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+                if let Ok(d) = std::fs::File::open(self.blobs_dir()) {
+                    let _ = d.sync_all();
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&tmp);
+                verify_existing_blob(&dest, &hash, content.len() as u64)?;
+            }
+            Err(e) => {
+                if dest.exists() {
+                    let verify_result = verify_existing_blob(&dest, &hash, content.len() as u64);
+                    let _ = std::fs::remove_file(&tmp);
+                    verify_result?;
+                } else if let Err(e2) = std::fs::rename(&tmp, &dest) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(storage_err(format!("publishing blob failed: {e2}: {e}")));
+                }
+            }
+        }
+        Ok(ArtifactRef {
+            hash,
+            size_bytes: content.len() as u64,
+            media_type: media_type.to_string(),
+            producing_stage: producing_stage.clone(),
+        })
+    }
+
     fn own_grant(
         &self,
         hash: &ContentHash,
