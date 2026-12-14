@@ -126,7 +126,7 @@ dispatchable.
 | WP-1 | The packet is not valid JSON, fails `work-packet.v1.schema.json`, omits any required field, or carries an unknown field. | Schema |
 | WP-2 | `issueRef` does not match the Linear pattern, or `workType` is outside the enum. | Schema |
 | WP-3 | `allowedPaths` is missing or empty. A packet with nowhere it may write cannot be dispatched. | Schema (`minItems: 1`) |
-| WP-4 | Any `allowedPaths` entry is a wildcard or root path: it contains `*`, or equals `.`, `./`, `/`, or `**`, or is an absolute path, or contains a `..` segment, or contains a backslash (`\\`), or has a Windows drive prefix (`^[A-Za-z]:`). Both Windows forms are rejected, so `C:\outside\` (backslash separator) and `C:/outside/` (forward-slash separator) fail WP-4 in both the schema and the semantic validator: the schema main pattern excludes `\\` and its `not.anyOf` carries `{"pattern": "^[A-Za-z]:"}` and `{"pattern": "\\\\"}`, and the Section 7 validator rejects any entry containing `\` or matching `^[A-Za-z]:`. v1 allows literal POSIX-style repository-relative file and directory paths only. | Schema + semantic |
+| WP-4 | Any `allowedPaths` entry is a wildcard or root path: it contains `*`, or equals `.`, `./`, `/`, or `**`, or is an absolute path, or contains a `..` segment, or contains a backslash (`\\`), or has a Windows drive prefix (`^[A-Za-z]:`). Both Windows forms are rejected, so `C:\outside\` (backslash separator) and `C:/outside/` (forward-slash separator) fail WP-4 in both the schema and the semantic validator: the schema main pattern excludes `\\` and its `not.anyOf` carries `{"pattern": "^[A-Za-z]:"}` and `{"pattern": "\\\\"}`, and the Section 7 validator rejects any entry containing `\` or matching `^[A-Za-z]:`. The schema `not.anyOf` also carries `{"pattern": "^/"}`, `{"pattern": "(^|/)\\.\\.(/|$)"}`, `{"pattern": "(^|/)\\.(/|$)"}`, and `{"pattern": "//"}`, so absolute paths (`/etc/`), parent-traversal and current-directory segments (`../outside/`, `docs/../etc`, `./docs/`), and empty segments (`docs//file.md`) are rejected at the JSON Schema stage as well as by the semantic WP-4 and WP-7 checks. v1 allows literal POSIX-style repository-relative file and directory paths only. | Schema + semantic |
 | WP-5 | `acceptanceCriteria` is missing or empty, or `verificationChecks` is missing or empty. Work with no stated completion condition or no runnable check cannot be dispatched. | Schema (`minItems: 1`) |
 | WP-6 | **Ambiguous scope.** The `objective` is under 20 characters (schema `minLength`), matches a generic-filler pattern with no specific object or outcome (for example `Do some work on this.`, `Fix stuff`, `Make improvements`, `Improve things.`), or names no concrete artifact, contract, path, or behaviour/deliverable, or `outOfScope` is empty so the work has no stated boundary. The concrete requirement is not satisfied by a bare generic action verb alone (for example `add` or `fix` with no concrete noun): the objective must name a concrete artifact, deliverable, contract, path, or identifier, such as a file path, a crate, module, trait, schema, contract, skill, fixture, endpoint, command, or test, or an issue ID. WP-6 combines these schema/length and `outOfScope` deliverable-boundary checks with automated heuristic checks (generic-filler pattern matching plus a concrete-signal requirement); it is not an exact-string blocklist, so paraphrases of a vague objective are rejected too. | Schema + semantic |
 | WP-7 | Any `allowedPaths` entry is empty, duplicated, contains whitespace or a `//` or `.` segment, or escapes the repository (`..` or a leading `/`). | Semantic |
@@ -323,6 +323,15 @@ for windows_path in ("C:\\outside\\", "C:/outside/"):
     assert list(validator.iter_errors(win_probe)), windows_path
     assert "WP-4" in semantic_errors(win_probe), (windows_path, semantic_errors(win_probe))
     assert "WP-4" in semantic_errors(win_probe, check_git_objects=False), windows_path
+# WP-4/WP-7 path probes: absolute, parent-traversal, current-directory,
+# and empty-segment paths are rejected by the JSON Schema as well as by
+# the semantic validator.
+for bad_path in ("/etc/", "../outside/", "docs/../etc", "./docs/", "docs//file.md"):
+    bad_probe = json.load(open(f"{base}/valid-implementation-packet.json"))
+    bad_probe["allowedPaths"] = [bad_path]
+    assert list(validator.iter_errors(bad_probe)), bad_path
+    assert semantic_errors(bad_probe), bad_path
+    assert semantic_errors(bad_probe, check_git_objects=False), bad_path
 # WR-1, WR-2, WR-4, WR-5, and WR-6: the checkable return rules for both
 # valid pairs. (Section 5 numbers the skill-field rule WR-6 and the
 # acceptanceStatus rule WR-5.) The WR-1 branch-tip equality check and the
