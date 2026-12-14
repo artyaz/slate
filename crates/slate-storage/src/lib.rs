@@ -12,6 +12,7 @@ pub mod project_directory;
 pub mod provenance;
 pub mod run_manifest;
 pub mod run_store;
+pub mod work_claims;
 
 pub use artifact_store::LocalArtifactStore;
 pub use asset_promotion::{
@@ -38,6 +39,10 @@ pub use run_manifest::{
     SharedAssetRequest,
 };
 pub use run_store::LocalRunStore;
+pub use work_claims::{
+    ClaimOutcome, ClaimStatus, EligibilitySnapshot, PathScope, SubmissionResult, WorkClaimError,
+    WorkClaimLease, WorkClaimRequest, WorkClaimStore,
+};
 
 use sha2::{Digest, Sha256};
 
