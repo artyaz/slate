@@ -527,9 +527,22 @@ async fn trait_resolve_and_list_versions_cover_every_validated_revision() {
         .register_project_override(&proj, &override_raw("1.1.0", "LISTED OVERRIDE."))
         .unwrap();
 
-    let mut versions = registry.list_versions(CREATIVE).await.unwrap();
-    versions.sort_by(|a, b| a.version.cmp(&b.version));
-    assert_eq!(versions, [builtin_pin.clone(), pin110.clone()]);
+    // The unscoped trait listing exposes built-ins only: the
+    // project-private override must not leak through it. The explicit
+    // project-scoped listing does include proj-a's own override.
+    let versions = registry.list_versions(CREATIVE).await.unwrap();
+    assert_eq!(versions, vec![builtin_pin.clone()]);
+    assert!(!versions.contains(&pin110));
+    let proj_b = project("proj-b");
+    assert!(registry.list_for_project(&proj).unwrap().contains(&pin110));
+    assert!(!registry
+        .list_for_project(&proj_b)
+        .unwrap()
+        .contains(&pin110));
+    assert_eq!(
+        registry.list_versions_for_project(&proj, CREATIVE).unwrap(),
+        [builtin_pin.clone(), pin110.clone()]
+    );
 
     // Exact-pin resolution returns the pinned content, never "latest".
     let resolved = registry.resolve(&builtin_pin).await.unwrap();

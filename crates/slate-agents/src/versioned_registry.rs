@@ -903,11 +903,38 @@ pub fn load_package_str(raw: &str) -> VersionedResult<SkillPackage> {
 }
 
 /// Load and validate one skill package file through [`load_package_str`].
+///
+/// The file size is checked against [`MAX_PACKAGE_JSON_BYTES`] before
+/// reading, and the read itself is bounded with
+/// `take(MAX_PACKAGE_JSON_BYTES + 1)`, so an oversized package file on
+/// disk cannot exhaust memory before the size check rejects it (the
+/// extra byte lets a file that grows between the metadata check and
+/// the read still fail the check in [`load_package_str`]).
 pub fn load_package_file(path: &Path) -> VersionedResult<SkillPackage> {
-    let raw = std::fs::read_to_string(path).map_err(|e| VersionedSkillRegistryError::Io {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| VersionedSkillRegistryError::Io {
         path: path.to_path_buf(),
         reason: e.to_string(),
     })?;
+    let len = file
+        .metadata()
+        .map_err(|e| VersionedSkillRegistryError::Io {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
+        })?
+        .len();
+    if len > MAX_PACKAGE_JSON_BYTES as u64 {
+        return invalid(format!(
+            "skill package JSON exceeds {MAX_PACKAGE_JSON_BYTES} bytes ({len} bytes)"
+        ));
+    }
+    let mut raw = String::new();
+    file.take((MAX_PACKAGE_JSON_BYTES as u64).saturating_add(1))
+        .read_to_string(&mut raw)
+        .map_err(|e| VersionedSkillRegistryError::Io {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
+        })?;
     load_package_str(&raw)
 }
 
@@ -1360,6 +1387,61 @@ impl VersionedSkillRegistry {
             .unwrap_or_default()
     }
 
+    /// Every pin visible to one project: all built-in revisions, plus
+    /// the pins in this project's own history (and active pointers).
+    /// Another project's private overrides are never included. This is
+    /// the project-scoped counterpart of the unscoped trait listing,
+    /// which exposes built-ins only; run-time resolution for a project
+    /// should use this or [`Self::snapshot_for_run`].
+    pub fn list_for_project(&self, project_id: &ProjectId) -> VersionedResult<Vec<PinnedSkillRef>> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| VersionedSkillRegistryError::lock())?;
+        let mut pins: Vec<PinnedSkillRef> = Vec::new();
+        let push_unique = |pin: &PinnedSkillRef, pins: &mut Vec<PinnedSkillRef>| {
+            if !pins.contains(pin) {
+                pins.push(pin.clone());
+            }
+        };
+        for refs in state.builtin_refs.values() {
+            for pin in refs {
+                push_unique(pin, &mut pins);
+            }
+        }
+        if let Some(project) = state.projects.get(project_id) {
+            for records in project.history.values() {
+                for record in records {
+                    push_unique(&record.pinned_ref, &mut pins);
+                }
+            }
+            for pin in project.active.values() {
+                push_unique(pin, &mut pins);
+            }
+        }
+        pins.sort_by(|a, b| {
+            a.skill_id
+                .cmp(&b.skill_id)
+                .then_with(|| semver_cmp(&a.version, &b.version))
+                .then_with(|| a.content_hash.cmp(&b.content_hash))
+        });
+        Ok(pins)
+    }
+
+    /// [`Self::list_for_project`] restricted to one skill: all built-in
+    /// revisions of the skill plus this project's own pins for it.
+    pub fn list_versions_for_project(
+        &self,
+        project_id: &ProjectId,
+        skill_id: &str,
+    ) -> VersionedResult<Vec<PinnedSkillRef>> {
+        Ok(self
+            .list_for_project(project_id)?
+            .into_iter()
+            .filter(|pin| pin.skill_id == skill_id)
+            .collect())
+    }
+
     /// Register a project override from raw Contract v1 JSON. The candidate
     /// is fully validated before any state changes: on error the project's
     /// active revision is untouched and no other project is affected. On
@@ -1455,8 +1537,22 @@ impl VersionedSkillRegistry {
         project_id: &ProjectId,
         skill_id: &str,
     ) -> VersionedResult<SkillPackage> {
-        let pinned = self.active_ref(project_id, skill_id)?;
-        self.resolve_for_project(project_id, &pinned)
+        // Active-pin lookup and package fetch happen under ONE lock
+        // acquisition, so a concurrent built-in baseline update cannot
+        // race between the two reads and leave the captured pin no
+        // longer the current baseline when it is resolved.
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| VersionedSkillRegistryError::lock())?;
+        let pinned = state.active_ref(project_id, skill_id)?;
+        if !state.project_allows_pin(project_id, &pinned) {
+            return Err(VersionedSkillRegistryError::PinNotInProjectHistory {
+                project_id: project_id.clone(),
+                pinned_ref: pinned,
+            });
+        }
+        state.package_for_pin(&pinned)
     }
 
     /// Resolve one exact pin only when it belongs to this project's lineage
@@ -1569,6 +1665,12 @@ impl SkillRegistry for VersionedSkillRegistry {
             .map_err(SkillRegistryError::from)
     }
 
+    /// Unscoped listing: built-in (non-project-private) revisions
+    /// only. Project-private overrides must never leak through this
+    /// project-unaware interface; project-scoped listings use the
+    /// explicit [`VersionedSkillRegistry::list_for_project`] /
+    /// [`VersionedSkillRegistry::list_versions_for_project`] API (or
+    /// [`VersionedSkillRegistry::snapshot_for_run`]).
     async fn list_versions(
         &self,
         skill_id: &str,
@@ -1578,11 +1680,10 @@ impl SkillRegistry for VersionedSkillRegistry {
             .lock()
             .map_err(|_| SkillRegistryError::from(VersionedSkillRegistryError::lock()))?;
         Ok(state
-            .packages
-            .values()
-            .filter(|p| p.pinned_ref.skill_id == skill_id)
-            .map(|p| p.pinned_ref.clone())
-            .collect())
+            .builtin_refs
+            .get(skill_id)
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
@@ -1812,5 +1913,87 @@ mod tests {
             matches!(err, VersionedSkillRegistryError::Internal { .. }),
             "got {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn unscoped_list_versions_hides_project_private_overrides() {
+        let registry = VersionedSkillRegistry::new();
+        let proj_a = ProjectId::new("proj-a".to_string()).expect("valid project id");
+        let proj_b = ProjectId::new("proj-b".to_string()).expect("valid project id");
+        let builtin_pin = registry
+            .register_builtin_package(
+                load_package_str(&unit_probe_raw("1.0.0", "BUILTIN.")).expect("builtin valid"),
+            )
+            .expect("builtin registers");
+        let override_pin = registry
+            .register_project_override(&proj_a, &unit_probe_raw("1.1.0", "PROJECT A PRIVATE."))
+            .expect("override valid");
+
+        // The unscoped trait listing sees built-ins only: proj-a's
+        // private override must not leak through it.
+        let unscoped = <VersionedSkillRegistry as slate_ports::SkillRegistry>::list_versions(
+            &registry,
+            "slate.unit-probe",
+        )
+        .await
+        .expect("unscoped listing succeeds");
+        assert_eq!(unscoped, vec![builtin_pin.clone()]);
+        assert!(
+            !unscoped.contains(&override_pin),
+            "project-private override leaked into unscoped list: {unscoped:?}"
+        );
+
+        // The explicit project-scoped listing does include proj-a's own
+        // override, and still excludes it for any other project.
+        let for_a = registry.list_for_project(&proj_a).expect("proj-a listing");
+        assert!(for_a.contains(&builtin_pin));
+        assert!(for_a.contains(&override_pin));
+        assert_eq!(
+            registry
+                .list_versions_for_project(&proj_a, "slate.unit-probe")
+                .expect("proj-a versions"),
+            vec![builtin_pin.clone(), override_pin.clone()]
+        );
+        let for_b = registry.list_for_project(&proj_b).expect("proj-b listing");
+        assert!(for_b.contains(&builtin_pin));
+        assert!(
+            !for_b.contains(&override_pin),
+            "proj-a override leaked into proj-b listing: {for_b:?}"
+        );
+
+        // Project-scoped active resolution is unaffected.
+        assert_eq!(
+            registry.active_ref(&proj_a, "slate.unit-probe").unwrap(),
+            override_pin
+        );
+        assert_eq!(
+            registry
+                .resolve_active(&proj_a, "slate.unit-probe")
+                .unwrap()
+                .pinned_ref,
+            override_pin
+        );
+    }
+
+    #[test]
+    fn oversized_package_file_is_rejected_without_buffering_it_all() {
+        let dir = std::env::temp_dir().join(format!(
+            "slate-sla70-oversized-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let file = dir.join("skill.json");
+        std::fs::write(&file, " ".repeat(MAX_PACKAGE_JSON_BYTES + 1))
+            .expect("oversized file writes");
+        let err = load_package_file(&file).expect_err("oversized package file must be rejected");
+        assert!(
+            matches!(&err, VersionedSkillRegistryError::InvalidPackage { reason } if reason.contains("exceeds")),
+            "got {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
