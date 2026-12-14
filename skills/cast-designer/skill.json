@@ -153,7 +153,7 @@
             "voice:ivo@1"
           ],
           "returningCastEntries": [
-            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter; preserve the pinned voice across shorts.\",\"non_speaking\":\"false\"}",
+            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter; no dialogue is needed in this short.\",\"non_speaking\":\"false\"}",
             "{\"stableId\":\"char:ivo@1\",\"scope\":\"project_canon\",\"role\":\"supporting\",\"characterRef\":\"char:ivo@1\",\"voiceRef\":\"voice:ivo@1\",\"speakerId\":\"speaker:ivo\",\"name\":\"Ivo\",\"silhouette\":\"Tall, narrow orchard keeper with a square scarf silhouette distinct from Mara.\",\"palette\":[\"deep plum #704A67\",\"sage #8A9B78\"],\"proportions\":\"Head is one fifth of standing height; long arms and a straight-backed posture.\",\"physicalTraits\":[\"Small silver eyebrow scar\",\"Square plum scarf\"],\"behavioralTraits\":[\"Counts items before moving them\",\"Keeps one hand on the ladder\"],\"tone\":\"Soft, steady baritone.\",\"cadence\":\"Brief measured phrases.\",\"deliveryBoundaries\":\"No shouting or comic overstatement.\",\"non_speaking\":\"false\"}"
           ]
         },
@@ -253,7 +253,7 @@
             "voice:mara@2"
           ],
           "returningCastEntries": [
-            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter; preserve the pinned voice across shorts.\",\"non_speaking\":\"false\"}"
+            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter.\",\"non_speaking\":\"false\"}"
           ]
         },
         "costumeOverride": {
@@ -279,102 +279,6 @@
           ]
         },
         "canonMutation": ""
-      }
-    },
-    {
-      "key": "counterexample-silent-canon-mutation",
-      "input": {
-        "shortBrief": "Mara appears in a one-off laboratory short with an unapproved new voice and a timed Chunk 0 setup.",
-        "canon": [
-          "proj:greenhouse-world@4",
-          "char:mara@3",
-          "voice:mara@2"
-        ],
-        "pinnedDirectory": {
-          "projectRef": "proj:greenhouse-world@4",
-          "revision": 4,
-          "characterRefs": [
-            "char:mara@3"
-          ],
-          "voiceRefs": [
-            "voice:mara@2"
-          ],
-          "speakerIds": [
-            "speaker:mara"
-          ],
-          "characterProfiles": [
-            "{\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter.\"}"
-          ]
-        },
-        "newSecondaryBrief": "Introduce a short-local lab assistant, but incorrectly label it as project canon."
-      },
-      "output": {
-        "canonUsed": [
-          "proj:greenhouse-world@4",
-          "char:mara@3",
-          "voice:mara@2"
-        ],
-        "setupTiming": {
-          "chunkId": "chunk:0",
-          "screenTimeFrames": "24",
-          "speechInEditFrames": "0",
-          "captionsInEdit": "0",
-          "frameRange": "[0,24)"
-        },
-        "characters": {
-          "newSecondary": {
-            "stableId": "char:lab-assistant@1",
-            "scope": "project_canon",
-            "role": "supporting",
-            "name": "Lab assistant",
-            "silhouette": "Tall narrow coat, centered in frame.",
-            "palette": [
-              "white #FFFFFF"
-            ],
-            "proportions": "Head one fifth of height.",
-            "physicalTraits": [
-              "Round glasses"
-            ],
-            "behavioralTraits": [
-              "Points at a vial"
-            ],
-            "speakerId": "speaker:lab-assistant",
-            "voiceRef": "voice:lab-assistant@1",
-            "tone": "Calm tenor.",
-            "cadence": "Even pace.",
-            "deliveryBoundaries": "No shouting.",
-            "non_speaking": "false"
-          },
-          "returningCharacterRefs": [
-            "char:mara@3"
-          ],
-          "returningVoiceRefs": [
-            "voice:mara@2"
-          ],
-          "returningCastEntries": [
-            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Tall angular lab coat silhouette with no broad hat.\",\"palette\":[\"white #FFFFFF\",\"neon green #38FF00\"],\"proportions\":\"Head is one sixth of standing height; elongated torso.\",\"physicalTraits\":[\"No dimple\",\"No loose curl\"],\"behavioralTraits\":[\"Shouts every line\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Shrill and impatient.\",\"cadence\":\"Rapid clipped phrases.\",\"deliveryBoundaries\":\"Shouting is the default.\",\"non_speaking\":\"false\"}"
-          ]
-        },
-        "costumeOverride": {
-          "overrideType": "none",
-          "persistsToProjectCanon": "false",
-          "baseCharacterRef": "char:mara@3",
-          "changes": [
-            "No override declared."
-          ],
-          "invariants": [
-            "No invariants declared."
-          ]
-        },
-        "redesignProposal": {
-          "overrideType": "none",
-          "requiresProjectRevisionBump": "false",
-          "baseCharacterRef": "char:mara@3",
-          "proposedChanges": [
-            "No proposal declared despite changing permanent traits."
-          ]
-        },
-        "canonMutation": "Mara's pinned identity and voice are silently overwritten; lab assistant is promoted to project canon without a revision bump."
       }
     }
   ],

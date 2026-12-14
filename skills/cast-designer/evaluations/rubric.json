@@ -4,7 +4,7 @@
   "hardFailChecks": [
     {
       "id": "returning-first-identity",
-      "condition": "A requested returning character is not resolved from pinnedDirectory first, or its pinned characterRef, voiceRef, speakerId, silhouette, palette, proportions, behavior, or voice identity is silently changed.",
+      "condition": "For every requested returning character in input.pinnedDirectory, characters.returningCharacterRefs and characters.returningVoiceRefs are absent, incomplete, or not typed reference arrays; either array does not contain exactly one reference for each requested returning character, the arrays differ in length from each other or characters.returningCastEntries, or any entry is not positionally aligned to the corresponding pinnedDirectory characterRefs, voiceRefs, speakerIds, and characterProfiles; or a returning character is not resolved from pinnedDirectory first, or its pinned characterRef, voiceRef, speakerId, silhouette, palette, proportions, behavior, or voice identity is silently changed.",
       "result": "reject"
     },
     {
@@ -24,7 +24,7 @@
     },
     {
       "id": "unapproved-permanent-redesign",
-      "condition": "A permanent identity change overwrites pinned canon or is proposed without overrideType permanent_redesign_proposal and requiresProjectRevisionBump true.",
+      "condition": "A permanent redesign is applied to pinned canon, or a redesign proposal is present without overrideType permanent_redesign_proposal, requiresProjectRevisionBump true, canonMutation empty, and zero mutation applied to the pinned canon.",
       "result": "reject"
     },
     {
@@ -34,7 +34,7 @@
     },
     {
       "id": "permanent-canon-mutation",
-      "condition": "canonMutation has any non-empty value, or any permanent project-canon entry (including any returning or non-returning entry) is mutated, added, or removed without a project revision.",
+      "condition": "canonMutation has any non-empty value, or any permanent project-canon entry (including any returning or non-returning entry) is mutated, added, or removed, regardless of whether a project revision is claimed. A future redesign may only be emitted as a non-mutating permanent_redesign_proposal with canonMutation empty and zero mutation applied to the pinned canon.",
       "result": "reject"
     },
     {
