@@ -25,18 +25,33 @@
 //! 5. The request's cooperative [`CancellationToken`] is wired to ADK's
 //!    `Runner::interrupt` while the run is in flight.
 //! 6. Output must parse as the typed output `O`, satisfy ADK's generated
-//!    JSON schema (`output_type` + bounded `output_max_retries`), and pass
-//!    the caller-supplied Slate-side validator. Malformed output gets at
-//!    most `max_repair_attempts` repairs (default 1 — never unlimited);
-//!    exhausted repair returns a typed [`RoleRunnerError::SchemaRejected`]
-//!    with zero artifacts published. Only then is the validated output
-//!    published to the [`ArtifactStore`] under a `(project_id, run_id)`
-//!    grant and returned as [`RoleOutcome::Validated`].
+//!    JSON schema (`output_type`), and pass the caller-supplied Slate-side
+//!    validator. There is ONE shared repair budget: ADK's inner
+//!    `output_max_retries` is pinned to 0, and every schema or domain
+//!    repair happens in the single outer loop capped at
+//!    `max_repair_attempts` (default 1, so at most 2 provider calls —
+//!    never 3 or 4 from stacked retry layers). Exhausted repair returns a
+//!    typed [`RoleRunnerError::SchemaRejected`] with zero artifacts
+//!    published. Only then is the validated output published to the
+//!    [`ArtifactStore`] under a `(project_id, run_id)` grant and returned
+//!    as [`RoleOutcome::Validated`], with cost computed from reported
+//!    token usage via the configured [`TokenPricing`] (never silently 0
+//!    for a paid provider that consumed tokens).
+//!
+//! Publication fencing: authoritative workflow publication/checkpoint
+//! visibility is fenced by `RunStore`'s `DispatchLease` plus the `Active`
+//! lifecycle CAS in `slate-workflow` — an artifact blob written here only
+//! becomes visible once the workflow commits its checkpoint under that
+//! lease. This runner additionally re-checks cancellation AND `Active`
+//! lifecycle both immediately before `artifacts.put(...)` and again
+//! immediately after it, before returning `Validated`, so a concurrent
+//! cancellation landing during `put` fails closed with
+//! [`RoleRunnerError::Cancelled`] instead of reporting success.
 
 use adk_agent::LlmAgentBuilder;
 use adk_core::{
     AdkError, Agent, Content, DeclarativePolicy, Llm, LlmRequest, LlmResponse, LlmResponseStream,
-    Part, Result as AdkResult, Tool, ToolEffect, UserId,
+    Part, Result as AdkResult, Tool, ToolEffect, UsageMetadata, UserId,
 };
 use adk_runner::Runner;
 use adk_session::{CreateRequest, InMemorySessionService, SessionService};
@@ -82,11 +97,64 @@ fn schema_rejected(violations: Vec<String>) -> RoleRunnerError {
     }
 }
 
+/// Token pricing for a configured provider: micros per one million
+/// tokens, converted to minor units with exact ceiling integer
+/// arithmetic, so any non-zero billable token usage at a non-zero price
+/// costs at least one minor unit and never rounds down to 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TokenPricing {
+    pub input_micros_per_1m_tokens: u64,
+    pub output_micros_per_1m_tokens: u64,
+}
+
+fn ceil_div(numerator: u128, denominator: u128) -> u128 {
+    numerator.div_ceil(denominator)
+}
+
+impl TokenPricing {
+    /// Explicit free pricing for offline/recorded mode: reported usage
+    /// still flows through, but the computed cost is exactly the
+    /// configured free rate (0).
+    pub fn free_offline() -> Self {
+        Self {
+            input_micros_per_1m_tokens: 0,
+            output_micros_per_1m_tokens: 0,
+        }
+    }
+
+    pub fn is_free(&self) -> bool {
+        self.input_micros_per_1m_tokens == 0 && self.output_micros_per_1m_tokens == 0
+    }
+
+    /// Deterministic cost in minor units:
+    /// `ceil(input_tokens * input_price / 1e6) +
+    ///  ceil(output_tokens * output_price / 1e6)`, saturating at
+    /// `u64::MAX`. One minor unit is 1_000_000 micros, matching the
+    /// per-1M-tokens price basis.
+    pub fn cost_minor(&self, input_tokens: u64, output_tokens: u64) -> MinorUnits {
+        let input = ceil_div(
+            u128::from(input_tokens) * u128::from(self.input_micros_per_1m_tokens),
+            1_000_000,
+        );
+        let output = ceil_div(
+            u128::from(output_tokens) * u128::from(self.output_micros_per_1m_tokens),
+            1_000_000,
+        );
+        MinorUnits::new(u64::try_from(input + output).unwrap_or(u64::MAX))
+    }
+}
+
 /// One scripted turn for [`RecordedLlm`].
 #[derive(Debug, Clone)]
 pub enum RecordedTurn {
     /// The model answers with this text (normally a JSON document).
     Text(String),
+    /// The model answers with this text and reports token usage.
+    TextWithUsage {
+        text: String,
+        input_tokens: u64,
+        output_tokens: u64,
+    },
     /// The model asks to call a tool by name with these arguments.
     ToolCall {
         name: String,
@@ -133,12 +201,22 @@ impl RecordedLlm {
     }
 
     fn text_response(text: String) -> LlmResponse {
+        Self::text_response_with_usage(text, None)
+    }
+
+    fn text_response_with_usage(text: String, usage: Option<(u64, u64)>) -> LlmResponse {
         LlmResponse {
             content: Some(Content {
                 role: "model".to_string(),
                 parts: vec![Part::Text { text }],
             }),
             turn_complete: true,
+            usage_metadata: usage.map(|(input_tokens, output_tokens)| UsageMetadata {
+                prompt_token_count: i32::try_from(input_tokens).unwrap_or(i32::MAX),
+                candidates_token_count: i32::try_from(output_tokens).unwrap_or(i32::MAX),
+                total_token_count: i32::try_from(input_tokens + output_tokens).unwrap_or(i32::MAX),
+                ..Default::default()
+            }),
             ..Default::default()
         }
     }
@@ -185,6 +263,11 @@ impl Llm for RecordedLlm {
             .unwrap_or(RecordedTurn::Text("{}".to_string()));
         let response = match turn {
             RecordedTurn::Text(text) => Self::text_response(text),
+            RecordedTurn::TextWithUsage {
+                text,
+                input_tokens,
+                output_tokens,
+            } => Self::text_response_with_usage(text, Some((input_tokens, output_tokens))),
             RecordedTurn::ToolCall { name, args } => Self::tool_call_response(name, args),
         };
         Ok(Box::pin(futures::stream::once(async move { Ok(response) })))
@@ -208,11 +291,18 @@ pub struct ConfiguredProviderConfig {
     pub provider: String,
     pub model: String,
     /// Optional OpenAI-compatible base endpoint (for example
-    /// `https://api.example.com/v1`). Loopback `http://localhost` /
-    /// `http://127.0.0.1` endpoints are also accepted for local servers.
+    /// `https://api.example.com/v1`). Plaintext `http://` is accepted
+    /// only for an authority whose parsed host is exactly `localhost`,
+    /// `127.0.0.1`, or `[::1]` (optional valid port) — lookalike hosts
+    /// such as `localhost.attacker.example` are rejected.
     pub endpoint: Option<String>,
     /// Name (never value) of the env var holding the provider credential.
     pub api_key_env: Option<String>,
+    /// Explicit token pricing. Required: a billable provider without
+    /// pricing fails closed in [`Self::validate`]; offline/recorded runs
+    /// configure [`TokenPricing::free_offline()`] explicitly so a reported
+    /// cost of 0 is a declared fact, never a silent default.
+    pub pricing: Option<TokenPricing>,
 }
 
 impl ConfiguredProviderConfig {
@@ -227,6 +317,7 @@ impl ConfiguredProviderConfig {
             model: model.into(),
             endpoint: None,
             api_key_env: None,
+            pricing: None,
         }
     }
 
@@ -240,6 +331,11 @@ impl ConfiguredProviderConfig {
         self
     }
 
+    pub fn with_pricing(mut self, pricing: TokenPricing) -> Self {
+        self.pricing = Some(pricing);
+        self
+    }
+
     /// True when a configured credential env var is present in the
     /// environment. The value is never read into any output.
     pub fn credential_configured(&self) -> bool {
@@ -250,36 +346,88 @@ impl ConfiguredProviderConfig {
     }
 
     fn validate_endpoint(endpoint: &str) -> Result<(), RoleRunnerError> {
-        let rest = endpoint.strip_prefix("https://").or_else(|| {
-            let loopback = endpoint
-                .strip_prefix("http://localhost")
-                .or_else(|| endpoint.strip_prefix("http://127.0.0.1"));
-            loopback
-        });
-        let rest = rest.ok_or_else(|| RoleRunnerError::Denied {
+        let denied = |reason: &str| RoleRunnerError::Denied {
             tool: None,
-            reason: "provider endpoint must be https (or loopback http)".to_string(),
-        })?;
-        // No credentials and no query may ride in the URL: userinfo would
-        // put a secret in config/logs, and a query string can carry keys.
-        if endpoint.contains('?')
+            reason: reason.to_string(),
+        };
+        // Reject control chars, whitespace, query, and fragment anywhere:
+        // userinfo/query data can carry secrets into config and logs.
+        if endpoint.is_empty()
+            || endpoint
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            || endpoint.contains('?')
             || endpoint.contains('#')
-            || endpoint.chars().any(char::is_whitespace)
         {
-            return Err(RoleRunnerError::Denied {
-                tool: None,
-                reason:
-                    "provider endpoint must not contain a query string, fragment, or whitespace"
-                        .to_string(),
-            });
+            return Err(denied(
+                "provider endpoint must not be empty or contain whitespace, control \
+                 characters, a query string, or a fragment",
+            ));
         }
-        let host = rest.split('/').next().unwrap_or("");
-        if host.is_empty() || host.contains('@') {
-            return Err(RoleRunnerError::Denied {
-                tool: None,
-                reason: "provider endpoint must have a host and no embedded credentials"
-                    .to_string(),
-            });
+        let (is_https, rest) = if let Some(rest) = endpoint.strip_prefix("https://") {
+            (true, rest)
+        } else if let Some(rest) = endpoint.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return Err(denied("provider endpoint must be https (or loopback http)"));
+        };
+        // Authority runs to the first path delimiter.
+        let authority = rest.split('/').next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return Err(denied(
+                "provider endpoint must have a host and no embedded credentials",
+            ));
+        }
+        // Parse host and optional port structurally (never by prefix):
+        // bracketed IPv6 keeps its brackets; anything else may carry at
+        // most one `:port` suffix with a valid u16 port in 1..=65535.
+        let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+            let close = after_open
+                .find(']')
+                .ok_or_else(|| denied("provider endpoint has a malformed IPv6 host"))?;
+            let inner = &after_open[..close];
+            let tail = &after_open[close + 1..];
+            let host = format!("[{inner}]");
+            let port = if tail.is_empty() {
+                None
+            } else if let Some(p) = tail.strip_prefix(':') {
+                Some(p)
+            } else {
+                return Err(denied("provider endpoint has a malformed authority"));
+            };
+            (host, port)
+        } else if let Some((host, port)) = authority.rsplit_once(':') {
+            if host.contains(':') {
+                return Err(denied(
+                    "provider endpoint IPv6 hosts must be bracketed, e.g. [::1]",
+                ));
+            }
+            (host.to_string(), Some(port))
+        } else {
+            (authority.to_string(), None)
+        };
+        if host.is_empty() {
+            return Err(denied("provider endpoint must have a host"));
+        }
+        if let Some(port) = port {
+            let valid = !port.is_empty()
+                && port.chars().all(|c| c.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|p| p >= 1);
+            if !valid {
+                return Err(denied(
+                    "provider endpoint port must be a number in 1..=65535",
+                ));
+            }
+        }
+        if !is_https {
+            let loopback =
+                host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]";
+            if !loopback {
+                return Err(denied(
+                    "plaintext provider endpoint is only allowed for an exact \
+                     loopback host (localhost, 127.0.0.1, or [::1])",
+                ));
+            }
         }
         Ok(())
     }
@@ -297,6 +445,17 @@ impl ConfiguredProviderConfig {
         }
         if let Some(endpoint) = &self.endpoint {
             Self::validate_endpoint(endpoint)?;
+        }
+        // Fail closed without explicit pricing: a configured provider
+        // must declare its token rates, or explicitly declare free
+        // offline pricing, so reported cost is never a silent default 0.
+        if self.pricing.is_none() {
+            return Err(RoleRunnerError::Denied {
+                tool: None,
+                reason: "provider config requires explicit TokenPricing \
+                         (use TokenPricing::free_offline() for offline/recorded runs)"
+                    .to_string(),
+            });
         }
         if let Some(env_name) = &self.api_key_env {
             // Env var *names* are conventional identifiers; rejecting odd
@@ -343,28 +502,42 @@ impl ConfiguredProviderConfig {
     }
 }
 
+/// Render an endpoint safe for `Debug`: scheme + authority only (no
+/// path, query, or fragment), with any userinfo in the authority
+/// replaced by `<redacted>`. Applies even before `validate()` runs, so
+/// a hand-built config carrying credentials can never leak them through
+/// formatting.
+fn redact_endpoint_for_debug(endpoint: &str) -> String {
+    let cut = endpoint.find(['?', '#']).unwrap_or(endpoint.len());
+    let bare = &endpoint[..cut];
+    let Some((scheme, rest)) = bare.split_once("://") else {
+        // No scheme: redact anything before an `@` rather than print it.
+        return match bare.rsplit_once('@') {
+            Some((_, host)) if !host.contains('/') => format!("<redacted>@{host}"),
+            _ => bare.to_string(),
+        };
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let safe_authority = match authority.rsplit_once('@') {
+        Some((_, host)) => format!("<redacted>@{host}"),
+        None => authority.to_string(),
+    };
+    format!("{scheme}://{safe_authority}")
+}
+
 impl std::fmt::Debug for ConfiguredProviderConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never print an endpoint query/fragment or any credential value:
-        // only the env var name (not secret) and a scheme+host endpoint.
-        let endpoint = self.endpoint.as_deref().map(|ep| {
-            let cut = ep.find(['?', '#']).unwrap_or(ep.len());
-            let (scheme_host, path) =
-                ep[..cut]
-                    .split_once("://")
-                    .map_or((&ep[..cut], ""), |(s, r)| match r.find('/') {
-                        Some(i) => (&ep[..3 + s.len() + i], &r[i..]),
-                        None => (&ep[..cut], ""),
-                    });
-            let _ = path;
-            scheme_host.to_string()
-        });
+        // Never print endpoint userinfo, query, or fragment, nor any
+        // credential value: only the env var name (not secret) and a
+        // redacted scheme+host endpoint.
+        let endpoint = self.endpoint.as_deref().map(redact_endpoint_for_debug);
         f.debug_struct("ConfiguredProviderConfig")
             .field("profile_id", &self.profile_id)
             .field("provider", &self.provider)
             .field("model", &self.model)
             .field("endpoint", &endpoint)
             .field("api_key_env", &self.api_key_env)
+            .field("pricing", &self.pricing)
             .finish()
     }
 }
@@ -436,6 +609,16 @@ struct AdkRunOutcome {
 /// typed output `O`. The same runner type serves live providers
 /// (`Arc<dyn Llm>` from a configured provider) and offline work
 /// ([`RecordedLlm`]); the callable surface for callers stays the port.
+///
+/// Publication fencing: authoritative workflow publication/checkpoint
+/// visibility is fenced by `RunStore`'s `DispatchLease` plus the `Active`
+/// lifecycle CAS in `slate-workflow` — a blob written here becomes
+/// visible only when the workflow commits under that lease. This runner
+/// additionally re-checks cancellation and `Active` lifecycle right
+/// before `artifacts.put(...)` and again right after it, so a concurrent
+/// cancellation during `put` fails closed instead of returning
+/// `Validated` (no separate publish mutex is needed given the lease/CAS
+/// fence plus the post-put re-check).
 pub struct AdkRoleRunner<S, A, R, O>
 where
     S: RunStore,
@@ -790,18 +973,22 @@ where
             return Err(RoleRunnerError::Cancelled);
         }
 
-        // 5. Build the ADK agent/runner/session for this request. ADK's
-        //    structured-output schema plus `output_max_retries` bound the
-        //    framework-level repair; Slate's validator + manual loop below
-        //    bound domain-level repair. Neither layer can retry without
-        //    limit: both read the same `max_repair_attempts` budget.
+        // 5. Build the ADK agent/runner/session for this request. ONE
+        //    shared repair budget: ADK's inner `output_max_retries` is
+        //    pinned to 0 (its schema check still runs, but a schema
+        //    failure surfaces immediately as a typed error), and ALL
+        //    schema + domain repair happens in the single outer loop
+        //    below capped at `max_repair_attempts`. With
+        //    `max_repair_attempts = 1` that is at most 1 repair call
+        //    (2 provider invocations total) — never 3 or 4 from stacked
+        //    retry layers.
         let policy = self.build_policy(&request);
         let mut builder = LlmAgentBuilder::new(role_agent_name(request.role))
             .description("Slate typed production role (ADK-Rust 3.0.0).")
             .instruction(self.scoped_instruction(&request, &package))
             .model(self.llm.clone())
             .output_type::<O>()
-            .output_max_retries(self.max_repair_attempts)
+            .output_max_retries(0)
             .output_key("output")
             .max_iterations(8);
         for tool in &self.tools {
@@ -837,12 +1024,15 @@ where
         let mut total_output_tokens: u64 = 0;
         let mut last_violations: Vec<String> = Vec::new();
 
-        // Bounded repair loop: attempt 0 is the first dispatch; each
-        // further iteration is one repair, capped at
-        // `max_repair_attempts`. ADK schema exhaustion surfaces as a typed
-        // error from run_adk_once and is terminal (its own retry budget
-        // already used the same bound). Nothing is published inside the
-        // loop until an output has parsed AND passed Slate validation.
+        // The single shared repair budget loop: attempt 0 is the first
+        // dispatch; each further iteration is one repair, capped at
+        // `max_repair_attempts` TOTAL across schema and domain failures
+        // alike. ADK schema failures (inner retries pinned to 0) surface
+        // from run_adk_once as SchemaRejected and are converted into
+        // outer-loop violations here — they consume the same budget, so
+        // `max_repair_attempts = 1` means at most 2 provider calls.
+        // Nothing is published inside the loop until an output has
+        // parsed AND passed Slate validation.
         for attempt in 0..=self.max_repair_attempts {
             if token.is_cancelled() {
                 return Err(RoleRunnerError::Cancelled);
@@ -851,9 +1041,20 @@ where
             self.assert_run_active(&request.run_id).await?;
 
             let prompt = self.user_prompt(&request, &last_violations);
-            let outcome = self
+            let outcome = match self
                 .run_adk_once(&runner, &session_id, prompt, &token)
-                .await?;
+                .await
+            {
+                Ok(outcome) => outcome,
+                Err(RoleRunnerError::SchemaRejected { violations, .. }) => {
+                    last_violations = violations;
+                    if attempt < self.max_repair_attempts {
+                        continue;
+                    }
+                    return Err(schema_rejected(last_violations));
+                }
+                Err(error) => return Err(error),
+            };
             total_input_tokens += outcome.input_tokens;
             total_output_tokens += outcome.output_tokens;
 
@@ -886,8 +1087,8 @@ where
                 }
             }
 
-            // Validated. Close the TOCTOU window: re-verify Active right
-            // before publishing, and honor a late cancellation. Either
+            // Validated. Close the TOCTOU window: re-check cancellation
+            // AND Active lifecycle right before publishing. Either
             // failure publishes nothing.
             if token.is_cancelled() {
                 return Err(RoleRunnerError::Cancelled);
@@ -914,13 +1115,37 @@ where
                 .map_err(|e| {
                     provider_unavailable(false, format!("artifact publication failed: {e}"))
                 })?;
+            // Re-check BOTH again right after put, before returning
+            // Validated: a concurrent cancellation/lifecycle transition
+            // that landed during put must fail closed here rather than
+            // report success. (The blob written above only becomes
+            // visible to the workflow under its DispatchLease +
+            // checkpoint commit in slate-workflow; this runner never
+            // reports Validated for a run cancelled mid-publication.)
+            if token.is_cancelled() {
+                return Err(RoleRunnerError::Cancelled);
+            }
+            self.assert_run_active(&request.run_id).await?;
+            if token.is_cancelled() {
+                return Err(RoleRunnerError::Cancelled);
+            }
+            // Real cost from reported tokens × configured pricing
+            // (ceiling arithmetic: paid usage never rounds to 0).
+            // Without a provider config this is the offline path, which
+            // is free by the same default pricing.
+            let pricing = self
+                .provider_config
+                .as_ref()
+                .and_then(|c| c.pricing)
+                .unwrap_or_default();
+            let amount_minor = pricing.cost_minor(total_input_tokens, total_output_tokens);
             return Ok(RoleOutcome::Validated {
                 output,
                 usage: RoleUsage {
                     input_tokens: total_input_tokens,
                     output_tokens: total_output_tokens,
                     cost: CostEstimate {
-                        amount_minor: MinorUnits::new(0),
+                        amount_minor,
                         currency: request.model_profile.max_cost.currency.clone(),
                     },
                     provider_job_id: None,
@@ -1136,6 +1361,9 @@ mod tests {
     struct FakeArtifacts {
         blobs: Arc<Mutex<BlobMap>>,
         puts: Arc<AtomicUsize>,
+        /// When set, `put` cancels this token after storing the blob,
+        /// simulating a concurrent cancellation landing during put.
+        cancel_on_put: Arc<Mutex<Option<CancellationToken>>>,
     }
 
     impl FakeArtifacts {
@@ -1169,6 +1397,9 @@ mod tests {
                 hash.as_str().to_string(),
                 (put.content, artifact_ref.clone(), grant),
             );
+            if let Some(token) = self.cancel_on_put.lock().unwrap().clone() {
+                token.cancel();
+            }
             Ok(artifact_ref)
         }
         async fn verify(
@@ -1364,7 +1595,8 @@ mod tests {
         .with_allowed_tools(vec!["read_chute".to_string()])
         .with_provider_config(
             ConfiguredProviderConfig::new("smoke-profile", "recorded", "recorded-model")
-                .with_endpoint("https://provider.example.com/v1"),
+                .with_endpoint("https://provider.example.com/v1")
+                .with_pricing(TokenPricing::free_offline()),
         )
     }
 
@@ -1864,11 +2096,10 @@ mod tests {
         )
         .with_validator(validate_test_output)
         .with_allowed_tools(vec!["read_chute".to_string()])
-        .with_provider_config(ConfiguredProviderConfig::new(
-            "smoke-profile",
-            "recorded",
-            "other-model",
-        ));
+        .with_provider_config(
+            ConfiguredProviderConfig::new("smoke-profile", "recorded", "other-model")
+                .with_pricing(TokenPricing::free_offline()),
+        );
         let puts_before = fixture.artifacts.put_count();
         let request = make_request(
             &fixture,
@@ -1906,9 +2137,21 @@ mod tests {
             "https://provider.example.com/v1#frag",
             "not-a-url",
             "https://",
+            // Lookalike loopback hosts: prefix matching must not pass.
+            "http://localhost.attacker.example/v1",
+            "http://127.0.0.1.attacker.example/v1",
+            "http://localhost:badport/v1",
+            "http://localhost:0/v1",
+            "http://localhost:99999/v1",
+            "http://localhost:/v1",
+            "http://[::1]:badport/v1",
+            "http://::1/v1",
+            "http://user@localhost:8080/v1",
+            "http://127.0.0.1.evil.example/v1",
         ] {
-            let config =
-                ConfiguredProviderConfig::new("p1", "openai-compatible", "m1").with_endpoint(bad);
+            let config = ConfiguredProviderConfig::new("p1", "openai-compatible", "m1")
+                .with_endpoint(bad)
+                .with_pricing(TokenPricing::free_offline());
             assert!(
                 matches!(config.validate(), Err(RoleRunnerError::Denied { .. })),
                 "endpoint must be rejected: {bad}"
@@ -1916,11 +2159,18 @@ mod tests {
         }
         for good in [
             "https://provider.example.com/v1",
+            "https://api.example.com/v1",
             "http://localhost:11434/v1",
+            "http://localhost:8080/v1",
+            "http://localhost/v1",
             "http://127.0.0.1:8080",
+            "http://127.0.0.1/v1",
+            "http://[::1]:8080/v1",
+            "http://[::1]/v1",
         ] {
-            let config =
-                ConfiguredProviderConfig::new("p1", "openai-compatible", "m1").with_endpoint(good);
+            let config = ConfiguredProviderConfig::new("p1", "openai-compatible", "m1")
+                .with_endpoint(good)
+                .with_pricing(TokenPricing::free_offline());
             assert!(
                 config.validate().is_ok(),
                 "endpoint must be accepted: {good}"
@@ -1966,7 +2216,8 @@ mod tests {
 
     #[test]
     fn provider_config_matches_only_the_exact_profile() {
-        let config = ConfiguredProviderConfig::new("p1", "openai-compatible", "m1");
+        let config = ConfiguredProviderConfig::new("p1", "openai-compatible", "m1")
+            .with_pricing(TokenPricing::free_offline());
         assert!(config.validate_against(&profile()).is_ok());
         let mut other = profile();
         other.model = "m2".to_string();
@@ -1991,5 +2242,162 @@ mod tests {
             )
             .with_max_repair_attempts(usize::MAX);
         assert_eq!(runner.max_repair_attempts, MAX_REPAIR_ATTEMPTS_CAP);
+    }
+
+    #[test]
+    fn provider_config_debug_redacts_endpoint_userinfo() {
+        let config = ConfiguredProviderConfig::new("p1", "openai-compatible", "m1")
+            .with_endpoint("https://user:supersecret@provider.example.com/v1")
+            .with_pricing(TokenPricing::free_offline());
+        let config_debug = format!("{config:?}");
+        assert!(!config_debug.contains("supersecret"), "{config_debug}");
+        assert!(!config_debug.contains("user"), "{config_debug}");
+        assert!(config_debug.contains("<redacted>@provider.example.com"));
+
+        let llm: Arc<dyn Llm> = Arc::new(RecordedLlm::new("recorded-model", vec![]));
+        let runner =
+            AdkRoleRunner::<FakeRunStore, FakeArtifacts, InMemorySkillRegistry, TestOutput>::new(
+                FakeRunStore::default(),
+                FakeArtifacts::default(),
+                InMemorySkillRegistry::new(),
+                llm,
+            )
+            .with_provider_config(config);
+        let runner_debug = format!("{runner:?}");
+        assert!(!runner_debug.contains("supersecret"), "{runner_debug}");
+        assert!(!runner_debug.contains("user"), "{runner_debug}");
+    }
+
+    #[test]
+    fn token_pricing_ceilings_and_free_offline() {
+        let paid = TokenPricing {
+            input_micros_per_1m_tokens: 1_500_000,
+            output_micros_per_1m_tokens: 1_000_000,
+        };
+        // ceil(3 * 1.5) = 5 input minor; ceil(1 * 1.0) = 1 output minor.
+        assert_eq!(paid.cost_minor(3, 1).value(), 6);
+        // Any non-zero billable usage at a positive price never rounds to 0.
+        assert_eq!(paid.cost_minor(1, 0).value(), 2);
+        assert_eq!(paid.cost_minor(0, 1).value(), 1);
+        assert_eq!(paid.cost_minor(0, 0).value(), 0);
+        assert_eq!(
+            TokenPricing::free_offline()
+                .cost_minor(1_000_000, 1_000_000)
+                .value(),
+            0
+        );
+        assert!(TokenPricing::free_offline().is_free());
+    }
+
+    #[test]
+    fn provider_config_without_pricing_fails_closed() {
+        let config = ConfiguredProviderConfig::new("p1", "openai-compatible", "m1")
+            .with_endpoint("https://api.example.com/v1");
+        assert!(matches!(
+            config.validate(),
+            Err(RoleRunnerError::Denied { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn paid_provider_reports_real_nonzero_cost() {
+        let fixture = setup(RunLifecycle::Active, vec!["project.read".to_string()]).await;
+        let llm = Arc::new(RecordedLlm::new(
+            "recorded-model",
+            vec![RecordedTurn::TextWithUsage {
+                text: valid_json(),
+                input_tokens: 1500,
+                output_tokens: 500,
+            }],
+        ));
+        let pricing = TokenPricing {
+            input_micros_per_1m_tokens: 1_000_000,
+            output_micros_per_1m_tokens: 2_000_000,
+        };
+        let runner = AdkRoleRunner::new(
+            fixture.store.clone(),
+            fixture.artifacts.clone(),
+            fixture.skills.clone(),
+            llm as Arc<dyn Llm>,
+        )
+        .with_validator(validate_test_output)
+        .with_allowed_tools(vec!["read_chute".to_string()])
+        .with_provider_config(
+            ConfiguredProviderConfig::new("smoke-profile", "recorded", "recorded-model")
+                .with_endpoint("https://provider.example.com/v1")
+                .with_pricing(pricing),
+        );
+        let request = make_request(
+            &fixture,
+            vec!["read_chute".to_string()],
+            CancellationToken::new(),
+        );
+        let outcome = runner.run_role(request).await.unwrap();
+        let RoleOutcome::Validated { output, usage, .. } = outcome else {
+            panic!("expected Validated");
+        };
+        assert_eq!(output, valid_output());
+        assert_eq!(usage.input_tokens, 1500);
+        assert_eq!(usage.output_tokens, 500);
+        // ceil(1500 * 1.0) + ceil(500 * 2.0) = 2500 minor, never silent 0.
+        assert_eq!(usage.cost.amount_minor.value(), 2500);
+        assert_eq!(usage.cost.amount_minor, pricing.cost_minor(1500, 500));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_put_fails_closed_instead_of_validated() {
+        let fixture = setup(RunLifecycle::Active, vec!["project.read".to_string()]).await;
+        let token = CancellationToken::new();
+        // Simulate a concurrent cancellation landing between the pre-put
+        // re-check and the return: storing the blob cancels the token.
+        *fixture.artifacts.cancel_on_put.lock().unwrap() = Some(token.clone());
+        let llm = Arc::new(RecordedLlm::new(
+            "recorded-model",
+            vec![RecordedTurn::Text(valid_json())],
+        ));
+        let calls = llm.call_counter();
+        let runner = adk_runner(&fixture, llm);
+        let request = make_request(&fixture, vec!["read_chute".to_string()], token);
+        let err = runner.run_role(request).await.unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::Cancelled),
+            "post-put re-check must fail closed with Cancelled, got {err:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "model ran exactly once");
+    }
+
+    #[tokio::test]
+    async fn mixed_schema_and_domain_failures_share_one_repair_budget() {
+        let fixture = setup(RunLifecycle::Active, vec!["project.read".to_string()]).await;
+        let llm = Arc::new(RecordedLlm::new(
+            "recorded-model",
+            vec![
+                // 1) Domain-invalid (validator rejects frame_count).
+                RecordedTurn::Text(domain_invalid_json()),
+                // 2) Schema-invalid (missing fields) — the single repair.
+                RecordedTurn::Text("{\"title\":\"The Last Drop\"}".to_string()),
+                // 3) Valid — must NEVER be reached with budget 1.
+                RecordedTurn::Text(valid_json()),
+            ],
+        ));
+        let calls = llm.call_counter();
+        let runner = adk_runner(&fixture, llm).with_max_repair_attempts(1);
+        let puts_before = fixture.artifacts.put_count();
+        let request = make_request(
+            &fixture,
+            vec!["read_chute".to_string()],
+            CancellationToken::new(),
+        );
+        let err = runner.run_role(request).await.unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::SchemaRejected { .. }),
+            "expected SchemaRejected after shared budget exhaustion, got {err:?}"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "exactly 1 initial + 1 repair provider calls, never a 3rd"
+        );
+        assert_eq!(fixture.artifacts.put_count(), puts_before);
     }
 }
