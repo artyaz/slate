@@ -17,6 +17,17 @@
 //! `video/mp4` reference. Caption bytes are validated as non-empty UTF-8
 //! and muxed as a `mov_text` stream; they only ever appear as a file
 //! path argument, never interpolated into a command string.
+//!
+//! Pass-1 review hardening: the temp directory is atomically created
+//! owner-only (`0o700`, never reusing an existing path) and inputs are
+//! materialized `0o600`; per-artifact and aggregate declared-size
+//! bounds are enforced before any read and each frame is streamed to
+//! disk immediately (one frame in memory at a time); all frames must
+//! share one supported image media type; child stdout/stderr are
+//! drained to EOF under a retained cap so the child never blocks or
+//! gets SIGPIPE; and the encoded MP4 is verified with `ffprobe`
+//! (measured dimensions, exact frame count, fps, audio presence)
+//! before it is stored — `DecodedMetadata` comes only from that probe.
 
 use slate_domain::*;
 use slate_ports::*;
@@ -25,16 +36,57 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 /// Default wall-clock bound when a request carries `timeout_secs == 0`.
 pub const DEFAULT_ENCODE_TIMEOUT_SECS: u64 = 300;
 /// Hard ceiling on one encode, mirroring `ProcessConfig` bounds.
 pub const MAX_ENCODE_TIMEOUT_SECS: u64 = 3600;
-/// Bounded stderr retained from a failed `ffmpeg` run.
-const MAX_STDERR_BYTES: u64 = 64 * 1024;
+/// Bounded wall-clock bound for the post-encode `ffprobe` verification.
+pub const DEFAULT_PROBE_TIMEOUT_SECS: u64 = 120;
+/// Bounded stderr retained from a failed `ffmpeg`/`ffprobe` run.
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+/// Bounded stdout retained from `ffprobe` (its JSON report).
+const MAX_PROBE_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Default ceiling on one frame artifact (32 MiB): a 1080x1920 PNG/JPEG
+/// photo is a few MiB, so this rejects abusive inputs with wide headroom.
+pub const DEFAULT_MAX_FRAME_BYTES: u64 = 32 * 1024 * 1024;
+/// Default ceiling on the audio-mix artifact (256 MiB): uncompressed
+/// stereo PCM for the 300s maximum cut at 48 kHz is about 115 MiB.
+pub const DEFAULT_MAX_AUDIO_BYTES: u64 = 256 * 1024 * 1024;
+/// Default ceiling on the captions artifact (16 MiB).
+pub const DEFAULT_MAX_CAPTIONS_BYTES: u64 = 16 * 1024 * 1024;
+/// Default ceiling on the aggregate declared input size (8 GiB).
+pub const DEFAULT_MAX_TOTAL_INPUT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Default ceiling on the encoded MP4 (512 MiB).
+pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Per-artifact and aggregate byte bounds, checked against declared
+/// `ArtifactRef::size_bytes` BEFORE any `ArtifactStore::read`, and
+/// re-checked against actual bytes after each read. Override per
+/// encoder with [`FfmpegVideoEncoder::with_limits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncoderLimits {
+    pub max_frame_bytes: u64,
+    pub max_audio_bytes: u64,
+    pub max_captions_bytes: u64,
+    pub max_total_input_bytes: u64,
+    pub max_output_bytes: u64,
+}
+impl Default for EncoderLimits {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+            max_audio_bytes: DEFAULT_MAX_AUDIO_BYTES,
+            max_captions_bytes: DEFAULT_MAX_CAPTIONS_BYTES,
+            max_total_input_bytes: DEFAULT_MAX_TOTAL_INPUT_BYTES,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+        }
+    }
+}
 
 fn invalid(reason: String) -> EncoderError {
     EncoderError::InvalidTimeline { reason }
@@ -63,6 +115,172 @@ fn effective_timeout_secs(requested: u64) -> u64 {
     } else {
         requested.min(MAX_ENCODE_TIMEOUT_SECS)
     }
+}
+
+/// Drain `reader` all the way to EOF, retaining only the first `cap`
+/// bytes and discarding the rest. The child therefore never blocks on
+/// a full pipe and never receives SIGPIPE from an early close, even
+/// when it logs far more than `cap` bytes; only the retained prefix
+/// costs memory.
+async fn drain_bounded_to_eof<R: AsyncRead + Unpin>(reader: &mut R, cap: usize) -> Vec<u8> {
+    let mut retained: Vec<u8> = Vec::with_capacity(cap.min(8192));
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = cap.saturating_sub(retained.len());
+                if room > 0 {
+                    retained.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    retained
+}
+
+/// Canonical frame image format for a media type: `(canonical, ext)`.
+/// `None` means the type cannot be fed to the image2 demuxer as frames.
+fn frame_format(media_type: &str) -> Option<(&'static str, &'static str)> {
+    let media = media_type.trim().to_ascii_lowercase();
+    let media = media.split(';').next().unwrap_or("").trim();
+    match media {
+        "image/png" => Some(("image/png", "png")),
+        "image/jpeg" | "image/jpg" => Some(("image/jpeg", "jpg")),
+        "image/webp" => Some(("image/webp", "webp")),
+        "image/bmp" | "image/x-bmp" => Some(("image/bmp", "bmp")),
+        "image/gif" => Some(("image/gif", "gif")),
+        _ => None,
+    }
+}
+
+/// Require every frame to carry a supported image media type and all
+/// frames to share EXACTLY one (canonical) media type: mixed PNG/JPEG
+/// frame sequences would otherwise silently change demuxer behaviour
+/// mid-stream. Returns the shared file extension.
+fn validate_frame_media_types(sorted: &[FrameRecord]) -> Result<&'static str, EncoderError> {
+    let mut shared: Option<(&'static str, &'static str)> = None;
+    for record in sorted {
+        let Some(format) = frame_format(&record.artifact_ref.media_type) else {
+            return Err(invalid(format!(
+                "frame {} has unsupported image media type {:?}: expected one of image/png, image/jpeg, image/webp, image/bmp, image/gif",
+                record.frame_index, record.artifact_ref.media_type
+            )));
+        };
+        match shared {
+            None => shared = Some(format),
+            Some((first_canonical, _)) if first_canonical != format.0 => {
+                return Err(invalid(format!(
+                    "mixed frame image media types: frame {} is {} but earlier frames are {first_canonical}; all frames in one encode must share the same media type",
+                    record.frame_index, format.0
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(shared.map_or("png", |(_, ext)| ext))
+}
+
+/// Enforce per-artifact and aggregate bounds on the DECLARED sizes
+/// before a single byte is read from the store.
+fn validate_declared_sizes(
+    sorted: &[FrameRecord],
+    audio_mix: &ArtifactRef,
+    captions: Option<&ArtifactRef>,
+    limits: &EncoderLimits,
+) -> Result<(), EncoderError> {
+    let mut total: u64 = 0;
+    for record in sorted {
+        let size = record.artifact_ref.size_bytes;
+        if size == 0 {
+            return Err(invalid(format!(
+                "frame {} artifact declares size 0 bytes",
+                record.frame_index
+            )));
+        }
+        if size > limits.max_frame_bytes {
+            return Err(invalid(format!(
+                "frame {} artifact size {size} bytes exceeds max_frame_bytes {}",
+                record.frame_index, limits.max_frame_bytes
+            )));
+        }
+        total = total.saturating_add(size);
+    }
+    if audio_mix.size_bytes == 0 {
+        return Err(invalid(
+            "audio mix artifact declares size 0 bytes: a film must carry an audio track"
+                .to_string(),
+        ));
+    }
+    if audio_mix.size_bytes > limits.max_audio_bytes {
+        return Err(invalid(format!(
+            "audio mix artifact size {} bytes exceeds max_audio_bytes {}",
+            audio_mix.size_bytes, limits.max_audio_bytes
+        )));
+    }
+    total = total.saturating_add(audio_mix.size_bytes);
+    if let Some(captions) = captions {
+        if captions.size_bytes == 0 {
+            return Err(invalid(
+                "captions artifact declares size 0 bytes".to_string(),
+            ));
+        }
+        if captions.size_bytes > limits.max_captions_bytes {
+            return Err(invalid(format!(
+                "captions artifact size {} bytes exceeds max_captions_bytes {}",
+                captions.size_bytes, limits.max_captions_bytes
+            )));
+        }
+        total = total.saturating_add(captions.size_bytes);
+    }
+    if total > limits.max_total_input_bytes {
+        return Err(invalid(format!(
+            "aggregate input size {total} bytes exceeds max_total_input_bytes {}",
+            limits.max_total_input_bytes
+        )));
+    }
+    Ok(())
+}
+
+/// Re-check ACTUAL bytes against the declared-size bounds after a
+/// read, so a store whose payload disagrees with its reference cannot
+/// smuggle an oversized artifact past the pre-read check.
+fn validate_actual_size(
+    label: &str,
+    actual: usize,
+    limit: u64,
+    limit_name: &str,
+) -> Result<(), EncoderError> {
+    if actual as u64 > limit {
+        return Err(invalid(format!(
+            "{label} actual size {actual} bytes exceeds {limit_name} {limit}"
+        )));
+    }
+    Ok(())
+}
+
+/// Write `bytes` to a fresh file inside the owner-only temp dir with
+/// owner-only permissions (`0o600` on Unix) and `create_new`, so a
+/// pre-existing symlink/file at the path is never followed or reused.
+async fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), EncoderError> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .await
+        .map_err(|e| encode_failed(format!("creating temp file {}: {e}", path.display()), true))?;
+    file.write_all(bytes)
+        .await
+        .map_err(|e| encode_failed(format!("writing temp file {}: {e}", path.display()), true))?;
+    file.flush()
+        .await
+        .map_err(|e| encode_failed(format!("flushing temp file {}: {e}", path.display()), true))?;
+    Ok(())
 }
 
 /// Strict profile/timeline validation shared by every encode path. Runs
@@ -235,6 +453,13 @@ pub fn build_ffmpeg_args(
     args
 }
 
+/// Captured result of one bounded child-process run.
+struct BoundedProcessOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
 /// Per-encode temporary directory, removed on drop (including early
 /// returns from validation failures after creation).
 struct TempDirGuard {
@@ -246,32 +471,70 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn make_temp_dir() -> Result<TempDirGuard, EncoderError> {
+/// Unpredictable suffix for temp-dir names: OS randomness when
+/// available, mixed with the clock, sequence, and pid otherwise.
+fn temp_name_entropy() -> String {
+    let mut entropy: u64 = 0;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut buf = [0u8; 8];
+        if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+            if file.read_exact(&mut buf).is_ok() {
+                entropy = u64::from_le_bytes(buf);
+            }
+        }
+    }
     let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
+        .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    let path = std::env::temp_dir().join(format!(
-        "slate-ffmpeg-encode-{}-{seq}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&path).map_err(|e| {
-        encode_failed(
-            format!("creating encode temp dir {}: {e}", path.display()),
-            true,
-        )
-    })?;
-    Ok(TempDirGuard { path })
+    let mixed = entropy
+        ^ nanos.rotate_left(17)
+        ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (u64::from(std::process::id()) << 32);
+    format!("{mixed:016x}")
 }
 
-fn frame_extension(artifact: &ArtifactRef) -> &'static str {
-    let media = artifact.media_type.to_ascii_lowercase();
-    if media.contains("jpeg") || media.contains("jpg") {
-        "jpg"
-    } else {
-        "png"
+fn make_temp_dir() -> Result<TempDirGuard, EncoderError> {
+    // Atomic create with a fresh unpredictable name on every attempt:
+    // an existing directory or symlink at a candidate path is NEVER
+    // reused or followed (`create` fails rather than opening it), and
+    // on collision we simply retry under a new name.
+    let mut last_error: Option<std::io::Error> = None;
+    for _ in 0..32 {
+        let path = std::env::temp_dir().join(format!(
+            "slate-ffmpeg-encode-{}-{}",
+            std::process::id(),
+            temp_name_entropy()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(TempDirGuard { path }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(e);
+                continue;
+            }
+            Err(e) => {
+                return Err(encode_failed(
+                    format!("creating encode temp dir {}: {e}", path.display()),
+                    true,
+                ));
+            }
+        }
     }
+    Err(encode_failed(
+        format!(
+            "creating encode temp dir: name collisions persisted across retries (last: {last_error:?})"
+        ),
+        true,
+    ))
 }
 
 fn audio_extension(artifact: &ArtifactRef) -> &'static str {
@@ -303,6 +566,216 @@ fn captions_extension(artifact: &ArtifactRef, bytes: &[u8]) -> Result<&'static s
     } else {
         Ok("srt")
     }
+}
+
+// ---------------------------------------------------------------------
+// ffprobe verification: measured metadata from the encoded MP4 itself.
+// ---------------------------------------------------------------------
+
+/// Measured values parsed out of one `ffprobe` JSON report.
+#[derive(Debug, Default)]
+struct ProbeMeasurement {
+    video_width: Option<u32>,
+    video_height: Option<u32>,
+    video_frame_count: Option<u32>,
+    video_fps: Option<Fps>,
+    video_duration_secs: Option<f64>,
+    audio_stream_count: u32,
+    format_duration_secs: Option<f64>,
+}
+
+/// Extract a string field (`"key": "value"`) from a JSON object slice.
+fn json_string_field(object: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let key_at = object.find(&needle)?;
+    let rest = object[key_at + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in rest.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+/// Extract a numeric field that ffprobe may emit bare (`72`) or quoted
+/// (`"72"`, as for `nb_read_frames`).
+fn json_number_field(object: &str, key: &str) -> Option<f64> {
+    let needle = format!("\"{key}\"");
+    let key_at = object.find(&needle)?;
+    let rest = object[key_at + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"').unwrap_or(rest);
+    let token: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    if token.is_empty() || token == "-" {
+        return None;
+    }
+    token.parse().ok()
+}
+
+/// Parse an ffprobe rational rate such as `24/1` or `24000/1001`.
+fn json_rate_field(object: &str, key: &str) -> Option<f64> {
+    let raw = json_string_field(object, key)?;
+    let (num, den) = match raw.split_once('/') {
+        Some((n, d)) => (n.trim(), d.trim()),
+        None => (raw.trim(), "1"),
+    };
+    let num: f64 = num.parse().ok()?;
+    let den: f64 = den.parse().ok()?;
+    if den == 0.0 || num <= 0.0 {
+        return None;
+    }
+    Some(num / den)
+}
+
+/// Split the top-level objects of a JSON array slice by brace matching
+/// (string- and escape-aware), so nested objects stay intact.
+fn json_array_objects(array_slice: &str) -> Vec<String> {
+    let mut objects = Vec::new();
+    let bytes = array_slice.as_bytes();
+    let mut depth: i32 = 0;
+    let mut start: Option<usize> = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(s) = start.take() {
+                        objects.push(array_slice[s..=i].to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    objects
+}
+
+/// Return the slice of `json` spanning the array under `key`
+/// (`"streams": [ ... ]`), bracket-matched and string-aware.
+fn json_array_slice<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let key_at = json.find(&needle)?;
+    let open = json[key_at + needle.len()..].find('[')? + key_at + needle.len();
+    let bytes = json.as_bytes();
+    let mut depth: i32 = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for i in open..bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&json[open..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse `ffprobe -show_streams -show_format -count_frames` JSON into
+/// measured video dimensions, exact frame count, audio-stream count,
+/// fps, and duration.
+fn parse_probe_measurement(json: &str) -> ProbeMeasurement {
+    let mut measurement = ProbeMeasurement::default();
+    if let Some(format_slice) = json_array_slice(json, "streams") {
+        for stream in json_array_objects(format_slice) {
+            match json_string_field(&stream, "codec_type").as_deref() {
+                Some("video") => {
+                    if measurement.video_width.is_none() {
+                        measurement.video_width =
+                            json_number_field(&stream, "width").map(|v| v as u32);
+                        measurement.video_height =
+                            json_number_field(&stream, "height").map(|v| v as u32);
+                        measurement.video_frame_count =
+                            json_number_field(&stream, "nb_read_frames")
+                                .or_else(|| json_number_field(&stream, "nb_frames"))
+                                .map(|v| v as u32);
+                        measurement.video_fps = json_rate_field(&stream, "avg_frame_rate")
+                            .or_else(|| json_rate_field(&stream, "r_frame_rate"))
+                            .and_then(|rate| {
+                                let rounded = rate.round();
+                                if rounded >= 1.0 && rounded <= f64::from(u32::MAX) {
+                                    Fps::new(rounded as u32).ok()
+                                } else {
+                                    None
+                                }
+                            });
+                        measurement.video_duration_secs = json_number_field(&stream, "duration");
+                    }
+                }
+                Some("audio") => measurement.audio_stream_count += 1,
+                _ => {}
+            }
+        }
+    }
+    // Format duration lives under "format": { ..., "duration": "3.000000" }.
+    if let Some(format_at) = json.find("\"format\"") {
+        measurement.format_duration_secs = json_number_field(&json[format_at..], "duration");
+    }
+    measurement
+}
+
+/// Exact `ffprobe` argument vector (excluding the binary itself).
+pub fn build_ffprobe_args(output_path: &Path) -> Vec<String> {
+    vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-print_format".to_string(),
+        "json".to_string(),
+        "-show_format".to_string(),
+        "-show_streams".to_string(),
+        "-count_frames".to_string(),
+        output_path.to_string_lossy().into_owned(),
+    ]
 }
 
 // ---------------------------------------------------------------------
@@ -454,21 +927,59 @@ pub struct FfmpegVideoEncoder<S> {
     store: S,
     project_id: ProjectId,
     ffmpeg_binary: PathBuf,
+    ffprobe_binary: PathBuf,
+    limits: EncoderLimits,
 }
 
 impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
-    /// Encoder resolving `ffmpeg` via `PATH`.
+    /// Encoder resolving `ffmpeg` and `ffprobe` via `PATH`, with
+    /// default byte limits.
     pub fn new(store: S, project_id: ProjectId) -> Self {
-        Self::with_ffmpeg_binary(store, project_id, PathBuf::from("ffmpeg"))
+        Self::with_ffmpeg_and_ffprobe_binary(
+            store,
+            project_id,
+            PathBuf::from("ffmpeg"),
+            PathBuf::from("ffprobe"),
+        )
     }
 
-    /// Encoder with an explicit `ffmpeg` binary path.
+    /// Encoder with an explicit `ffmpeg` binary path; `ffprobe` is
+    /// resolved via `PATH` as `"ffprobe"`.
     pub fn with_ffmpeg_binary(store: S, project_id: ProjectId, ffmpeg_binary: PathBuf) -> Self {
+        Self::with_ffmpeg_and_ffprobe_binary(
+            store,
+            project_id,
+            ffmpeg_binary,
+            PathBuf::from("ffprobe"),
+        )
+    }
+
+    /// Encoder with explicit `ffmpeg` and `ffprobe` binary paths.
+    pub fn with_ffmpeg_and_ffprobe_binary(
+        store: S,
+        project_id: ProjectId,
+        ffmpeg_binary: PathBuf,
+        ffprobe_binary: PathBuf,
+    ) -> Self {
         Self {
             store,
             project_id,
             ffmpeg_binary,
+            ffprobe_binary,
+            limits: EncoderLimits::default(),
         }
+    }
+
+    /// Override the `ffprobe` binary used for post-encode verification.
+    pub fn with_ffprobe_binary(mut self, ffprobe_binary: PathBuf) -> Self {
+        self.ffprobe_binary = ffprobe_binary;
+        self
+    }
+
+    /// Override the per-artifact and aggregate byte bounds.
+    pub fn with_limits(mut self, limits: EncoderLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     pub fn project_id(&self) -> &ProjectId {
@@ -477,6 +988,14 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
 
     pub fn ffmpeg_binary(&self) -> &Path {
         &self.ffmpeg_binary
+    }
+
+    pub fn ffprobe_binary(&self) -> &Path {
+        &self.ffprobe_binary
+    }
+
+    pub fn limits(&self) -> EncoderLimits {
+        self.limits
     }
 
     /// Encode from explicit frame records: sorts by `frame_index`,
@@ -523,6 +1042,13 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
         }
         let total_frames = sorted.len() as u32;
         validate_profile_and_timeline(timeline_fps, profile, total_frames)?;
+        // Every frame must be a supported image type and all frames
+        // must share exactly one media type, before any read/materialize.
+        let ext = validate_frame_media_types(&sorted)?;
+        // Declared-size bounds (per-artifact and aggregate) BEFORE the
+        // first ArtifactStore::read, so oversized inputs never enter
+        // memory or disk.
+        validate_declared_sizes(&sorted, audio_mix, captions, &self.limits)?;
 
         let auth = ReadAuthorization {
             project_id: self.project_id.clone(),
@@ -530,10 +1056,11 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
         };
         let temp = make_temp_dir()?;
 
-        // Read and verify EVERY input through the store before trusting
-        // a single byte on disk.
-        let mut frame_payloads: Vec<Vec<u8>> = Vec::with_capacity(sorted.len());
-        for record in &sorted {
+        // Stream each frame straight to its temp file immediately
+        // after reading it: peak input memory is one frame, never all
+        // frames at once.
+        let mut actual_total: u64 = 0;
+        for (position, record) in sorted.iter().enumerate() {
             if cancellation.is_cancelled() {
                 return Err(EncoderError::Cancelled);
             }
@@ -553,7 +1080,21 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
                     record.frame_index
                 )));
             }
-            frame_payloads.push(bytes);
+            validate_actual_size(
+                &format!("frame {} artifact", record.frame_index),
+                bytes.len(),
+                self.limits.max_frame_bytes,
+                "max_frame_bytes",
+            )?;
+            actual_total = actual_total.saturating_add(bytes.len() as u64);
+            if actual_total > self.limits.max_total_input_bytes {
+                return Err(invalid(format!(
+                    "aggregate actual input size exceeds max_total_input_bytes {}",
+                    self.limits.max_total_input_bytes
+                )));
+            }
+            let path = temp.path.join(format!("frame_{position:06}.{ext}"));
+            write_owner_only(&path, &bytes).await?;
         }
         let audio_bytes = self
             .store
@@ -565,52 +1106,53 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
                 "audio mix artifact is empty: a film must carry an audio track".to_string(),
             ));
         }
-        let captions_bytes = match captions {
+        validate_actual_size(
+            "audio mix artifact",
+            audio_bytes.len(),
+            self.limits.max_audio_bytes,
+            "max_audio_bytes",
+        )?;
+        actual_total = actual_total.saturating_add(audio_bytes.len() as u64);
+        if actual_total > self.limits.max_total_input_bytes {
+            return Err(invalid(format!(
+                "aggregate actual input size exceeds max_total_input_bytes {}",
+                self.limits.max_total_input_bytes
+            )));
+        }
+        let audio_path = temp
+            .path
+            .join(format!("audio.{}", audio_extension(audio_mix)));
+        write_owner_only(&audio_path, &audio_bytes).await?;
+        drop(audio_bytes);
+
+        let captions_path = match captions {
             Some(captions_ref) => {
                 let bytes = self
                     .store
                     .read(captions_ref, &auth)
                     .await
                     .map_err(|e| map_read_error("reading captions artifact", &e))?;
-                Some(bytes)
+                validate_actual_size(
+                    "captions artifact",
+                    bytes.len(),
+                    self.limits.max_captions_bytes,
+                    "max_captions_bytes",
+                )?;
+                actual_total = actual_total.saturating_add(bytes.len() as u64);
+                if actual_total > self.limits.max_total_input_bytes {
+                    return Err(invalid(format!(
+                        "aggregate actual input size exceeds max_total_input_bytes {}",
+                        self.limits.max_total_input_bytes
+                    )));
+                }
+                let captions_ext = captions_extension(captions_ref, &bytes)?;
+                let path = temp.path.join(format!("captions.{captions_ext}"));
+                write_owner_only(&path, &bytes).await?;
+                Some(path)
             }
             None => None,
         };
-        let captions_ext = match (&captions, &captions_bytes) {
-            (Some(captions_ref), Some(bytes)) => Some(captions_extension(captions_ref, bytes)?),
-            _ => None,
-        };
 
-        // Materialize inputs under names we choose, in timeline order.
-        if let Some(first) = sorted.first() {
-            let ext = frame_extension(&first.artifact_ref);
-            for (position, bytes) in frame_payloads.iter().enumerate() {
-                let path = temp.path.join(format!("frame_{position:06}.{ext}"));
-                tokio::fs::write(&path, bytes).await.map_err(|e| {
-                    encode_failed(format!("writing frame {} to temp dir: {e}", position), true)
-                })?;
-            }
-        }
-        let audio_path = temp
-            .path
-            .join(format!("audio.{}", audio_extension(audio_mix)));
-        tokio::fs::write(&audio_path, &audio_bytes)
-            .await
-            .map_err(|e| encode_failed(format!("writing audio mix to temp dir: {e}"), true))?;
-        let captions_path = match (&captions_bytes, captions_ext) {
-            (Some(bytes), Some(ext)) => {
-                let path = temp.path.join(format!("captions.{ext}"));
-                tokio::fs::write(&path, bytes).await.map_err(|e| {
-                    encode_failed(format!("writing captions to temp dir: {e}"), true)
-                })?;
-                Some(path)
-            }
-            _ => None,
-        };
-
-        let ext = sorted
-            .first()
-            .map_or("png", |r| frame_extension(&r.artifact_ref));
         let frame_pattern = temp.path.join(format!("frame_%06d.{ext}"));
         let output_path = temp.path.join("output.mp4");
         let args = build_ffmpeg_args(
@@ -634,16 +1176,27 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
                 false,
             ));
         }
-        if metadata.len() > crate::MAX_OUTPUT_BYTES as u64 {
+        if metadata.len() > self.limits.max_output_bytes {
             return Err(encode_failed(
                 format!(
-                    "encoded output {} bytes exceeds capture cap {}",
+                    "encoded output {} bytes exceeds max_output_bytes {}",
                     metadata.len(),
-                    crate::MAX_OUTPUT_BYTES
+                    self.limits.max_output_bytes
                 ),
                 false,
             ));
         }
+        // Verify the encoded file with ffprobe BEFORE storing or
+        // returning it: a corrupt or truncated MP4 is never published.
+        let decoded = self
+            .probe_and_verify(
+                &output_path,
+                profile,
+                total_frames,
+                timeout_secs,
+                cancellation,
+            )
+            .await?;
         let mp4_bytes = tokio::fs::read(&output_path)
             .await
             .map_err(|e| encode_failed(format!("reading encoded output: {e}"), true))?;
@@ -680,16 +1233,93 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
         Ok(EncodedFilm {
             request_key,
             artifact_ref,
-            decoded: DecodedMetadata {
-                duration_frames: total_frames,
-                frame_count: total_frames,
-                width: profile.width,
-                height: profile.height,
-                fps: profile.fps,
-                has_audio_track: true,
-                audio_stream_count: 1,
-            },
+            decoded,
         })
+    }
+
+    /// Run `ffprobe` on the encoded MP4 and verify the MEASURED
+    /// metadata against the profile/plan. Returns `DecodedMetadata`
+    /// populated strictly from measured values; a missing audio track
+    /// is `MissingAudioTrack`, any other disagreement is
+    /// `VerificationFailed`, and nothing is stored on either path.
+    async fn probe_and_verify(
+        &self,
+        output_path: &Path,
+        profile: &OutputProfile,
+        expected_frames: u32,
+        timeout_secs: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<DecodedMetadata, EncoderError> {
+        if cancellation.is_cancelled() {
+            return Err(EncoderError::Cancelled);
+        }
+        let probe_timeout = effective_timeout_secs(timeout_secs).min(DEFAULT_PROBE_TIMEOUT_SECS);
+        let args = build_ffprobe_args(output_path);
+        let output = self
+            .run_bounded(
+                &self.ffprobe_binary.clone(),
+                &args,
+                probe_timeout,
+                cancellation,
+                MAX_PROBE_STDOUT_BYTES,
+            )
+            .await?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(encode_failed(
+                format!("ffprobe exited with {}: {stderr}", output.status),
+                false,
+            ));
+        }
+        let json = String::from_utf8_lossy(&output.stdout);
+        let measured = parse_probe_measurement(&json);
+        let measured_fps = measured.video_fps.unwrap_or(profile.fps);
+        let measured_frame_count = measured.video_frame_count.unwrap_or(0);
+        let measured_duration_secs = measured
+            .format_duration_secs
+            .or(measured.video_duration_secs)
+            .unwrap_or(0.0);
+        let measured_duration_frames = (measured_duration_secs * f64::from(measured_fps.value()))
+            .round()
+            .clamp(0.0, f64::from(u32::MAX)) as u32;
+        let decoded = DecodedMetadata {
+            duration_frames: measured_duration_frames,
+            frame_count: measured_frame_count,
+            width: measured.video_width.unwrap_or(0),
+            height: measured.video_height.unwrap_or(0),
+            fps: measured_fps,
+            has_audio_track: measured.audio_stream_count > 0,
+            audio_stream_count: measured.audio_stream_count,
+        };
+        let verification_failed = |reason: &str| {
+            let _ = reason;
+            EncoderError::VerificationFailed {
+                expected_frames,
+                decoded: decoded.clone(),
+            }
+        };
+        if measured.video_width.is_none() || measured.video_height.is_none() {
+            return Err(verification_failed(
+                "ffprobe found no measurable video stream",
+            ));
+        }
+        if decoded.width != profile.width || decoded.height != profile.height {
+            return Err(verification_failed(
+                "measured dimensions disagree with profile",
+            ));
+        }
+        if measured.video_frame_count.is_none() || measured_frame_count != expected_frames {
+            return Err(verification_failed(
+                "measured frame count disagrees with plan",
+            ));
+        }
+        if measured.video_fps.is_none() || measured_fps != profile.fps {
+            return Err(verification_failed("measured fps disagrees with profile"));
+        }
+        if measured.audio_stream_count == 0 {
+            return Err(EncoderError::MissingAudioTrack);
+        }
+        Ok(decoded)
     }
 
     async fn run_ffmpeg(
@@ -698,73 +1328,17 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
         timeout_secs: u64,
         cancellation: &CancellationToken,
     ) -> Result<(), EncoderError> {
-        if cancellation.is_cancelled() {
-            return Err(EncoderError::Cancelled);
-        }
-        let mut command = Command::new(&self.ffmpeg_binary);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command.spawn().map_err(|e| {
-            encode_failed(
-                format!(
-                    "failed to spawn ffmpeg binary {}: {e}",
-                    self.ffmpeg_binary.display()
-                ),
-                false,
+        let output = self
+            .run_bounded(
+                &self.ffmpeg_binary.clone(),
+                args,
+                effective_timeout_secs(timeout_secs),
+                cancellation,
+                MAX_STDERR_BYTES,
             )
-        })?;
-        let stderr_task = child.stderr.take().map(|stderr| {
-            tokio::spawn(async move {
-                let mut buf: Vec<u8> = Vec::new();
-                let _ = stderr.take(MAX_STDERR_BYTES).read_to_end(&mut buf).await;
-                buf
-            })
-        });
-        let deadline = Instant::now() + Duration::from_secs(effective_timeout_secs(timeout_secs));
-        let status = loop {
-            if cancellation.is_cancelled() {
-                let _ = child.kill().await;
-                if let Some(task) = stderr_task {
-                    let _ = task.await;
-                }
-                return Err(EncoderError::Cancelled);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(e) => {
-                    let _ = child.kill().await;
-                    if let Some(task) = stderr_task {
-                        let _ = task.await;
-                    }
-                    return Err(encode_failed(format!("waiting on ffmpeg: {e}"), true));
-                }
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill().await;
-                if let Some(task) = stderr_task {
-                    let _ = task.await;
-                }
-                return Err(encode_failed(
-                    format!(
-                        "ffmpeg timed out after {}s",
-                        effective_timeout_secs(timeout_secs)
-                    ),
-                    true,
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        let stderr_bytes = match stderr_task {
-            Some(task) => task.await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        if !status.success() {
-            let stderr = String::from_utf8_lossy(&stderr_bytes);
+            .await?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
             let tail: String = stderr
                 .chars()
                 .rev()
@@ -774,11 +1348,111 @@ impl<S: ArtifactStore> FfmpegVideoEncoder<S> {
                 .rev()
                 .collect();
             return Err(encode_failed(
-                format!("ffmpeg exited with {status}: {tail}"),
+                format!("ffmpeg exited with {}: {tail}", output.status),
                 false,
             ));
         }
         Ok(())
+    }
+
+    /// Spawn `binary` with both pipes drained to EOF under a retained
+    /// byte cap (see `drain_bounded_to_eof`), a bounded wall-clock
+    /// timeout, cancellation, and `kill_on_drop`. Stdout retains up
+    /// to `stdout_cap`; stderr retains up to `MAX_STDERR_BYTES`.
+    async fn run_bounded(
+        &self,
+        binary: &Path,
+        args: &[String],
+        timeout_secs: u64,
+        cancellation: &CancellationToken,
+        stdout_cap: usize,
+    ) -> Result<BoundedProcessOutput, EncoderError> {
+        if cancellation.is_cancelled() {
+            return Err(EncoderError::Cancelled);
+        }
+        let binary_name = binary.file_name().map_or_else(
+            || binary.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let mut command = Command::new(binary);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn().map_err(|e| {
+            encode_failed(
+                format!(
+                    "failed to spawn {binary_name} binary {}: {e}",
+                    binary.display()
+                ),
+                false,
+            )
+        })?;
+        let mut stdout_task = child.stdout.take().map(|mut stdout| {
+            tokio::spawn(async move { drain_bounded_to_eof(&mut stdout, stdout_cap).await })
+        });
+        let mut stderr_task = child.stderr.take().map(|mut stderr| {
+            tokio::spawn(async move { drain_bounded_to_eof(&mut stderr, MAX_STDERR_BYTES).await })
+        });
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let status = loop {
+            if cancellation.is_cancelled() {
+                let _ = child.kill().await;
+                if let Some(task) = &mut stdout_task {
+                    let _ = task.await;
+                }
+                if let Some(task) = &mut stderr_task {
+                    let _ = task.await;
+                }
+                return Err(EncoderError::Cancelled);
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = child.kill().await;
+                    if let Some(task) = &mut stdout_task {
+                        let _ = task.await;
+                    }
+                    if let Some(task) = &mut stderr_task {
+                        let _ = task.await;
+                    }
+                    return Err(encode_failed(
+                        format!("waiting on {binary_name}: {e}"),
+                        true,
+                    ));
+                }
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill().await;
+                if let Some(task) = &mut stdout_task {
+                    let _ = task.await;
+                }
+                if let Some(task) = &mut stderr_task {
+                    let _ = task.await;
+                }
+                return Err(encode_failed(
+                    format!("{binary_name} timed out after {timeout_secs}s"),
+                    true,
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let stdout = match stdout_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let stderr = match stderr_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Ok(BoundedProcessOutput {
+            status,
+            stdout,
+            stderr,
+        })
     }
 }
 
@@ -1097,7 +1771,15 @@ mod tests {
     #[tokio::test]
     async fn rejects_missing_artifact_before_spawn() {
         let encoder = FfmpegVideoEncoder::new(MemStore::default(), project("proj-a"));
-        let frames = vec![crate::fake_ref("f", "0"), crate::fake_ref("f", "1")];
+        // PNG-typed refs (declared sizes pass the byte bounds) whose
+        // hashes were never stored, so the read itself must fail.
+        let frames = vec![crate::fake_ref("f", "0"), crate::fake_ref("f", "1")]
+            .into_iter()
+            .map(|mut r| {
+                r.media_type = "image/png".to_string();
+                r
+            })
+            .collect();
         let err = encoder
             .encode(encode_request(
                 frames,
@@ -1302,6 +1984,220 @@ mod tests {
         assert_eq!(silent.len(), 44 + 6);
     }
 
+    /// A frame/audio ref with an explicit media type and declared
+    /// size, without storing anything (rejections must happen before
+    /// any read, so an empty store proves the ordering).
+    fn typed_ref(media: &str, size: u64) -> ArtifactRef {
+        let mut artifact = crate::fake_ref("typed", &format!("{media}:{size}"));
+        artifact.media_type = media.to_string();
+        artifact.size_bytes = size;
+        artifact
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_dir_is_owner_only_and_unique() {
+        use std::os::unix::fs::MetadataExt;
+        let guard = make_temp_dir().unwrap();
+        let mode = std::fs::metadata(&guard.path).unwrap().mode() & 0o777;
+        assert_eq!(
+            mode,
+            0o700,
+            "temp dir {} must be owner-only",
+            guard.path.display()
+        );
+        let other = make_temp_dir().unwrap();
+        assert_ne!(guard.path, other.path);
+        assert_eq!(
+            std::fs::metadata(&other.path).unwrap().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn materialized_files_are_owner_only_0600() {
+        use std::os::unix::fs::MetadataExt;
+        let guard = make_temp_dir().unwrap();
+        let path = guard.path.join("frame_000000.png");
+        write_owner_only(&path, b"frame-bytes").await.unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        // create_new semantics: a second write to the same path fails
+        // instead of following/reusing the existing file.
+        assert!(write_owner_only(&path, b"again").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn drain_bounded_reads_to_eof_and_caps_retained() {
+        let total = 200_000u64;
+        let mut cursor = std::io::Cursor::new(vec![b'x'; total as usize]);
+        let retained = drain_bounded_to_eof(&mut cursor, 64 * 1024).await;
+        assert_eq!(retained.len(), 64 * 1024);
+        assert!(retained.iter().all(|&b| b == b'x'));
+        // Every byte was consumed to EOF (no early close / SIGPIPE),
+        // even though only 64 KiB was retained.
+        assert_eq!(cursor.position(), total);
+        let mut small = std::io::Cursor::new(vec![1u8, 2, 3]);
+        assert_eq!(
+            drain_bounded_to_eof(&mut small, 64 * 1024).await,
+            vec![1, 2, 3]
+        );
+        assert_eq!(small.position(), 3);
+    }
+
+    #[tokio::test]
+    async fn oversized_frame_rejected_before_any_read() {
+        let limits = EncoderLimits {
+            max_frame_bytes: 10,
+            ..EncoderLimits::default()
+        };
+        let encoder =
+            FfmpegVideoEncoder::new(MemStore::default(), project("proj-a")).with_limits(limits);
+        let mut request = encode_request(
+            vec![typed_ref("image/png", 11), typed_ref("image/png", 5)],
+            FrameRange::new(0, 2).unwrap(),
+            Fps::new(24).unwrap(),
+            profile(1080, 1920),
+        );
+        request.audio_mix = typed_ref("audio/wav", 5);
+        let err = encoder.encode(request).await.unwrap_err();
+        assert!(invalid_reason(&err).contains("max_frame_bytes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn oversized_audio_and_captions_rejected_before_any_read() {
+        // Audio over its bound.
+        let encoder = FfmpegVideoEncoder::new(MemStore::default(), project("proj-a")).with_limits(
+            EncoderLimits {
+                max_audio_bytes: 10,
+                ..EncoderLimits::default()
+            },
+        );
+        let mut request = encode_request(
+            vec![typed_ref("image/png", 5)],
+            FrameRange::new(0, 1).unwrap(),
+            Fps::new(24).unwrap(),
+            profile(1080, 1920),
+        );
+        request.audio_mix = typed_ref("audio/wav", 11);
+        let err = encoder.encode(request).await.unwrap_err();
+        assert!(invalid_reason(&err).contains("max_audio_bytes"), "{err}");
+
+        // Captions over their bound.
+        let encoder = FfmpegVideoEncoder::new(MemStore::default(), project("proj-a")).with_limits(
+            EncoderLimits {
+                max_captions_bytes: 10,
+                ..EncoderLimits::default()
+            },
+        );
+        let mut request = encode_request(
+            vec![typed_ref("image/png", 5)],
+            FrameRange::new(0, 1).unwrap(),
+            Fps::new(24).unwrap(),
+            profile(1080, 1920),
+        );
+        request.audio_mix = typed_ref("audio/wav", 5);
+        request.captions = Some(typed_ref("application/x-subrip", 11));
+        let err = encoder.encode(request).await.unwrap_err();
+        assert!(invalid_reason(&err).contains("max_captions_bytes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn oversized_aggregate_rejected_before_any_read() {
+        let encoder = FfmpegVideoEncoder::new(MemStore::default(), project("proj-a")).with_limits(
+            EncoderLimits {
+                max_total_input_bytes: 15,
+                ..EncoderLimits::default()
+            },
+        );
+        let mut request = encode_request(
+            vec![typed_ref("image/png", 10), typed_ref("image/png", 10)],
+            FrameRange::new(0, 2).unwrap(),
+            Fps::new(24).unwrap(),
+            profile(1080, 1920),
+        );
+        request.audio_mix = typed_ref("audio/wav", 10);
+        let err = encoder.encode(request).await.unwrap_err();
+        assert!(
+            invalid_reason(&err).contains("max_total_input_bytes"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mixed_frame_media_types_rejected_before_spawn() {
+        let encoder = FfmpegVideoEncoder::new(MemStore::default(), project("proj-a"));
+        let mut request = encode_request(
+            vec![typed_ref("image/png", 5), typed_ref("image/jpeg", 5)],
+            FrameRange::new(0, 2).unwrap(),
+            Fps::new(24).unwrap(),
+            profile(1080, 1920),
+        );
+        request.audio_mix = typed_ref("audio/wav", 5);
+        let err = encoder.encode(request).await.unwrap_err();
+        let reason = invalid_reason(&err);
+        assert!(reason.contains("mixed"), "{reason}");
+        assert!(reason.contains("image/jpeg"), "{reason}");
+        assert!(reason.contains("image/png"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn unsupported_frame_media_type_rejected_before_spawn() {
+        let encoder = FfmpegVideoEncoder::new(MemStore::default(), project("proj-a"));
+        let mut request = encode_request(
+            vec![typed_ref("application/octet-stream", 5)],
+            FrameRange::new(0, 1).unwrap(),
+            Fps::new(24).unwrap(),
+            profile(1080, 1920),
+        );
+        request.audio_mix = typed_ref("audio/wav", 5);
+        let err = encoder.encode(request).await.unwrap_err();
+        assert!(
+            invalid_reason(&err).contains("unsupported image media type"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn probe_json_parses_measured_video_and_audio() {
+        let json = r#"{
+            "streams": [
+                {
+                    "index": 0,
+                    "codec_name": "h264",
+                    "codec_type": "video",
+                    "width": 1080,
+                    "height": 1920,
+                    "avg_frame_rate": "24/1",
+                    "r_frame_rate": "24/1",
+                    "nb_frames": "72",
+                    "nb_read_frames": "72",
+                    "duration": "3.000000"
+                },
+                {
+                    "index": 1,
+                    "codec_name": "aac",
+                    "codec_type": "audio",
+                    "nb_read_frames": "141"
+                }
+            ],
+            "format": { "duration": "3.000000" }
+        }"#;
+        let measured = parse_probe_measurement(json);
+        assert_eq!(measured.video_width, Some(1080));
+        assert_eq!(measured.video_height, Some(1920));
+        assert_eq!(measured.video_frame_count, Some(72));
+        assert_eq!(measured.video_fps, Fps::new(24).ok());
+        assert_eq!(measured.audio_stream_count, 1);
+        assert_eq!(measured.format_duration_secs, Some(3.0));
+
+        let silent = parse_probe_measurement(
+            r#"{"streams":[{"codec_type":"video","width":540,"height":960,"nb_read_frames":"10","avg_frame_rate":"24/1"}],"format":{"duration":"0.416667"}}"#,
+        );
+        assert_eq!(silent.audio_stream_count, 0);
+        assert_eq!(silent.video_frame_count, Some(10));
+    }
+
     fn find_binary(name: &str) -> PathBuf {
         for candidate in [
             PathBuf::from(format!("/opt/homebrew/bin/{name}")),
@@ -1443,10 +2339,11 @@ mod tests {
             .await
             .unwrap();
 
-        let encoder = FfmpegVideoEncoder::with_ffmpeg_binary(
+        let encoder = FfmpegVideoEncoder::with_ffmpeg_and_ffprobe_binary(
             store.clone(),
             project_id.clone(),
             ffmpeg.clone(),
+            ffprobe.clone(),
         );
         let make_request = |key: &str, captions: Option<ArtifactRef>| RecordsEncodeRequest {
             request_key: RequestKey::new(key.to_string()).unwrap(),

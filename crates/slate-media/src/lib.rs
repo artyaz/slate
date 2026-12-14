@@ -12,9 +12,11 @@ use slate_domain::*;
 use slate_ports::*;
 
 pub use ffmpeg_encoder::{
-    build_ffmpeg_args, encode_pcm16_wav_mono, encode_sine_tone_wav, encode_solid_color_png,
-    sort_and_verify_frame_records, FfmpegVideoEncoder, RecordsEncodeRequest,
-    DEFAULT_ENCODE_TIMEOUT_SECS, MAX_ENCODE_TIMEOUT_SECS,
+    build_ffmpeg_args, build_ffprobe_args, encode_pcm16_wav_mono, encode_sine_tone_wav,
+    encode_solid_color_png, sort_and_verify_frame_records, EncoderLimits, FfmpegVideoEncoder,
+    RecordsEncodeRequest, DEFAULT_ENCODE_TIMEOUT_SECS, DEFAULT_MAX_AUDIO_BYTES,
+    DEFAULT_MAX_CAPTIONS_BYTES, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_MAX_TOTAL_INPUT_BYTES, DEFAULT_PROBE_TIMEOUT_SECS, MAX_ENCODE_TIMEOUT_SECS,
 };
 pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
 
