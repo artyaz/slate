@@ -1,0 +1,84 @@
+{
+  "key": "counterexample-premature-and-causeless",
+  "input": {
+    "kind": "story",
+    "premise": "The Last Drop: a cobalt bead rolls down a chute into a basin, and its arrival wakes a mechanical flower.",
+    "audience": "Viewers who should read the bead's arrival and the flower's response without dialogue.",
+    "canon": [
+      "proj:last-drop-world@1",
+      "set:workshop-chute@1",
+      "camera:vertical-9x16@1",
+      "motion-ltr@1",
+      "chute@2",
+      "basin@1",
+      "bead@3",
+      "flower@1"
+    ],
+    "fps": 24,
+    "frameCount": 360
+  },
+  "output": {
+    "canonUsed": [
+      "proj:last-drop-world@1",
+      "set:workshop-chute@1",
+      "camera:vertical-9x16@1",
+      "motion-ltr@1",
+      "chute@2",
+      "basin@1",
+      "bead@3",
+      "flower@1"
+    ],
+    "fps": 24,
+    "frameCount": 360,
+    "propLedger": {
+      "storyCriticalProps": [
+        "{\"id\":\"bead@3\",\"narrativeFunction\":\"Story-critical input whose arrival triggers the payoff.\",\"scale\":\"Small cobalt sphere, radius 0.13 scene units.\",\"firstAppearance\":0,\"placement\":\"Starts balanced above the chute; rests in the basin.\",\"ownership\":\"Pinned project asset bead@3.\",\"classification\":\"story-critical\",\"observedPresence\":\"Visible from frame 0; rolls left-to-right during [120,228), contacts the basin at 228, then rests.\",\"allowedStates\":[\"Balanced above the chute.\",\"bead rolls down the chute.\",\"bead rests in basin.\",\"Rolling left-to-right down the chute.\",\"Resting in the basin.\"]}",
+        "{\"id\":\"chute@2\",\"narrativeFunction\":\"Story-critical transfer path.\",\"scale\":\"1.6 scene units long; miniature bench-scale prop.\",\"firstAppearance\":0,\"placement\":\"Inclined across the bench.\",\"ownership\":\"Pinned project asset chute@2.\",\"classification\":\"story-critical\",\"observedPresence\":\"Visible from frame 0 through the cut.\",\"allowedStates\":[\"Fixed incline.\"]}",
+        "{\"id\":\"basin@1\",\"narrativeFunction\":\"Story-critical receiver for the bead.\",\"scale\":\"Miniature open basin.\",\"firstAppearance\":120,\"placement\":\"On the bench below the chute.\",\"ownership\":\"Pinned project asset basin@1.\",\"classification\":\"story-critical\",\"observedPresence\":\"Already visible in shot 1 at frame 60, before its recorded first appearance.\",\"allowedStates\":[\"Empty and stationary.\"]}",
+        "{\"id\":\"flower@1\",\"narrativeFunction\":\"Story-critical payoff object.\",\"scale\":\"Five-petal mechanical flower.\",\"firstAppearance\":0,\"placement\":\"On the bench right of the basin.\",\"ownership\":\"Pinned project asset flower@1.\",\"classification\":\"story-critical\",\"observedPresence\":\"Visible from frame 0; petals change in Shot 2.\",\"allowedStates\":[\"Petals closed.\",\"Petals open.\"]}"
+      ],
+      "backgroundDetails": [
+        "Workshop bench and key, fill, and rim lighting are set detail, not tracked story props."
+      ],
+      "stateTransitions": [
+        "{\"propId\":\"bead@3\",\"triggerFrame\":120,\"triggerBeat\":\"Gravity starts transfer -> bead rolls down the chute.\",\"cause\":\"Gravity starts transfer\",\"start\":120,\"end\":228,\"before\":\"Balanced above the chute.\",\"after\":\"Rolling left-to-right down the chute.\"}",
+        "{\"propId\":\"bead@3\",\"triggerFrame\":228,\"triggerBeat\":\"Basin contact -> bead rests in basin.\",\"cause\":\"Basin contact\",\"start\":228,\"end\":229,\"before\":\"Rolling left-to-right down the chute.\",\"after\":\"Resting in the basin.\"}",
+        "{\"propId\":\"flower@1\",\"triggerFrame\":180,\"triggerBeat\":\"Petals change from closed to open; no cause is recorded.\",\"cause\":\"\",\"start\":180,\"end\":181,\"before\":\"Petals closed.\",\"after\":\"Petals open.\"}"
+      ],
+      "continuityRules": [
+        "A prop must not appear before its recorded firstAppearance frame.",
+        "Every position or state change must have a recorded cause before its effect.",
+        "Defect: basin@1 appears at frame 60 before its recorded firstAppearance frame 120.",
+        "Defect: flower@1 changes state at frame 180 without a recorded cause."
+      ]
+    },
+    "pacing": [
+      {
+        "start": 0,
+        "end": 120,
+        "beat": "Opening shot shows the basin at frame 60 even though its ledger first appearance is frame 120; the flower also opens without a trigger."
+      },
+      {
+        "start": 120,
+        "end": 240,
+        "beat": "Bead moves into the basin."
+      },
+      {
+        "start": 240,
+        "end": 360,
+        "beat": "Hold final pose."
+      }
+    ]
+  },
+  "expected": "REJECT",
+  "failedRubricChecks": [
+    {
+      "id": "premature-appearance",
+      "why": "The basin is visible at frame 60, before its recorded first appearance at frame 120."
+    },
+    {
+      "id": "causeless-motion",
+      "why": "The flower changes from closed to open at frame 180 without a recorded cause."
+    }
+  ]
+}

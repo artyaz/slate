@@ -1,0 +1,69 @@
+{
+  "key": "explainer-gauge",
+  "input": {
+    "kind": "explainer",
+    "premise": "Input-to-Output Gauge: show that the incoming bead reaches the basin and triggers a clear one-segment indicator response.",
+    "audience": "First-time viewers who should understand input, transfer, contact, and changed output state at a glance.",
+    "canon": [
+      "proj:last-drop-world@1",
+      "set:workshop-chute@1",
+      "camera:vertical-9x16@1",
+      "motion-ltr@1",
+      "chute@2",
+      "basin@1",
+      "bead@3"
+    ],
+    "fps": 24,
+    "frameCount": 360
+  },
+  "output": {
+    "canonUsed": [
+      "proj:last-drop-world@1",
+      "set:workshop-chute@1",
+      "motion-ltr@1",
+      "chute@2",
+      "basin@1",
+      "bead@3"
+    ],
+    "fps": 24,
+    "frameCount": 360,
+    "propLedger": {
+      "storyCriticalProps": [
+        "{\"id\":\"bead@3\",\"narrativeFunction\":\"Story-critical input whose arrival initiates the demonstrable output change.\",\"scale\":\"Small cobalt sphere, radius 0.13 scene units.\",\"firstAppearance\":0,\"placement\":\"Starts balanced above the chute at [-0.82,0.62,0]; rests in the basin at [0.62,-0.56,0].\",\"ownership\":\"Pinned project asset bead@3.\",\"classification\":\"story-critical\",\"observedPresence\":\"Visible from frame 0; rolls left-to-right during [120,228), contacts the basin at 228, then rests.\",\"allowedStates\":[\"Balanced above the chute.\",\"bead rolls left-to-right down the chute.\",\"bead rests at [0.62,-0.56,0].\",\"Rolling left-to-right down the chute.\",\"Resting in the basin.\"]}",
+        "{\"id\":\"chute@2\",\"narrativeFunction\":\"Story-critical transfer path that makes the input's movement legible.\",\"scale\":\"1.6 scene units long; miniature bench-scale prop.\",\"firstAppearance\":0,\"placement\":\"Inclined left-to-right across the bench, from high left to low right above the basin.\",\"ownership\":\"Pinned project asset chute@2.\",\"classification\":\"story-critical\",\"observedPresence\":\"Visible from frame 0 through the cut.\",\"allowedStates\":[\"Fixed incline, descending left-to-right.\"]}",
+        "{\"id\":\"basin@1\",\"narrativeFunction\":\"Story-critical receiver and causal contact point between input and output.\",\"scale\":\"0.72 by 0.42 by 0.56 scene units; miniature receiver.\",\"firstAppearance\":0,\"placement\":\"On the bench below the chute's low right end.\",\"ownership\":\"Pinned project asset basin@1.\",\"classification\":\"story-critical\",\"observedPresence\":\"Visible from frame 0; empty through frame 227, holding the bead from frame 228 through frame 359.\",\"allowedStates\":[\"Empty and stationary.\",\"Holding bead; stationary.\"]}",
+        "{\"id\":\"local:gauge@1\",\"narrativeFunction\":\"Story-critical output that visibly reports the bead's successful arrival.\",\"scale\":\"One-segment gauge housing, 0.8 scene units wide; short-local asset.\",\"firstAppearance\":0,\"placement\":\"Short-local substitute for the flower, standing on its bench spot to the right of the basin.\",\"ownership\":\"Short-local override for this explainer only; initialized in Chunk 0 and absent from project canon.\",\"classification\":\"story-critical\",\"observedPresence\":\"Visible from frame 0; its single segment stays off through frame 239 and lights in Shot 3.\",\"allowedStates\":[\"Single segment off, matte gray.\",\"gauge segment changes from off matte gray to lit amber at frame 240; hold unchanged on [336,360).\",\"Single segment lit amber.\"]}"
+      ],
+      "backgroundDetails": [
+        "Workshop bench and key, fill, and rim lighting are set detail, not tracked story props."
+      ],
+      "stateTransitions": [
+        "{\"propId\":\"bead@3\",\"triggerFrame\":120,\"triggerBeat\":\"Gravity starts the transfer -> bead rolls left-to-right down the chute.\",\"cause\":\"Gravity starts the transfer\",\"start\":120,\"end\":228,\"before\":\"Balanced above the chute.\",\"after\":\"Rolling left-to-right down the chute.\"}",
+        "{\"propId\":\"bead@3\",\"triggerFrame\":228,\"triggerBeat\":\"Basin contact -> bead rests at [0.62,-0.56,0].\",\"cause\":\"Basin contact\",\"start\":228,\"end\":229,\"before\":\"Rolling left-to-right down the chute.\",\"after\":\"Resting in the basin.\"}",
+        "{\"propId\":\"basin@1\",\"triggerFrame\":228,\"triggerBeat\":\"Bead arrives in basin -> basin changes from empty to holding-bead at frame 228, then holds through frame 359.\",\"cause\":\"Bead arrives in basin\",\"start\":228,\"end\":360,\"before\":\"Empty and stationary.\",\"after\":\"Holding bead; stationary.\"}",
+        "{\"propId\":\"local:gauge@1\",\"triggerFrame\":228,\"triggerBeat\":\"Bead contacts basin at frame 228 -> gauge segment changes from off matte gray to lit amber at frame 240; hold unchanged on [336,360).\",\"cause\":\"Bead contacts basin at frame 228\",\"start\":240,\"end\":360,\"before\":\"Single segment off, matte gray.\",\"after\":\"Single segment lit amber.\"}"
+      ],
+      "continuityRules": [
+        "A prop must not appear before its recorded firstAppearance frame.",
+        "Every position or state change must have a recorded cause before its effect."
+      ]
+    },
+    "pacing": [
+      {
+        "start": 0,
+        "end": 120,
+        "beat": "Opening tableau: bead, chute, basin and short-local gauge with its single segment off."
+      },
+      {
+        "start": 120,
+        "end": 240,
+        "beat": "Bead transfers left-to-right and contacts the basin at frame 228; contact is the gauge's recorded trigger."
+      },
+      {
+        "start": 240,
+        "end": 360,
+        "beat": "Gauge segment lights amber after contact; hold the changed state unchanged on frames 336..=359."
+      }
+    ]
+  }
+}

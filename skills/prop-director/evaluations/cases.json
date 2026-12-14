@@ -1,0 +1,58 @@
+{
+  "package": "slate.prop-director@1.0.0",
+  "cases": [
+    {
+      "id": "story-bead-flower-payoff",
+      "example": "story-last-drop",
+      "expected": "accept",
+      "assertions": ["Each story-critical prop is an entry in storyCriticalProps with id, narrative function, scale, firstAppearance, placement, ownership, and allowed states", "basin contact at frame 228 causes the flower to open after frame 240", "distinguished background props and set details use backgroundDetails", "pacing covers [0,360) and the flower holds its open state through frame 359"]
+    },
+    {
+      "id": "explainer-bead-gauge-payoff",
+      "example": "explainer-gauge",
+      "expected": "accept",
+      "assertions": ["Each story-critical prop, including a short-local prop, is an entry in storyCriticalProps", "Chunk 0 initializes the short-local gauge without screen time", "stateTransitions records prop id, trigger, cause, and before-to-after state", "canonUsed is a subset of input canon and does not cite flower@1", "pacing covers [0,360) and the lit state holds through frame 359"]
+    },
+    {
+      "id": "reject-premature-and-causeless",
+      "example": "counterexample-premature-and-causeless",
+      "expected": "reject",
+      "assertions": ["fails premature-appearance because the receiver prop is visible at frame 60 before its recorded frame 120 introduction", "fails causeless-motion because a story-critical prop changes state at frame 180 without a recorded cause", "rejects before scored quality dimensions"]
+    },
+    {
+      "id": "reject-timeline-out-of-range",
+      "example": "story-last-drop",
+      "mutation": "Set the final pacing beat end to frameCount + 1.",
+      "expected": "reject",
+      "assertions": ["fails timeline-range", "rejects before scored quality dimensions"]
+    },
+    {
+      "id": "reject-insufficient-causal-timeline",
+      "example": "story-last-drop",
+      "mutation": "Set frameCount to 2 and scale the opening, cause, and payoff events.",
+      "expected": "reject",
+      "assertions": ["fails insufficient-causal-timeline because fewer than three distinct ordered frames cannot represent opening, cause, and payoff", "never places a point event at the exclusive end frameCount", "rejects before scored quality dimensions"]
+    },
+    {
+      "id": "accept-minimum-causal-timeline",
+      "example": "story-last-drop",
+      "mutation": "Set frameCount to 3 and event-aware scale the opening, cause, and payoff events.",
+      "expected": "accept",
+      "assertions": ["places opening, cause/contact, and payoff on distinct ordered frames 0, 1, and 2", "clamps every point event to [0,2]", "pacing remains contiguous across [0,3)"]
+    },
+    {
+      "id": "reject-missing-classification",
+      "example": "explainer-gauge",
+      "mutation": "Remove the classification from one storyCriticalProps entry.",
+      "expected": "reject",
+      "assertions": ["fails missing-classification for a generic prop entry", "rejects before scored quality dimensions"]
+    },
+    {
+      "id": "reject-canon-mutation",
+      "example": "explainer-gauge",
+      "mutation": "Treat local:gauge@1 as a project canon replacement for flower@1.",
+      "expected": "reject",
+      "assertions": ["fails canon-mutation", "rejects before scored quality dimensions"]
+    }
+  ]
+}
