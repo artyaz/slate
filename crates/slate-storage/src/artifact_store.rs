@@ -268,8 +268,13 @@ impl LocalArtifactStore {
         }
         #[cfg(not(unix))]
         {
+            // No inode identity is available, and mere existence proves
+            // nothing about ownership: report "not proven ours" so
+            // callers fail closed (never delete, never claim success)
+            // until the file content itself is loaded and compared
+            // against the requested grant.
             let _ = (dest, path_ino);
-            dest.exists()
+            false
         }
     }
 
@@ -291,12 +296,21 @@ impl LocalArtifactStore {
                 Err(e) => return Err(storage_err(e)),
             }
         }
+        // Still torn after the poll window: load_grant_file rejects it
+        // with an explicit torn-grant error (fail closed).
         Self::load_grant_file(dest)
     }
 
     /// Load and validate the durable grant file at `dest`.
     fn load_grant_file(dest: &Path) -> Result<ArtifactGrant, ArtifactStoreError> {
         let text = std::fs::read_to_string(dest).map_err(storage_err)?;
+        // Fail closed on a torn grant: a complete record always ends
+        // with its newline terminator, so a file without one is an
+        // unpublished or crashed claim and is never authoritative,
+        // even if the partial line happens to parse.
+        if Self::grant_text_is_torn(&text) {
+            return Err(storage_err("malformed grant file: torn grant"));
+        }
         let line = text.trim_end_matches(['\n', '\r']);
         if line.is_empty() {
             return Err(storage_err("malformed grant file: empty"));
@@ -360,7 +374,7 @@ impl LocalArtifactStore {
             }
         };
         if dest.exists() {
-            let existing = Self::load_grant_file(&dest)?;
+            let existing = Self::load_grant_file_waiting(&dest)?;
             return reconcile(&mut map, &existing);
         }
         if let Some(existing) = map.get(&key).cloned() {
@@ -418,7 +432,7 @@ impl LocalArtifactStore {
                 // A concurrent store published first: the durable grant
                 // wins. Load it and reconcile instead of overwriting.
                 let _ = std::fs::remove_file(&tmp_path);
-                let existing = Self::load_grant_file(&dest)?;
+                let existing = Self::load_grant_file_waiting(&dest)?;
                 return reconcile(&mut map, &existing);
             }
             Err(e) => {
@@ -469,10 +483,25 @@ impl LocalArtifactStore {
                             )));
                         }
                         drop(claimed);
+                        // On Unix, inode identity proves the path still
+                        // names our claimed file. On non-Unix there is
+                        // no inode proof and existence alone proves
+                        // nothing, so the content check below is the
+                        // authority: load, validate completeness, and
+                        // compare the durable grant exactly against the
+                        // requested grant before success or caching.
+                        #[cfg(unix)]
                         if !Self::dest_is_claim(&dest, path_ino) {
                             return Err(storage_err(
                                 "grant publish claim was lost before completion (fail closed)",
                             ));
+                        }
+                        match Self::load_grant_file_waiting(&dest) {
+                            Ok(existing) if existing == *grant => {}
+                            Ok(existing) => {
+                                return reconcile(&mut map, &existing);
+                            }
+                            Err(e) => return Err(e),
                         }
                         if let Ok(d) = std::fs::File::open(&dir) {
                             let _ = d.sync_all();
@@ -1091,6 +1120,39 @@ mod tests {
             reopened.read(&first, &auth_b).await,
             Err(ArtifactStoreError::Unauthorized { .. })
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn torn_grant_files_fail_closed() {
+        let dir = temp_dir("torn-grant");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let grant = ArtifactGrant {
+            project_id: ProjectId::new("proj-a".to_string()).unwrap(),
+            hash: ContentHash::new("a".repeat(64)).unwrap(),
+            run_id: None,
+            producing_stage: StageId::new("smoke".to_string()).unwrap(),
+        };
+        let (_gdir, dest) = store.grant_dest(&grant);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let enc = |s: &str| to_hex(s.as_bytes());
+        let complete = format!(
+            "{}\t{}\t{}\t{}\n",
+            enc(grant.project_id.as_str()),
+            enc(grant.hash.as_str()),
+            enc(""),
+            enc(grant.producing_stage.as_str())
+        );
+        // A complete record (with terminator) loads.
+        std::fs::write(&dest, &complete).unwrap();
+        assert_eq!(LocalArtifactStore::load_grant_file(&dest).unwrap(), grant);
+        // The same record without its trailing newline is torn and must
+        // be rejected, never accepted as authoritative.
+        std::fs::write(&dest, complete.trim_end_matches('\n')).unwrap();
+        assert!(LocalArtifactStore::load_grant_file(&dest).is_err());
+        // An empty claim file is torn too.
+        std::fs::write(&dest, "").unwrap();
+        assert!(LocalArtifactStore::load_grant_file(&dest).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

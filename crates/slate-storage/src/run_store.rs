@@ -516,22 +516,33 @@ impl LocalRunStore {
             .map_err(db_err)?;
         tx.execute_batch(SCHEMA_V1).map_err(db_err)?;
         // Upgrade pre-migration databases whose runs table lacks new columns.
-        for (column, ddl) in [
-            (
-                "created_at_ms",
-                "ALTER TABLE runs ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
-            ),
-            (
-                "overage_recorded",
-                "ALTER TABLE runs ADD COLUMN overage_recorded INTEGER NOT NULL DEFAULT 0",
-            ),
-        ] {
+        // Every statement below is a static literal with bound parameters.
+        {
             let mut stmt = tx
                 .prepare("SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = ?1")
                 .map_err(db_err)?;
-            let exists: i64 = stmt.query_row([column], |r| r.get(0)).map_err(db_err)?;
+            let exists: i64 = stmt
+                .query_row([&"created_at_ms"], |r| r.get(0))
+                .map_err(db_err)?;
             if exists == 0 {
-                tx.execute_batch(ddl).map_err(db_err)?;
+                tx.execute_batch(
+                    "ALTER TABLE runs ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+                )
+                .map_err(db_err)?;
+            }
+        }
+        {
+            let mut stmt = tx
+                .prepare("SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = ?1")
+                .map_err(db_err)?;
+            let exists: i64 = stmt
+                .query_row([&"overage_recorded"], |r| r.get(0))
+                .map_err(db_err)?;
+            if exists == 0 {
+                tx.execute_batch(
+                    "ALTER TABLE runs ADD COLUMN overage_recorded INTEGER NOT NULL DEFAULT 0",
+                )
+                .map_err(db_err)?;
             }
         }
         tx.execute(
@@ -640,12 +651,36 @@ impl LocalRunStore {
         }
     }
 
-    fn query_key_owner(
+    fn query_attempt_key_owner(
         conn: &rusqlite::Connection,
-        sql: &str,
         key: &RequestKey,
     ) -> Result<Option<RequestOwnership>, RunStoreError> {
-        let mut stmt = conn.prepare(sql).map_err(db_err)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT run_id, stage, subject, input_revision \
+                 FROM dispatch_attempts WHERE request_key = ?1 LIMIT 1",
+            )
+            .map_err(db_err)?;
+        Self::key_owner_from_stmt(&mut stmt, key)
+    }
+
+    fn query_completed_key_owner(
+        conn: &rusqlite::Connection,
+        key: &RequestKey,
+    ) -> Result<Option<RequestOwnership>, RunStoreError> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT run_id, stage, subject, input_revision \
+                 FROM completed_requests WHERE request_key = ?1",
+            )
+            .map_err(db_err)?;
+        Self::key_owner_from_stmt(&mut stmt, key)
+    }
+
+    fn key_owner_from_stmt(
+        stmt: &mut rusqlite::Statement<'_>,
+        key: &RequestKey,
+    ) -> Result<Option<RequestOwnership>, RunStoreError> {
         let row = stmt
             .query_row([key.as_str()], |r| {
                 Ok((
@@ -729,26 +764,32 @@ impl LocalRunStore {
         conn: &rusqlite::Connection,
         attempt_id: &AttemptId,
     ) -> Result<Option<SpendReservation>, RunStoreError> {
-        Self::load_reservation_by(conn, "attempt_id", attempt_id.as_str())
+        let mut stmt = conn
+            .prepare(
+                "SELECT reservation_id, request_key, attempt_id, run_id, stage, subject, \
+                 currency, reserved_minor, settled_minor, state FROM spend_reservations \
+                 WHERE attempt_id = ?1",
+            )
+            .map_err(db_err)?;
+        Self::reservation_from_stmt(&mut stmt, attempt_id.as_str())
     }
     fn load_reservation_by_id(
         conn: &rusqlite::Connection,
         reservation_id: &str,
     ) -> Result<Option<SpendReservation>, RunStoreError> {
-        Self::load_reservation_by(conn, "reservation_id", reservation_id)
+        let mut stmt = conn
+            .prepare(
+                "SELECT reservation_id, request_key, attempt_id, run_id, stage, subject, \
+                 currency, reserved_minor, settled_minor, state FROM spend_reservations \
+                 WHERE reservation_id = ?1",
+            )
+            .map_err(db_err)?;
+        Self::reservation_from_stmt(&mut stmt, reservation_id)
     }
-    fn load_reservation_by(
-        conn: &rusqlite::Connection,
-        column: &str,
+    fn reservation_from_stmt(
+        stmt: &mut rusqlite::Statement<'_>,
         value: &str,
     ) -> Result<Option<SpendReservation>, RunStoreError> {
-        // `column` is an internal literal, never caller input.
-        let sql = format!(
-            "SELECT reservation_id, request_key, attempt_id, run_id, stage, subject, \
-             currency, reserved_minor, settled_minor, state FROM spend_reservations \
-             WHERE {column} = ?1"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
         let row = stmt
             .query_row([value], |r| {
                 Ok((
@@ -1325,6 +1366,7 @@ impl ProjectCatalogStore for LocalRunStore {
                 && existing.fps == short.fps
                 && existing.target_duration_frames == short.target_duration_frames
                 && existing.pinned_directory_rev == short.pinned_directory_rev
+                && existing.created_at_ms == short.created_at_ms
             {
                 return Ok(existing);
             }
@@ -1824,20 +1866,10 @@ impl RunStore for LocalRunStore {
             .map_err(db_err)?;
         let mut existing_owner = Self::load_claim(&tx, key)?.map(|lease| lease.ownership);
         if existing_owner.is_none() {
-            existing_owner = Self::query_key_owner(
-                &tx,
-                "SELECT run_id, stage, subject, input_revision \
-                 FROM dispatch_attempts WHERE request_key = ?1 LIMIT 1",
-                key,
-            )?;
+            existing_owner = Self::query_attempt_key_owner(&tx, key)?;
         }
         if existing_owner.is_none() {
-            existing_owner = Self::query_key_owner(
-                &tx,
-                "SELECT run_id, stage, subject, input_revision \
-                 FROM completed_requests WHERE request_key = ?1",
-                key,
-            )?;
+            existing_owner = Self::query_completed_key_owner(&tx, key)?;
         }
         if let Some(existing) = &existing_owner {
             if *existing != *ownership {
@@ -2247,6 +2279,38 @@ impl RunStore for LocalRunStore {
             match row {
                 Ok((existing_key, enc)) => {
                     if existing_key == key.as_str() && decode_resolution(&enc)? == resolution {
+                        drop(stmt);
+                        // Heal attempts reconciled before their resolved
+                        // state was recorded on dispatch_attempts.
+                        if let Some(mut a) = Self::load_attempt_conn(&tx, attempt_id)? {
+                            let target_state = match &resolution {
+                                ReconciliationResolution::ConfirmedSuccess {
+                                    artifact_refs,
+                                    ..
+                                } => {
+                                    a.output_artifacts = artifact_refs.clone();
+                                    AttemptState::Succeeded
+                                }
+                                ReconciliationResolution::ConfirmedNotExecuted
+                                | ReconciliationResolution::ConfirmedFailed { .. } => {
+                                    AttemptState::Failed
+                                }
+                            };
+                            if a.state != target_state {
+                                a.state = target_state;
+                                tx.execute(
+                                    "UPDATE dispatch_attempts SET state_json = ?1, \
+                                     updated_at_ms = ?2 WHERE attempt_id = ?3",
+                                    rusqlite::params![
+                                        encode_attempt(&a),
+                                        u64_to_i64(now_ms(), "timestamp")?,
+                                        attempt_id.as_str()
+                                    ],
+                                )
+                                .map_err(db_err)?;
+                                tx.commit().map_err(db_err)?;
+                            }
+                        }
                         return Ok(ReconciliationRecord {
                             request_key: key.clone(),
                             attempt_id: attempt_id.clone(),
@@ -2354,6 +2418,21 @@ impl RunStore for LocalRunStore {
                     [key.as_str()],
                 )
                 .map_err(db_err)?;
+                // Record the confirmed resolution on the attempt itself so
+                // list_attempts never leaves it looking UnknownOutcome.
+                if let Some(mut a) = att.clone() {
+                    a.state = AttemptState::Failed;
+                    tx.execute(
+                        "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 \
+                         WHERE attempt_id = ?3",
+                        rusqlite::params![
+                            encode_attempt(&a),
+                            u64_to_i64(now_ms(), "timestamp")?,
+                            attempt_id.as_str()
+                        ],
+                    )
+                    .map_err(db_err)?;
+                }
             }
         }
         tx.commit().map_err(db_err)?;
@@ -2488,7 +2567,8 @@ impl RunStore for LocalRunStore {
             let reconciled_not_executed = {
                 let mut stmt = tx
                     .prepare(
-                        "SELECT resolution_enc FROM reconciliations                          WHERE attempt_id = ?1",
+                        "SELECT resolution_enc FROM reconciliations \
+                         WHERE attempt_id = ?1",
                     )
                     .map_err(db_err)?;
                 let row = stmt
@@ -4087,6 +4167,88 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, RunStoreError::CrossProjectReference { .. }),
+            "got {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn reconcile_not_executed_and_failed_mark_attempt_failed_after_reopen() {
+        for (tag, resolution) in [
+            (
+                "rec-list-notexec",
+                ReconciliationResolution::ConfirmedNotExecuted,
+            ),
+            (
+                "rec-list-failed",
+                ReconciliationResolution::ConfirmedFailed {
+                    error_code: "PROVIDER_ERROR".to_string(),
+                    actual_minor: None,
+                },
+            ),
+        ] {
+            let (store, path, lease, key) = dispatched_unknown(tag, 100).await;
+            let run_id = lease.ownership.run_id.clone();
+            let attempt_id = lease.attempt_id.clone();
+            store
+                .reconcile_unknown_attempt(&key, &attempt_id, resolution)
+                .await
+                .unwrap();
+            drop(store);
+            let reopened = LocalRunStore::open(&path).unwrap();
+            let attempts = reopened.list_attempts(&run_id, &key).await.unwrap();
+            assert_eq!(attempts.len(), 1, "tag {tag}");
+            assert_eq!(
+                attempts[0].state,
+                AttemptState::Failed,
+                "tag {tag}: reconciled attempt must not stay UnknownOutcome"
+            );
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn create_short_replay_with_different_created_at_conflicts() {
+        let path = temp_db("sla43-short-created");
+        let store = LocalRunStore::open(&path).unwrap();
+        let proj = ProjectId::new("proj-1".to_string()).unwrap();
+        store
+            .create_project(NewProject {
+                project_id: proj.clone(),
+                owner_id: "owner-1".to_string(),
+                title: "Mira".to_string(),
+                created_at_ms: 100,
+            })
+            .await
+            .unwrap();
+        store
+            .append_directory_revision(NewDirectoryRevision {
+                project_id: proj.clone(),
+                revision: Revision::new(1),
+                content_hash: hash_of('a'),
+                parent_revision: None,
+                created_at_ms: 101,
+            })
+            .await
+            .unwrap();
+        let short = |created_at_ms: u64| NewShort {
+            short_id: ShortId::new("short-a".to_string()).unwrap(),
+            project_id: proj.clone(),
+            kind: ShortKind::Story,
+            title: "A".to_string(),
+            fps: 24,
+            target_duration_frames: 360,
+            pinned_directory_rev: Revision::new(1),
+            created_at_ms,
+        };
+        store.create_short(short(103)).await.unwrap();
+        // Identical replay, including created_at_ms, succeeds.
+        let replay = store.create_short(short(103)).await.unwrap();
+        assert_eq!(replay.created_at_ms, 103);
+        // Same fields but a different created_at_ms is a conflict.
+        let err = store.create_short(short(104)).await.unwrap_err();
+        assert!(
+            matches!(err, RunStoreError::CatalogConflict { .. }),
             "got {err:?}"
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
