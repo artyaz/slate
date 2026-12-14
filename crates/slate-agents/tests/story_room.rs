@@ -1033,3 +1033,280 @@ fn failed_jsonl_import_commits_nothing() {
     assert!(store.import_jsonl(&raw).is_err());
     assert!(store.is_empty().expect("store readable"));
 }
+
+#[test]
+fn export_jsonl_orders_by_outline_version_and_round_trips() {
+    let reg = registry();
+    let snap = snapshot(&reg, &project("proj-last-drop"));
+    let store = StoryRoomStore::new();
+
+    // run-z saves first (v1), then run-a (v2): run_id order would put
+    // v2 before v1, version order must win in the export.
+    for run_id in ["run-z", "run-a"] {
+        let mut brief = narrative_brief();
+        brief.run_id = run(run_id);
+        let mut backend = recorded_narrative(&snap, last_drop_pitches(&snap), critic("pitch-b"));
+        run_story_room(&brief, &snap, &mut backend, &store).expect("seed run succeeds");
+    }
+    assert_eq!(store.len().expect("store readable"), 2);
+
+    let exported = store
+        .export_jsonl(&project("proj-last-drop"))
+        .expect("export");
+    let exported_runs: Vec<String> = exported
+        .lines()
+        .map(|line| {
+            let value: serde_json::Value = serde_json::from_str(line).expect("valid line");
+            value["run_id"].as_str().expect("run_id").to_string()
+        })
+        .collect();
+    assert_eq!(
+        exported_runs,
+        ["run-z", "run-a"],
+        "export must list versions in ascending outline_version order"
+    );
+
+    // The export always round-trips cleanly through import_jsonl.
+    let fresh = StoryRoomStore::new();
+    assert_eq!(fresh.import_jsonl(&exported).expect("clean import"), 2);
+    assert_eq!(
+        fresh
+            .get(
+                &project("proj-last-drop"),
+                &short("short-last-drop"),
+                &run("run-z")
+            )
+            .expect("v1 reloads")
+            .outline
+            .outline_version,
+        1
+    );
+    assert_eq!(
+        fresh
+            .get(
+                &project("proj-last-drop"),
+                &short("short-last-drop"),
+                &run("run-a")
+            )
+            .expect("v2 reloads")
+            .outline
+            .outline_version,
+        2
+    );
+}
+
+#[test]
+fn version_max_import_rejected_cleanly() {
+    let reg = registry();
+    let brief = narrative_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+    let mut backend = recorded_narrative(&snap, last_drop_pitches(&snap), critic("pitch-b"));
+    let seed = StoryRoomStore::new();
+    let good = run_story_room(&brief, &snap, &mut backend, &seed).expect("seed artifact");
+
+    let mut invalid = good.clone();
+    invalid.outline.outline_version = u64::MAX;
+    invalid.outline.finalize_content_hash();
+    invalid.finalize_content_hash();
+
+    let store = StoryRoomStore::new();
+    let err = store
+        .save(&invalid)
+        .expect_err("outline_version u64::MAX must be rejected by save");
+    assert!(
+        matches!(err, StoryRoomError::VersionExhausted { .. }),
+        "unexpected: {err}"
+    );
+    let line = serde_json::to_string(&invalid).expect("serialize");
+    let err = store
+        .import_jsonl(&format!("{line}\n"))
+        .expect_err("outline_version u64::MAX must be rejected by import");
+    assert!(
+        matches!(err, StoryRoomError::VersionExhausted { .. }),
+        "unexpected: {err}"
+    );
+    assert!(
+        store.is_empty().expect("store readable"),
+        "rejected MAX artifact must not be persisted"
+    );
+    let err = validate_global_outline(&brief, &invalid.outline)
+        .expect_err("outline_version u64::MAX must be rejected by validate_global_outline");
+    assert!(
+        matches!(err, StoryRoomError::VersionExhausted { .. }),
+        "unexpected: {err}"
+    );
+    // Allocation from an empty store is unaffected and checked.
+    assert_eq!(
+        store
+            .next_outline_version(&brief.project_id, &brief.short_id)
+            .expect("next version allocates"),
+        1
+    );
+}
+
+#[test]
+fn top_level_claim_shape_validated_like_beat_claims() {
+    let reg = registry();
+    let ebrief = explainer_brief();
+    let esnap = snapshot(&reg, &ebrief.project_id);
+    let mut backend = recorded_explainer(&esnap, explainer_pitches(&esnap));
+    let eseed = StoryRoomStore::new();
+    let good_explainer =
+        run_story_room(&ebrief, &esnap, &mut backend, &eseed).expect("explainer seed");
+
+    // Empty top-level claim text: citation support alone would pass
+    // (fact_id is valid), so only the shape helper can reject this.
+    let mut invalid = good_explainer.clone();
+    invalid.outline.claims[0].text = String::new();
+    invalid.outline.finalize_content_hash();
+    invalid.finalize_content_hash();
+    let err = validate_global_outline(&ebrief, &invalid.outline)
+        .expect_err("empty top-level claim text must be rejected");
+    assert!(
+        matches!(err, StoryRoomError::InvalidPitch { .. }),
+        "unexpected: {err}"
+    );
+    let store = StoryRoomStore::new();
+    assert!(store.save(&invalid).is_err());
+    let line = serde_json::to_string(&invalid).expect("serialize");
+    assert!(store.import_jsonl(&format!("{line}\n")).is_err());
+    assert!(store.is_empty().expect("store readable"));
+
+    // Multi-line top-level claim text is malformed shape too.
+    let mut invalid = good_explainer.clone();
+    invalid.outline.claims[0].text = "line one\nline two".to_string();
+    invalid.outline.finalize_content_hash();
+    invalid.finalize_content_hash();
+    assert!(validate_global_outline(&ebrief, &invalid.outline).is_err());
+
+    // Narrative top-level claim with empty text and no citation.
+    let brief = narrative_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+    let mut backend = recorded_narrative(&snap, last_drop_pitches(&snap), critic("pitch-b"));
+    let seed = StoryRoomStore::new();
+    let good = run_story_room(&brief, &snap, &mut backend, &seed).expect("narrative seed");
+    let mut invalid = good;
+    invalid.outline.claims = vec![ClaimCitation {
+        claim_id: "claim-empty".to_string(),
+        text: String::new(),
+        fact_id: None,
+    }];
+    invalid.outline.finalize_content_hash();
+    invalid.finalize_content_hash();
+    let store = StoryRoomStore::new();
+    let err = store
+        .save(&invalid)
+        .expect_err("empty narrative top-level claim must be rejected by save");
+    assert!(
+        matches!(err, StoryRoomError::InvalidPitch { .. }),
+        "unexpected: {err}"
+    );
+    assert!(store.is_empty().expect("store readable"));
+}
+
+#[test]
+fn writer_pitch_provenance_mismatch_rejected() {
+    let reg = registry();
+    let brief = narrative_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+
+    // Right skill_id, wrong version: validate_writer_pitch alone would
+    // accept this, exact pinned-ref provenance must reject it.
+    let mut pitches = last_drop_pitches(&snap);
+    pitches[1].writer_skill_ref.version = "9.9.9-foreign".to_string();
+    let mut backend = recorded_narrative(&snap, pitches, critic("pitch-b"));
+    let store = StoryRoomStore::new();
+    let err = run_story_room(&brief, &snap, &mut backend, &store)
+        .expect_err("writer pitch with foreign skill version must be rejected");
+    assert!(
+        matches!(err, StoryRoomError::InvalidPitch { ref reason } if reason.contains("does not match the exact pinned skill ref")),
+        "unexpected: {err}"
+    );
+    assert!(store.is_empty().expect("store readable"));
+
+    // Right skill_id and version, wrong content hash.
+    let mut pitches = last_drop_pitches(&snap);
+    pitches[0].writer_skill_ref.content_hash = format!("sha256:{}", "0".repeat(64));
+    let mut backend = recorded_narrative(&snap, pitches, critic("pitch-b"));
+    let store = StoryRoomStore::new();
+    let err = run_story_room(&brief, &snap, &mut backend, &store)
+        .expect_err("writer pitch with foreign skill hash must be rejected");
+    assert!(
+        matches!(err, StoryRoomError::InvalidPitch { .. }),
+        "unexpected: {err}"
+    );
+    assert!(store.is_empty().expect("store readable"));
+}
+
+#[test]
+fn rejected_alternatives_validation_in_store() {
+    let reg = registry();
+    let brief = narrative_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+    let mut backend = recorded_narrative(&snap, last_drop_pitches(&snap), critic("pitch-b"));
+    let seed = StoryRoomStore::new();
+    let good = run_story_room(&brief, &snap, &mut backend, &seed).expect("seed artifact");
+
+    let rehash = |artifact: &mut slate_agents::StoryRoomArtifact| {
+        artifact.outline.finalize_content_hash();
+        artifact.finalize_content_hash();
+    };
+    let assert_rejected = |mut invalid: slate_agents::StoryRoomArtifact, label: &str| {
+        rehash(&mut invalid);
+        let store = StoryRoomStore::new();
+        assert!(
+            store.save(&invalid).is_err(),
+            "{label} must be rejected by save"
+        );
+        let line = serde_json::to_string(&invalid).expect("serialize");
+        assert!(
+            store.import_jsonl(&format!("{line}\n")).is_err(),
+            "{label} must be rejected by import"
+        );
+        assert!(store.is_empty().expect("store readable"), "{label}");
+    };
+
+    // Selected pitch also recorded as rejected.
+    let mut invalid = good.clone();
+    invalid.rejected_alternatives[0].pitch_id = "pitch-b".to_string();
+    assert_rejected(invalid, "selected pitch as rejected alternative");
+
+    // Duplicate rejected pitch id.
+    let mut invalid = good.clone();
+    invalid.rejected_alternatives[1].pitch_id = invalid.rejected_alternatives[0].pitch_id.clone();
+    assert_rejected(invalid, "duplicate rejected pitch id");
+
+    // Empty summary / empty rejection reason.
+    let mut invalid = good.clone();
+    invalid.rejected_alternatives[0].summary = String::new();
+    assert_rejected(invalid, "empty rejected summary");
+    let mut invalid = good.clone();
+    invalid.rejected_alternatives[0].rejection_reason = "  ".to_string();
+    assert_rejected(invalid, "empty rejection reason");
+
+    // Rejected writer ref not exactly a pinned writer ref.
+    let mut invalid = good.clone();
+    invalid.rejected_alternatives[0].writer_skill_ref.version = "9.9.9-foreign".to_string();
+    assert_rejected(invalid, "unpinned rejected writer ref");
+
+    // Two rejected pitches claiming the same writer.
+    let mut invalid = good.clone();
+    invalid.rejected_alternatives[1].writer_skill_ref =
+        invalid.rejected_alternatives[0].writer_skill_ref.clone();
+    assert_rejected(invalid, "duplicate rejected writer");
+
+    // Missing coverage: one non-selected writer has no record (3 writer
+    // pins, only 1 rejected alternative instead of 2).
+    let mut invalid = good.clone();
+    invalid.rejected_alternatives.pop();
+    rehash(&mut invalid);
+    let store = StoryRoomStore::new();
+    let err = store
+        .save(&invalid)
+        .expect_err("uncovered non-selected writer must be rejected");
+    assert!(
+        matches!(err, StoryRoomError::MissingRejectedAlternative { .. }),
+        "unexpected: {err}"
+    );
+    assert!(store.is_empty().expect("store readable"));
+}

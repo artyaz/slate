@@ -140,6 +140,9 @@ pub enum StoryRoomError {
     VersionConflict {
         detail: String,
     },
+    VersionExhausted {
+        detail: String,
+    },
     ArtifactNotFound {
         detail: String,
     },
@@ -197,6 +200,7 @@ impl std::fmt::Display for StoryRoomError {
             Self::InvalidArtifact { reason } => write!(f, "invalid story-room artifact: {reason}"),
             Self::DuplicateArtifact { detail } => write!(f, "duplicate story-room artifact: {detail}"),
             Self::VersionConflict { detail } => write!(f, "outline version conflict: {detail}"),
+            Self::VersionExhausted { detail } => write!(f, "outline version exhausted: {detail}"),
             Self::ArtifactNotFound { detail } => write!(f, "story-room artifact not found: {detail}"),
             Self::StoreIo { path, reason } => write!(f, "cannot access {}: {reason}", path.display()),
             Self::LockPoisoned => write!(f, "story-room store lock poisoned"),
@@ -913,10 +917,21 @@ fn check_claim_shape(claim: &ClaimCitation) -> Result<(), StoryRoomError> {
     check_text(&claim.text, "claim text", |r| {
         StoryRoomError::InvalidPitch { reason: r }
     })?;
+    // Claims are single-line: identifiers and claim text must not span
+    // lines (check_text already rejects other control characters).
+    if claim.claim_id.contains('\n') || claim.claim_id.contains('\r') {
+        return invalid_pitch("claim_id must be single-line");
+    }
+    if claim.text.contains('\n') || claim.text.contains('\r') {
+        return invalid_pitch("claim text must be single-line");
+    }
     if let Some(fact_id) = &claim.fact_id {
         check_text(fact_id, "claim fact_id", |r| StoryRoomError::InvalidPitch {
             reason: r,
         })?;
+        if fact_id.contains('\n') || fact_id.contains('\r') {
+            return invalid_pitch("claim fact_id must be single-line");
+        }
     }
     Ok(())
 }
@@ -1126,6 +1141,11 @@ pub fn validate_global_outline(
     outline: &VersionedGlobalOutline,
 ) -> Result<(), StoryRoomError> {
     brief.validate()?;
+    if outline.outline_version == u64::MAX {
+        return Err(StoryRoomError::VersionExhausted {
+            detail: "outline_version u64::MAX leaves no successor version".into(),
+        });
+    }
     if outline.project_id != brief.project_id.as_str()
         || outline.short_id != brief.short_id.as_str()
         || outline.run_id != brief.run_id.as_str()
@@ -1262,6 +1282,11 @@ pub fn validate_global_outline(
                 });
             }
         }
+    }
+    // Top-level claims pass the exact same shape helper as beat claims
+    // (beat claims are shape-checked inside check_beat_structure).
+    for claim in &outline.claims {
+        check_claim_shape(claim)?;
     }
     // Unsupported claims: explainer claims must cite verified facts.
     let verified_ids = brief.verified_fact_ids();
@@ -1418,6 +1443,9 @@ pub fn run_story_room<B: StoryRoomBackend>(
     let mut pitches: Vec<WriterPitch> = Vec::new();
     let mut seen_pitch_ids: HashSet<String> = HashSet::new();
     for (skill_id, prompt) in WRITER_SKILL_IDS.iter().zip(prompts) {
+        // The exact pinned ref supplied in the StoryRoleRequest; the
+        // returned pitch must claim precisely this ID, version, and hash.
+        let expected_ref = PinnedSkillRefRecord::from_pinned(&packages[*skill_id].pinned_ref);
         let response = backend.run_role(request(
             StoryRoomStage::IndependentWriters,
             skill_id,
@@ -1433,6 +1461,12 @@ pub fn run_story_room<B: StoryRoomBackend>(
             }
         };
         validate_writer_pitch(&pitch, skill_id)?;
+        if pitch.writer_skill_ref != expected_ref {
+            return invalid_pitch(format!(
+                "pitch {} writer_skill_ref {:?} does not match the exact pinned skill ref {:?} supplied in its StoryRoleRequest",
+                pitch.pitch_id, pitch.writer_skill_ref, expected_ref
+            ));
+        }
         if !seen_pitch_ids.insert(pitch.pitch_id.clone()) {
             return Err(StoryRoomError::DuplicatePitchId {
                 pitch_id: pitch.pitch_id.clone(),
@@ -1595,6 +1629,11 @@ fn validate_artifact_for_store(artifact: &StoryRoomArtifact) -> Result<(), Story
             reason: "outline_version must be positive".into(),
         });
     }
+    if outline.outline_version == u64::MAX {
+        return Err(StoryRoomError::VersionExhausted {
+            detail: "outline_version u64::MAX leaves no successor version".into(),
+        });
+    }
     // Pinned skill refs: well-formed hashes, and the artifact-level set
     // must be exactly the outline-level set.
     for record in artifact
@@ -1670,17 +1709,38 @@ fn validate_artifact_for_store(artifact: &StoryRoomArtifact) -> Result<(), Story
             reason: format!("invalid critic score for selected pitch: {e}"),
         })?;
     // Rejected alternatives: well-formed, unique, never the winner.
+    let writer_pins: Vec<&PinnedSkillRefRecord> = artifact
+        .pinned_skill_refs
+        .iter()
+        .filter(|r| WRITER_SKILL_IDS.contains(&r.skill_id.as_str()))
+        .collect();
     let mut seen_rejected: HashSet<&str> = HashSet::new();
+    let mut seen_rejected_writers: HashSet<&PinnedSkillRefRecord> = HashSet::new();
     for rejected in &artifact.rejected_alternatives {
         check_text(&rejected.pitch_id, "rejected pitch_id", |r| {
             StoryRoomError::InvalidArtifact { reason: r }
         })?;
+        if rejected.pitch_id.contains('\n') || rejected.pitch_id.contains('\r') {
+            return Err(StoryRoomError::InvalidArtifact {
+                reason: "rejected pitch_id must be single-line".into(),
+            });
+        }
         check_text(&rejected.summary, "rejected summary", |r| {
             StoryRoomError::InvalidArtifact { reason: r }
         })?;
         check_text(&rejected.rejection_reason, "rejection reason", |r| {
             StoryRoomError::InvalidArtifact { reason: r }
         })?;
+        check_text(
+            &rejected.writer_skill_ref.skill_id,
+            "rejected writer skill_id",
+            |r| StoryRoomError::InvalidArtifact { reason: r },
+        )?;
+        check_text(
+            &rejected.writer_skill_ref.version,
+            "rejected writer skill version",
+            |r| StoryRoomError::InvalidArtifact { reason: r },
+        )?;
         rejected.writer_skill_ref.clone().into_pinned()?;
         if rejected.pitch_id == outline.selected_pitch_id {
             return Err(StoryRoomError::InvalidArtifact {
@@ -1693,6 +1753,48 @@ fn validate_artifact_for_store(artifact: &StoryRoomArtifact) -> Result<(), Story
         if !seen_rejected.insert(rejected.pitch_id.as_str()) {
             return Err(StoryRoomError::InvalidArtifact {
                 reason: format!("duplicate rejected alternative {}", rejected.pitch_id),
+            });
+        }
+        // Every rejected writer ref must be an exact pinned writer ref.
+        if !writer_pins.is_empty() && !writer_pins.contains(&&rejected.writer_skill_ref) {
+            return Err(StoryRoomError::InvalidArtifact {
+                reason: format!(
+                    "rejected pitch {} writer_skill_ref {:?} is not one of the pinned writer skill refs",
+                    rejected.pitch_id, rejected.writer_skill_ref
+                ),
+            });
+        }
+        if !seen_rejected_writers.insert(&rejected.writer_skill_ref) {
+            return Err(StoryRoomError::InvalidArtifact {
+                reason: format!(
+                    "duplicate rejected writer {} for pitch {}",
+                    rejected.writer_skill_ref.skill_id, rejected.pitch_id
+                ),
+            });
+        }
+    }
+    // With multiple pinned writers, rejected alternatives must cover
+    // every non-selected writer: exactly one writer pin (the selected
+    // pitch's writer) may remain uncovered.
+    if writer_pins.len() > 1 {
+        if artifact.rejected_alternatives.len() != writer_pins.len() - 1 {
+            return Err(StoryRoomError::MissingRejectedAlternative {
+                pitch_id: writer_pins
+                    .iter()
+                    .find(|pin| !seen_rejected_writers.contains(*pin))
+                    .map(|pin| pin.skill_id.clone())
+                    .unwrap_or_default(),
+            });
+        }
+        let uncovered = writer_pins
+            .iter()
+            .filter(|pin| !seen_rejected_writers.contains(*pin))
+            .count();
+        if uncovered != 1 {
+            return Err(StoryRoomError::InvalidArtifact {
+                reason: format!(
+                    "rejected alternatives must cover all but the selected writer; {uncovered} writer pins uncovered"
+                ),
             });
         }
     }
@@ -1782,7 +1884,15 @@ impl StoryRoomStore {
         short_id: &ShortId,
     ) -> Result<u64, StoryRoomError> {
         let map = self.lock()?;
-        Ok(Self::max_version_in(&map, project_id.as_str(), short_id.as_str()) + 1)
+        Self::max_version_in(&map, project_id.as_str(), short_id.as_str())
+            .checked_add(1)
+            .ok_or_else(|| StoryRoomError::VersionExhausted {
+                detail: format!(
+                    "no successor outline version for {}:{} at u64::MAX",
+                    project_id.as_str(),
+                    short_id.as_str()
+                ),
+            })
     }
     pub fn save(&self, artifact: &StoryRoomArtifact) -> Result<(), StoryRoomError> {
         validate_artifact_for_store(artifact)?;
@@ -1822,7 +1932,14 @@ impl StoryRoomStore {
             &map,
             &artifact.project_id.clone(),
             &artifact.short_id.clone(),
-        ) + 1;
+        )
+        .checked_add(1)
+        .ok_or_else(|| StoryRoomError::VersionExhausted {
+            detail: format!(
+                "no successor outline version for {}:{} at u64::MAX",
+                artifact.project_id, artifact.short_id
+            ),
+        })?;
         artifact.outline.outline_version = next;
         artifact.outline.finalize_content_hash();
         artifact.finalize_content_hash();
@@ -1873,8 +1990,30 @@ impl StoryRoomStore {
     }
     pub fn export_jsonl(&self, project_id: &ProjectId) -> Result<String, StoryRoomError> {
         let map = self.lock()?;
+        // Sort by version before run_id so each (project, short) lists
+        // its outlines in strictly ascending version order and the
+        // export always round-trips through import_jsonl (the map key
+        // orders by run_id first, which would interleave versions).
+        let mut artifacts: Vec<&StoryRoomArtifact> = map
+            .values()
+            .filter(|a| a.project_id == project_id.as_str())
+            .collect();
+        artifacts.sort_by(|a, b| {
+            (
+                a.project_id.as_str(),
+                a.short_id.as_str(),
+                a.outline.outline_version,
+                a.run_id.as_str(),
+            )
+                .cmp(&(
+                    b.project_id.as_str(),
+                    b.short_id.as_str(),
+                    b.outline.outline_version,
+                    b.run_id.as_str(),
+                ))
+        });
         let mut out = String::new();
-        for artifact in map.values().filter(|a| a.project_id == project_id.as_str()) {
+        for artifact in artifacts {
             let line =
                 serde_json::to_string(artifact).map_err(|e| StoryRoomError::InvalidArtifact {
                     reason: format!("cannot serialize artifact: {e}"),
