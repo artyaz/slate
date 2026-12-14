@@ -13,6 +13,7 @@ pub mod role_runner;
 pub mod skill_evaluation;
 pub mod skill_loader;
 pub mod skill_proposals;
+pub mod story_room;
 pub mod versioned_registry;
 
 pub use adk_runner::{
@@ -43,6 +44,16 @@ pub use skill_proposals::{
     CandidateReplayReport, CapabilityVerdict, IsolatedReplaySnapshot, ProposalError,
     ProposalExample, ProposalId, ProposalResult, ProposalStatus, RunSkillSnapshot, SkillProposal,
     SkillProposalDraft, SkillProposalStore,
+};
+pub use story_room::{
+    run_story_room, validate_global_outline, validate_writer_pitch, ClaimCitation,
+    CriticEvaluation, CriticScore, DirectorBriefOutput, LocalWriterOutlineHandoff, NarrativeFact,
+    OutlineBeat, PinnedSkillRefRecord, RecordedStoryRoomBackend, RejectedAlternative, ShortFormat,
+    StoryBrief, StoryRoleRequest, StoryRoleResponse, StoryRoomArtifact, StoryRoomBackend,
+    StoryRoomError, StoryRoomStage, StoryRoomStore, VerifiedFact, VersionedGlobalOutline,
+    WriterPitch, CRITIC_SKILL_ID, DIRECTOR_SKILL_ID, MAX_DURATION_SECONDS,
+    MAX_STORY_ROOM_JSON_DEPTH, MAX_STORY_ROOM_STORE_BYTES, REQUIRED_STORY_SKILL_IDS,
+    WRITER_SKILL_IDS,
 };
 pub use versioned_registry::{
     canonical_json_string, load_package_file, load_package_str, ActivePinConflict, RevisionKind,
