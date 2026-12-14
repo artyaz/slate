@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0",
+  "evaluationRef": "skills/pitch-critic/evaluations/rubric.json",
+  "dimensions": [
+    {"id": "clarity", "weight": 0.2, "scale": {"min": 1, "max": 5}, "anchors": {"1": "Causal premise and beats cannot be understood.", "2": "Major beat relationships or intended payoff remain ambiguous.", "3": "Premise, sequence, and payoff are understandable with some gaps.", "4": "Beat order, cause, and consequence read clearly throughout.", "5": "Every beat is immediately legible, causally exact, and easy to follow."}},
+    {"id": "originality", "weight": 0.2, "scale": {"min": 1, "max": 5}, "anchors": {"1": "Generic premise with no distinctive choice.", "2": "Familiar approach with a thin or interchangeable hook.", "3": "A recognizable, relevant angle with some distinctiveness.", "4": "Memorable visual or structural choices deepen the brief.", "5": "A fresh, specific idea that remains fully grounded in the brief and canon."}},
+    {"id": "visualStorytelling", "weight": 0.2, "scale": {"min": 1, "max": 5}, "anchors": {"1": "Key information depends on unsupported narration or is not visible.", "2": "Some filmable action, but important states or causal changes are hidden.", "3": "Most beats can be staged and the main change is visible.", "4": "Specific framing and action make the cause and payoff readable.", "5": "Every important fact is expressed in precise, compelling visual action."}},
+    {"id": "feasibility", "weight": 0.2, "scale": {"min": 1, "max": 5}, "anchors": {"1": "Cannot be made within the supplied duration, assets, or constraints.", "2": "Depends on unresolved production assumptions or substantial rework.", "3": "Achievable with some unspecified staging details.", "4": "Achievable with available assets and clear, economical staging.", "5": "Fully production-ready and fits duration, resources, and format precisely."}},
+    {"id": "continuity", "weight": 0.2, "scale": {"min": 1, "max": 5}, "anchors": {"1": "Multiple state, order, or canon contradictions.", "2": "Important transitions or references conflict or are missing.", "3": "Continuity is mostly consistent with repairable gaps.", "4": "States, timing, and canon references remain consistent.", "5": "Every transition preserves canon and makes state continuity unmistakable."}}
+  ],
+  "scoringThresholds": {
+    "minimumPerDimension": 3,
+    "minimumWeightedTotal": 4.0,
+    "scaleMaximum": 5,
+    "unconditionalPass": "Every hard gate passes, each dimension is at least 3, and weighted total is at least 4.0.",
+    "selectedWithConstraints": "At the revision limit, a fallback may be selected only when every hard gate passes; list concrete quality constraints and do not imply unconditional pass.",
+    "appliesAfter": "all hard-fail checks pass"
+  },
+  "hardFailChecks": [
+    {"id": "blind-review", "rule": "Only pitch-a, pitch-b, and pitch-c labels are present; no identity data may influence review or selection."},
+    {"id": "beat-level-evidence", "rule": "Material notes cite an exact beat interval or claim ID and give a concrete correction."},
+    {"id": "duration-ceiling", "rule": "Any candidate above 300 seconds is hard-gate rejected, excluded from scoring, and never selected."},
+    {"id": "canon-consistency", "rule": "Any candidate with an unresolved canon reference or a canon contradiction is hard-gate rejected, excluded from scoring, and never selected."},
+    {"id": "explainer-source-grounding", "rule": "Every factual claim in an explainer is grounded in sourceFacts or flagged with beat/claim evidence and remediation."},
+    {"id": "tie-break-determinism", "rule": "Exact total ties use configured dimension precedence, then lexicographically smallest pitch ID only if fully tied."},
+    {"id": "revision-limit", "rule": "At currentRevisionRound == maxRevisionRounds, no additional revision is requested; use a safe fallback or safe_stop_escalate."}
+  ],
+  "decision": "Apply the duration and canon checks to each candidate independently; reject individual failures and continue only with gate-safe candidates. Run all seven hard-fail behavior checks before quality scoring. The same check IDs and pass/fail values appear for every case. If an entire case short-circuits scoring after hard-fail rejection, mark qualityScoring as not-run-after-hard-fail and every score as not-scored. Otherwise compute each eligible candidate's weighted total as the sum of each integer score times its weight."
+}

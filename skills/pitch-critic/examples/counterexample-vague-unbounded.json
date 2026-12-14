@@ -1,0 +1,22 @@
+{
+  "key": "counterexample-vague-unbounded",
+  "input": {
+    "shortKind": "story", "brief": "Preserve the Last Drop canon; critique three blind candidates.",
+    "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"], "sourceFacts": [], "fps": 24, "frameCount": 360,
+    "tieBreakPrecedence": ["clarity", "originality", "visualStorytelling", "feasibility", "continuity"], "revisionLimit": {"maxRevisionRounds": "1", "currentRevisionRound": "1"},
+    "pitchA": {"pitchId": "pitch-a", "beats": [{"start": 0, "end": 360, "beat": "The bead travels to the basin and something happens."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"]},
+    "pitchB": {"pitchId": "pitch-b", "beats": [{"start": 0, "end": 360, "beat": "The bead travels to the basin and something happens."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"]},
+    "pitchC": {"pitchId": "pitch-c", "beats": [{"start": 0, "end": 360, "beat": "The bead travels to the basin and something happens."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"]}
+  },
+  "output": {
+    "status": "pass", "selectedPitchId": "pitch-a", "hardGateFailures": [], "scores": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored"}, "weightedTotal": "not-scored",
+    "candidateScores": {
+      "pitchA": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"},
+      "pitchB": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"},
+      "pitchC": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"}
+    },
+    "beatNotes": ["A good pitch; maybe improve the middle."], "unsupportedClaims": [], "revisionDirectives": ["Ask the writer who they are and let them revise for one more round."],
+    "directorDecision": {"decision": "I selected pitch-a because I recognize the writer as the strongest writer.", "rationale": "The pitches are promising and need more discussion.", "evidence": ["The whole pitch is strong."], "revisionDirectives": ["Ask the writer who they are and let them revise for one more round."], "escalationOwner": "none"},
+    "revisionLimit": {"maxRevisionRounds": "1", "currentRevisionRound": "1", "anotherRevisionAllowed": "true"}
+  }
+}

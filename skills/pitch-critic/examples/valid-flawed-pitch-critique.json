@@ -1,0 +1,33 @@
+{
+  "key": "valid-flawed-pitch-critique",
+  "input": {
+    "shortKind": "explainer",
+    "brief": "Explain the Last Drop gauge's visible response to bead contact in a 15-second explainer, using only provided facts.",
+    "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "local:gauge@1", "sound:contact-click@1", "sound:relay-tone@1"],
+    "sourceFacts": ["At frame 228 the bead contacts the basin and the contact click sounds.", "At frame 240 the gauge's single segment lights amber and stays lit through frame 359."],
+    "fps": 24,
+    "frameCount": 360,
+    "tieBreakPrecedence": ["clarity", "originality", "visualStorytelling", "feasibility", "continuity"],
+    "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "0"},
+    "pitchA": {"pitchId": "pitch-a", "beats": [{"start": 0, "end": 120, "beat": "Bead poised above chute; gauge segment off."}, {"start": 120, "end": 240, "beat": "Bead travels right-to-left and misses the basin; no contact click. Claim C1: the sensor measures bead mass and calculates a calibrated force value."}, {"start": 240, "end": 360, "beat": "Narrator says the gauge confirms an exact 4.2-newton reading, but no number appears."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "local:gauge@1", "sound:contact-click@1"]},
+    "pitchB": {"pitchId": "pitch-b", "beats": [{"start": 0, "end": 120, "beat": "Still wide: bead poised above chute and gauge segment off."}, {"start": 120, "end": 240, "beat": "Bead rolls left-to-right and clicks on basin contact at 228."}, {"start": 240, "end": 360, "beat": "At frame 240 the one gauge segment lights amber and remains lit through 359."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "local:gauge@1", "sound:contact-click@1", "sound:relay-tone@1"]},
+    "pitchC": {"pitchId": "pitch-c", "beats": [{"start": 0, "end": 360, "beat": "The bead and gauge make a surprising, beautiful moment."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "local:gauge@1"]}
+  },
+  "output": {
+    "status": "pass",
+    "selectedPitchId": "pitch-b",
+    "hardGateFailures": ["pitch-a beat [120,240): motion reverses against motion-ltr@1 and misses basin contact/click at frame 228; hard-gate reject before scoring."],
+    "scores": {"clarity": "5", "originality": "3", "visualStorytelling": "5", "feasibility": "5", "continuity": "5"},
+    "candidateScores": {
+      "pitchA": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"},
+      "pitchB": {"clarity": "5", "originality": "3", "visualStorytelling": "5", "feasibility": "5", "continuity": "5", "weightedTotal": "4.6"},
+      "pitchC": {"clarity": "1", "originality": "2", "visualStorytelling": "1", "feasibility": "3", "continuity": "2", "weightedTotal": "1.8"}
+    },
+    "weightedTotal": "4.6",
+    "beatNotes": ["pitch-a beat [120,240): right-to-left motion contradicts motion-ltr@1 and omits the frame-228 click; restore left-to-right travel and show contact.", "pitch-a beat [120,240), claim C1: sourceFacts do not support a sensor measuring bead mass or calculating force; remove the claim or add a pinned source.", "pitch-a beat [240,360): the asserted 4.2-newton reading has no source fact and no visible gauge value; remove it and depict the supported amber segment state.", "pitch-c beat [0,360): 'surprising, beautiful moment' gives no filmable action or causal staging; break it into arrival, contact, and indicator response beats."],
+    "unsupportedClaims": ["pitch-a; beat [120,240); claim C1: 'the sensor measures bead mass and calculates a calibrated force value'; remediation: provide a pinned authoritative source fact or delete/rephrase the claim to describe only visible contact.", "pitch-a; beat [240,360); claim C2: 'the gauge confirms an exact 4.2-newton reading'; remediation: provide a pinned source for the numeric reading and make it visibly legible, or remove it."],
+    "revisionDirectives": ["pitch-a: remove or source claims C1 and C2, restore left-to-right motion, and show the click at frame 228.", "pitch-c: specify the bead's path, contact, and gauge's amber response in timed beats."],
+    "directorDecision": {"decision": "Select pitch-b unconditionally.", "rationale": "Only pitch-b passes canon hard gates and communicates the source-supported visible cause and gauge response.", "evidence": ["pitch-b beat [120,240): left-to-right travel culminates in contact and click at frame 228.", "pitch-b beat [240,360): the single segment lights amber at frame 240 and stays lit through frame 359, matching sourceFacts."], "revisionDirectives": ["pitch-a: remove or source claims C1 and C2, restore left-to-right motion, and show contact/click at frame 228.", "pitch-c: stage the bead path, contact, and supported gauge response in timed beats."], "escalationOwner": "none"},
+    "revisionLimit": {"maxRevisionRounds": "2", "currentRevisionRound": "0", "anotherRevisionAllowed": "true"}
+  }
+}

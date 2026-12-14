@@ -1,0 +1,25 @@
+{
+  "key": "valid-revision-limit-safe-stop",
+  "input": {
+    "shortKind": "story", "brief": "Preserve the Last Drop canon and make bead contact cause the flower payoff in 15 seconds.",
+    "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"], "sourceFacts": [], "fps": 24, "frameCount": 360,
+    "tieBreakPrecedence": ["clarity", "originality", "visualStorytelling", "feasibility", "continuity"], "revisionLimit": {"maxRevisionRounds": "1", "currentRevisionRound": "1"},
+    "pitchA": {"pitchId": "pitch-a", "beats": [{"start": 0, "end": 360, "beat": "Bead rolls right-to-left, misses basin, then flower blooms for no visible reason."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"]},
+    "pitchB": {"pitchId": "pitch-b", "beats": [{"start": 0, "end": 120, "beat": "Bead poised; flower closed."}, {"start": 120, "end": 240, "beat": "Bead rolls left-to-right but jumps directly to basin; contact and click timing unspecified."}, {"start": 240, "end": 360, "beat": "Flower opens and holds."}], "durationSeconds": 15, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"]},
+    "pitchC": {"pitchId": "pitch-c", "beats": [{"start": 0, "end": 120, "beat": "Establish the workshop and closed flower."}, {"start": 120, "end": 228, "beat": "Show bead rolling continuously left-to-right down chute."}, {"start": 228, "end": 240, "beat": "Bead contacts basin and click sounds exactly at 228."}, {"start": 240, "end": 336, "beat": "Flower opens after contact."}, {"start": 336, "end": 360, "beat": "Hold bloom unchanged."}], "durationSeconds": 301, "canonRefs": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"]}
+  },
+  "output": {
+    "status": "safe_stop_escalate", "selectedPitchId": "none", "hardGateFailures": ["pitch-a beat [0,360): reverses motion-ltr@1 and misses basin contact.", "pitch-b beat [120,240): omits continuous path and exact frame-228 contact/click.", "pitch-c durationSeconds is 301, exceeding the 300-second hard ceiling."],
+    "scores": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored"},
+    "candidateScores": {
+      "pitchA": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"},
+      "pitchB": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"},
+      "pitchC": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"}
+    },
+    "weightedTotal": "not-scored",
+    "beatNotes": ["pitch-a beat [0,360): direction reversal contradicts motion-ltr@1, and the flower payoff lacks a causal contact.", "pitch-b beat [120,240): the jump hides the path and leaves canon-required contact timing unsupported.", "pitch-c beats [120,240), [228,240), [240,336), [336,360): strongest continuity, with path, contact, response, and hold explicitly sequenced."], "unsupportedClaims": [],
+    "revisionDirectives": [],
+    "directorDecision": {"decision": "Safe stop and escalate; no candidate clears all hard gates.", "rationale": "At the final allowed round, pitch-a and pitch-b contradict the motion/contact canon, while pitch-c exceeds the 300-second ceiling. No hard-gate-safe fallback exists, so no candidate is selected and no further revision is permitted.", "evidence": ["pitch-c durationSeconds is 301, above the 300-second ceiling.", "pitch-a beat [0,360) reverses motion and omits contact; pitch-b beat [120,240) skips the defined contact event."], "revisionDirectives": [], "escalationOwner": "Creative director"},
+    "revisionLimit": {"maxRevisionRounds": "1", "currentRevisionRound": "1", "anotherRevisionAllowed": "false"}
+  }
+}
