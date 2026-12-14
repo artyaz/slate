@@ -15,6 +15,7 @@
   "totalFrames": 360,
   "setup": {
     "setupId": "setup:last-drop-chunk0",
+    "revision": 1,
     "chunkId": "chunk:0",
     "kind": "setup",
     "timed": false,

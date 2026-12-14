@@ -43,7 +43,7 @@ case-folded similarity.
 | `projectId` | `proj:<slug>` | One project boundary, e.g. `proj:last-drop-world` |
 | `shortId` | `short:<slug>` | One short inside the project, e.g. `short:last-drop` |
 | `runId` | `run:<slug>` | One attempt at a specific short revision |
-| `setupId` | `setup:<slug>` | The Chunk 0 setup record; pinned references to it are `<setupId>@<revision>` exactly, matched by §8 step 13 |
+| `setupId` | `setup:<slug>` | The Chunk 0 setup record; pinned references to it are `<setupId>@<setup.revision>` exactly, matched by §8 step 13 |
 | `chunkId` | `chunk:0` (setup only); `chunk:<n>` with `n >= 1` (timed only) | Role-locked: `setup.chunkId` is exactly `chunk:0`, a timed chunk's `chunkId` is a nonzero `chunk:<n>` and must equal `chunk:<index>` (§8 step 11) |
 | `beatId` | `beat:<slug>` | One story beat; unique across the whole short |
 | `shotId` | `shot:<n>` | One shot on the timeline |
@@ -226,11 +226,15 @@ positive integer revision (`pinnedRef`: `name@<revision>`, e.g.
   exact input revisions it was derived from. A model attempt's
   `upstreamRefs` is required with at least one entry (schema-enforced).
   Any `setup:*` upstream reference MUST name the declared Chunk 0 setup
-  record exactly, as `"<setupId>@<revision>"` for a positive integer
-  revision: with `setup.setupId: "setup:last-drop-chunk0"` every setup
-  parent reference is `"setup:last-drop-chunk0@1"`, never a
-  similarly-prefixed id such as `"setup:last-drop@1"` (matched by exact
-  string equality, §8 step 13, `SETUP_REFERENCE_MISMATCH`).
+  record exactly, as `"<setupId>@<setup.revision>"` built from the
+  declared `setup.setupId` and the declared authoritative
+  `setup.revision` (a required positive integer): with
+  `setup.setupId: "setup:last-drop-chunk0"` and `setup.revision: 1`
+  every setup parent reference is `"setup:last-drop-chunk0@1"`, never a
+  similarly-prefixed id such as `"setup:last-drop@1"` and never a
+  different revision such as `"setup:last-drop-chunk0@999"` (matched by
+  exact string equality against the declared revision, §8 step 13,
+  `SETUP_REFERENCE_MISMATCH`).
 - Short-local overrides (`setup.localOverrides[]`) live only inside the
   short. Publishing a local entry upward creates a new directory
   revision for future runs; it never mutates the pinned revision
@@ -285,7 +289,7 @@ code, so every invalid bundle produces exactly one declared code:
 | 10 | `semantic-artifact-grant` | `ARTIFACT_GRANT_PROJECT_MISMATCH` | Every artifact `grantRef` equals `grant:<projectId>@<projectRevision>` (§2) |
 | 11 | `semantic-chunk-id-index` | `CHUNK_ID_INDEX_MISMATCH` | Every timed chunk's `chunkId` equals `chunk:<index>` exactly, for its `index >= 1` |
 | 12 | `semantic-revision-pins` | `REVISION_PIN_MISMATCH` | `projectRef` equals `"<projectId>@<projectRevision>"` and `shortRef` equals `"<shortId>@<shortRevision>"`; repeated pins `run.projectRef`/`run.shortRef` and `pinnedDirectory.projectRef` (with `pinnedDirectory.revision` vs `projectRevision`) equal the top-level pins exactly (§6) |
-| 13 | `semantic-setup-reference` | `SETUP_REFERENCE_MISMATCH` | Every `setup:*` upstream reference equals `"<setup.setupId>@<revision>"` for a positive integer revision, by exact string equality (§6) |
+| 13 | `semantic-setup-reference` | `SETUP_REFERENCE_MISMATCH` | Every `setup:*` upstream reference equals the exact declared `"<setup.setupId>@<setup.revision>"` by exact string equality (§6) |
 
 Two classification rules matter for the fixtures. First, the
 `TIMED_SETUP` classification matches the schema and this pipeline
@@ -353,14 +357,15 @@ pinned project (§6).
 
 Setup references deserve one precise statement: step 13 requires every
 `setup:*` entry in any `upstreamRefs` array (bundle, setup, timed
-chunks, model attempts, artifacts) to equal
-`"<setup.setupId>@<revision>"` for a positive integer revision, by
-exact string equality with the declared Chunk 0 record. With
-`setupId: "setup:last-drop-chunk0"` the only valid setup parent
-reference is of the form `"setup:last-drop-chunk0@1"`; a
-similarly-prefixed but different id such as `"setup:last-drop@1"`
-resolves nowhere and is rejected at step 13 with
-`SETUP_REFERENCE_MISMATCH` (§6).
+chunks, model attempts, artifacts) to equal the exact declared
+`"<setup.setupId>@<setup.revision>"`, by exact string equality with
+the declared Chunk 0 record and its authoritative `setup.revision`.
+With `setupId: "setup:last-drop-chunk0"` and `revision: 1` the only
+valid setup parent reference is `"setup:last-drop-chunk0@1"`; a
+similarly-prefixed but different id such as `"setup:last-drop@1"`, and
+the same id at any other revision such as
+`"setup:last-drop-chunk0@999"`, resolve nowhere and are rejected at
+step 13 with `SETUP_REFERENCE_MISMATCH` (§6).
 
 Nested timeline ranges deserve one precise statement: step 9 first
 requires the timed chunks to cover `[0, totalFrames)` exactly
@@ -436,8 +441,9 @@ field is required with `minItems: 1`); that `shot:3` mutated to
 `[360, 361)` inside chunk `chunk:2` `[120, 360)` is rejected at step 9
 with `TIMELINE_RANGE_OUT_OF_BOUNDS`; and that a setup parent reference
 `"setup:last-drop@1"` against declared
-`setupId: "setup:last-drop-chunk0"` is rejected at step 13 with
-`SETUP_REFERENCE_MISMATCH`. Schema validation of a bundle is
+`setupId: "setup:last-drop-chunk0"`, and a parent reference
+`"setup:last-drop-chunk0@999"` against declared `setup.revision: 1`,
+are each rejected at step 13 with `SETUP_REFERENCE_MISMATCH`. Schema validation of a bundle is
 the receiving stage's job at handoff time; the commands above prove
 the artifacts themselves are well-formed and behave as declared.
 

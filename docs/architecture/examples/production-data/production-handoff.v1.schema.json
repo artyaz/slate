@@ -216,6 +216,7 @@
       "description": "Chunk 0: untimed setup. It resolves cast, voices, sets, lighting anchors and prop states before dialogue is locked. It has NO time range: frameRange and any duration field are forbidden, screen time is zero, and zero speech or captions from setup belong in the edit.",
       "required": [
         "setupId",
+        "revision",
         "chunkId",
         "kind",
         "timed",
@@ -229,6 +230,7 @@
       "additionalProperties": false,
       "properties": {
         "setupId": { "$ref": "#/$defs/setupId" },
+        "revision": { "$ref": "#/$defs/revision" },
         "chunkId": {
           "type": "string",
           "const": "chunk:0",

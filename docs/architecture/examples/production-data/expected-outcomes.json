@@ -79,7 +79,7 @@
       "step": 13,
       "stage": "semantic-setup-reference",
       "errorCode": "SETUP_REFERENCE_MISMATCH",
-      "rule": "Every setup:* entry in any upstreamRefs array must equal <setup.setupId>@<revision> for a positive integer revision, by exact string equality with the declared Chunk 0 setupId (e.g. setup:last-drop-chunk0@1; setup:last-drop@1 resolves nowhere and is rejected here)."
+      "rule": "Every setup:* entry in any upstreamRefs array must equal the exact declared <setup.setupId>@<setup.revision> by exact string equality with the declared Chunk 0 record and its authoritative revision (e.g. setup:last-drop-chunk0@1 when setup.revision is 1; setup:last-drop@1 and setup:last-drop-chunk0@999 resolve nowhere and are rejected here)."
     }
   ],
   "cases": [
