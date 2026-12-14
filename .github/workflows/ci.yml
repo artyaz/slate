@@ -1,0 +1,76 @@
+# SLA-44: offline Rust checks on every proposed change.
+#
+# The default job runs the exact same entry point as local development
+# (`./scripts/ci-offline.sh`) so local and CI commands cannot drift apart.
+# It needs no model credentials: formatting, linting, offline workspace
+# tests, the slate-domain purity guard, the offline app smoke test (twice),
+# JSON fixture validation, and the standalone benchmark crate tests.
+#
+# Separation of concerns: tests requiring real media binaries (ffmpeg,
+# blender — the documented `real-media` feature gated behind `#[ignore]`)
+# or live model providers (`live-capped` mode, `--ignored`) are STRICTLY
+# EXCLUDED from this default PR/push job. They are manual-only; see the
+# `real-media-and-live-providers` stub job below (workflow_dispatch only,
+# and it runs nothing) and the README "Offline CI & Local Verification"
+# section.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - development
+  pull_request:
+    branches:
+      - main
+      - development
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-rust-checks:
+    name: Offline Rust checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Offline by construction: no model provider secrets are configured
+      # for this job, and SLATE_PROVIDER_API_KEY is intentionally absent.
+      SLATE_RUN_MODE: offline
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run offline Rust checks (same as local)
+        run: ./scripts/ci-offline.sh
+
+  # Manual-only stub documenting the separation above. This job never runs
+  # automatically on push/pull_request, and even on workflow_dispatch it
+  # executes no real-media or live-provider tests — those require local
+  # binaries (ffmpeg/blender) and provider credentials that CI must not
+  # hold by default. Run them manually on an appropriately equipped host.
+  real-media-and-live-providers:
+    name: Real-media / live-provider tests (manual only, excluded from default CI)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain the separation
+        run: |
+          echo "Real-media (ffmpeg/blender, 'real-media' feature, #[ignore]) and"
+          echo "live-provider (live-capped, --ignored) tests are intentionally"
+          echo "excluded from the default offline CI job."
+          echo "Run them manually only; see README 'Offline CI & Local Verification'."
