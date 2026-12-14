@@ -1,0 +1,29 @@
+{
+  "key": "story-last-drop",
+  "input": {
+    "kind": "story",
+    "premise": "The Last Drop: a cobalt bead rolls down a chute into a basin, and its arrival wakes a mechanical flower.",
+    "audience": "Viewers who enjoy concise, tactile visual stories; the cause and effect must read without dialogue.",
+    "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+    "fps": 24,
+    "frameCount": 360
+  },
+  "output": {
+    "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+    "fps": 24,
+    "frameCount": 360,
+    "shortDirection": {
+      "intent": "Make one small arrival feel consequential by showing the bead's journey and the flower's response in one wordless 15-second arc.",
+      "hook": "Open wide and still: the cobalt bead balances above the gray chute while the five-petal mechanical flower hangs closed; let the poised gap invite the question of what will happen.",
+      "payoff": "The bead travels left-to-right and contacts the basin at frame 228 with a synchronized click. After the cut at 240, all five amber petals open from 0° to 75°; hold the fully open, readable pose unchanged for frames 336–359.",
+      "metaphor": "A delivered drop becomes a tiny act of care: arrival at the basin is the visible cause that wakes the flower.",
+      "palette": ["cobalt bead #1E56D9", "matte-gray chute, basin, flower stem and hub #6E737B", "amber flower petals #E89B2D"],
+      "pacing": [
+        {"start": 0, "end": 120, "beat": "Locked opening tableau: bead poised above the chute; flower closed; establish the full path and leave a quiet anticipation."},
+        {"start": 120, "end": 240, "beat": "Hard cut at 120. Bead rolls continuously left-to-right down the chute and lands in the basin at 228; click exactly at contact, then let the landed bead read."},
+        {"start": 240, "end": 360, "beat": "Hard cut at 240 to the response. Five petals open from 0° to 75°; bloom chime plays before the final still hold at 336–359."}
+      ],
+      "constraints": ["Preserve all cited project canon and exact pinned revisions; never mutate the project directory.", "Bead x increases monotonically during transfer [120,228) and never reverses; it rests in the basin from frame 228 onward.", "Use hard cuts only at frames 120 and 240; maintain complete [0,360) coverage with no gaps or overlaps.", "Keep the whole left-to-right path visible in shot 2; camera stays locked within each shot.", "Flower stays closed through frame 239, opens only after basin contact, and remains visibly open through frame 359.", "Chunk 0 setup has zero screen time; do not add setup frames, speech, or captions."]
+    }
+  }
+}

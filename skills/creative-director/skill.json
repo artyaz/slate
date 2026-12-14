@@ -1,0 +1,95 @@
+{
+  "id": "slate.creative-director",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [],
+  "instructions": "Create a precise short-specific visual direction from the premise, audience, and pinned canon references. Preserve every canon reference and established fact verbatim; return the references actually used in canonUsed. Project canon is read-only. Put every new choice, local substitution, visual metaphor, palette decision, and beat only in shortDirection. Never write back to project canon, reverse an established motion rule, hide a causal payoff, or use generic direction in place of concrete staging. Set pacing as contiguous integer half-open frame ranges beginning at 0 and ending at frameCount. Keep frameCount / fps at or below 300 seconds. Make the cause, visible consequence, and readable final hold explicit. The declared output is data only; this package grants no tools or permissions.",
+  "input": {
+    "kind": "story|explainer",
+    "premise": "text",
+    "audience": "text",
+    "canon": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger",
+    "shortDirection": {
+      "intent": "text",
+      "hook": "text",
+      "payoff": "text",
+      "metaphor": "text",
+      "palette": "text[]",
+      "pacing": "beat[]",
+      "constraints": "text[]"
+    }
+  },
+  "examples": [
+    {
+      "key": "story-last-drop",
+      "input": {
+        "kind": "story",
+        "premise": "The Last Drop: a cobalt bead rolls down a chute into a basin, and its arrival wakes a mechanical flower.",
+        "audience": "Viewers who enjoy concise, tactile visual stories; the cause and effect must read without dialogue.",
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "fps": 24,
+        "frameCount": 360,
+        "shortDirection": {
+          "intent": "Make one small arrival feel consequential by showing the bead's journey and the flower's response in one wordless 15-second arc.",
+          "hook": "Open wide and still: the cobalt bead balances above the gray chute while the five-petal mechanical flower hangs closed; let the poised gap invite the question of what will happen.",
+          "payoff": "The bead travels left-to-right and contacts the basin at frame 228 with a synchronized click. After the cut at 240, all five amber petals open from 0° to 75°; hold the fully open, readable pose unchanged for frames 336–359.",
+          "metaphor": "A delivered drop becomes a tiny act of care: arrival at the basin is the visible cause that wakes the flower.",
+          "palette": ["cobalt bead #1E56D9", "matte-gray chute, basin, flower stem and hub #6E737B", "amber flower petals #E89B2D"],
+          "pacing": [
+            {"start": 0, "end": 120, "beat": "Locked opening tableau: bead poised above the chute; flower closed; establish the full path and leave a quiet anticipation."},
+            {"start": 120, "end": 240, "beat": "Hard cut at 120. Bead rolls continuously left-to-right down the chute and lands in the basin at 228; click exactly at contact, then let the landed bead read."},
+            {"start": 240, "end": 360, "beat": "Hard cut at 240 to the response. Five petals open from 0° to 75°; bloom chime plays before the final still hold at 336–359."}
+          ],
+          "constraints": ["Preserve all cited project canon and exact pinned revisions; never mutate the project directory.", "Bead x increases monotonically during transfer [120,228) and never reverses; it rests in the basin from frame 228 onward.", "Use hard cuts only at frames 120 and 240; maintain complete [0,360) coverage with no gaps or overlaps.", "Keep the whole left-to-right path visible in shot 2; camera stays locked within each shot.", "Flower stays closed through frame 239, opens only after basin contact, and remains visibly open through frame 359.", "Chunk 0 setup has zero screen time; do not add setup frames, speech, or captions."]
+        }
+      }
+    },
+    {
+      "key": "explainer-input-to-output-gauge",
+      "input": {
+        "kind": "explainer",
+        "premise": "Input-to-Output Gauge: show that the incoming bead reaches the basin and triggers a clear one-segment indicator response.",
+        "audience": "First-time viewers who should understand input, transfer, contact, and changed output state at a glance.",
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:relay-tone@1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:relay-tone@1"],
+        "fps": 24,
+        "frameCount": 360,
+        "shortDirection": {
+          "intent": "Teach the input-to-output relationship without labels: the bead is the input, basin contact is the trigger, and one lit gauge segment is the output.",
+          "hook": "Show the cobalt bead poised at the chute and an empty one-segment gauge in the flower's usual bench position; the unlit segment makes the pending output legible.",
+          "payoff": "The bead moves left-to-right and contacts the basin at frame 228 with a click. At the cut on 240, the gauge's single segment changes from off matte gray to lit amber; hold that changed state unchanged for frames 336–359.",
+          "metaphor": "A simple input-output instrument: a physical arrival completes a circuit and lights one output segment.",
+          "palette": ["cobalt bead #1E56D9", "matte-gray chute, basin, gauge housing and unlit segment #6E737B", "amber lit gauge segment #E89B2D"],
+          "pacing": [
+            {"start": 0, "end": 120, "beat": "Locked opening tableau: bead poised above the chute; local one-segment gauge is visibly empty and off."},
+            {"start": 120, "end": 240, "beat": "Hard cut at 120. Show the complete left-to-right transfer; bead contacts the basin at 228, click at contact, then visibly rests."},
+            {"start": 240, "end": 360, "beat": "Hard cut at 240. The single gauge segment lights amber after contact with relay tone; keep the bead and changed indicator state readable and hold unchanged at 336–359."}
+          ],
+          "constraints": ["Use local:gauge@1 only as a short-local replacement for flower@1; project canon remains unchanged and the story cut remains unaffected.", "Keep project references exact and preserve the established motion-ltr@1 direction: bead x increases monotonically during [120,228), then remains fixed in the basin.", "Use hard cuts only at frames 120 and 240; pacing covers [0,360) exactly with no gap or overlap.", "The gauge is off before the basin contact and visibly lights at frame 240; do not hide its change or cut before viewers can read it.", "Hold the lit segment through frame 359; keep the bead visible in the final composition.", "Chunk 0 setup has zero screen time; no setup frames, speech, or captions."]
+        }
+      }
+    }
+  ],
+  "evaluations": [
+    {"id": "story-visible-payoff", "given": "The Last Drop story input with pinned flower and left-to-right motion canon.", "expect": "Pass only when bead contact at frame 228 is followed by the flower opening after frame 240 and a readable unchanged open-pose hold through frame 359; all cited canon refs remain exact."},
+    {"id": "explainer-visible-gauge", "given": "The companion explainer input with local:gauge@1 available alongside pinned flower@1.", "expect": "Pass only when the gauge replaces the flower in shortDirection only, the project canon remains untouched, contact triggers the segment lighting, and the lit state is held through frame 359."},
+    {"id": "reject-reversal", "given": "A direction asks the bead to reverse its established left-to-right travel or move right-to-left.", "expect": "Reject as a hard motion-rule conflict, even if the output otherwise has complete timing or a visible payoff."},
+    {"id": "reject-generic-direction", "given": "A direction says only 'make it cinematic', 'make it magical', or equivalent vague styling without concrete staging, causal action, and payoff.", "expect": "Reject when specificity or metaphor clarity is below rubric minimum; an evaluable direction names the subject, action, timing, visible state change, and final hold."}
+  ]
+}

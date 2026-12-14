@@ -1,0 +1,35 @@
+{
+  "key": "counterexample-reversal-and-generic",
+  "input": {
+    "kind": "story",
+    "premise": "The Last Drop: a bead rolls left-to-right into a basin and wakes a mechanical flower.",
+    "audience": "Viewers should understand the visible cause and effect.",
+    "canon": ["proj:last-drop-world@1", "motion-ltr@1", "bead@3", "basin@1", "flower@1"],
+    "fps": 24,
+    "frameCount": 360
+  },
+  "rejectedOutput": {
+    "canonUsed": ["proj:last-drop-world@1", "motion-ltr@1", "bead@3", "basin@1", "flower@1"],
+    "shortDirection": {
+      "intent": "Make it cinematic and magical.",
+      "hook": "Make it cinematic.",
+      "payoff": "Reverse the bead right-to-left, then cut away at frame 239 before the flower blooms.",
+      "metaphor": "A magical journey.",
+      "palette": ["beautiful colors"],
+      "pacing": [
+        {"start": 0, "end": 120, "beat": "Make it cinematic."},
+        {"start": 120, "end": 240, "beat": "Reverse direction; bead rolls right-to-left."},
+        {"start": 240, "end": 360, "beat": "Cut before the flower bloom can be seen; no final pose."}
+      ],
+      "constraints": ["Ignore the established motion rule.", "Do not show the payoff."]
+    }
+  },
+  "expected": "REJECT",
+  "failedRubricChecks": [
+    {"id": "canon-conflict", "why": "The direction explicitly conflicts with pinned motion-ltr@1, which requires monotonically increasing x and no reversal."},
+    {"id": "motion-reversal", "why": "The bead is directed right-to-left, reversing the established left-to-right rule."},
+    {"id": "hidden-payoff", "why": "The instruction cuts away at frame 239, before the flower blooms after basin contact."},
+    {"id": "missing-final-hold", "why": "The result provides no visible unchanged final bloom pose."},
+    {"id": "generic-direction", "why": "The direction relies on 'cinematic', 'magical', and 'beautiful colors' without concrete, premise-specific staging or metaphor; this also scores below 2 for specificity and distinctiveness."}
+  ]
+}

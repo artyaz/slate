@@ -1,0 +1,35 @@
+{
+  "package": "slate.creative-director@1.0.0",
+  "cases": [
+    {
+      "id": "story-visible-payoff",
+      "example": "story-last-drop",
+      "expected": "accept",
+      "assertions": ["motion-ltr preserved", "contact occurs at frame 228", "flower opens after contact", "pacing covers [0,360) contiguously", "open pose held unchanged through frame 359"]
+    },
+    {
+      "id": "explainer-visible-gauge",
+      "example": "explainer-gauge",
+      "expected": "accept",
+      "assertions": ["local:gauge@1 is short-local only", "flower@1 remains in input canon and project canon is not mutated", "contact at frame 228 causes gauge segment to light at frame 240", "lit state is visibly held through frame 359", "pacing covers [0,360) contiguously"]
+    },
+    {
+      "id": "reject-reversal",
+      "counterexample": "counterexample-reversal-and-generic",
+      "expected": "reject",
+      "assertions": ["fails canon-conflict", "fails motion-reversal", "fail closed before accepting direction"]
+    },
+    {
+      "id": "reject-generic-direction",
+      "counterexample": "counterexample-reversal-and-generic",
+      "expected": "reject",
+      "assertions": ["fails generic-direction", "distinctiveness-vs-generic-direction score is below 2", "specificity score is below 2"]
+    },
+    {
+      "id": "reject-cut-before-bloom",
+      "counterexample": "counterexample-reversal-and-generic",
+      "expected": "reject",
+      "assertions": ["fails hidden-payoff", "fails missing-final-hold", "a timeline that covers frames does not excuse an unseen payoff"]
+    }
+  ]
+}
