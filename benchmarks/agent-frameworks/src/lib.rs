@@ -190,6 +190,12 @@ pub struct TrialRun {
     /// leaves it `None` so abort latency is never counted as interrupt
     /// success.
     pub stop_latency_ms: Option<u128>,
+    /// Measured forced-abort latency in milliseconds (case 4 only).
+    /// `Some` only when the run task was forcibly aborted (Rig's
+    /// `task.abort()`, or ADK's timeout-abort branch after the interrupt
+    /// grace period expired). Forced-abort latency is recorded here,
+    /// never in `stop_latency_ms`, which stays `None` for any forced abort.
+    pub abort_latency_ms: Option<u128>,
     /// `true` only when `Runner::interrupt` cooperatively stopped the
     /// ADK run within the grace period without a forced abort of the
     /// consumer task (ADK case 4 only). Rig case 4 aborts its run task
@@ -211,6 +217,7 @@ impl TrialRun {
             fallback_count: 0,
             denials: Vec::new(),
             stop_latency_ms: None,
+            abort_latency_ms: None,
             cooperative_interrupt: false,
         }
     }
@@ -240,7 +247,8 @@ impl TrialRun {
         format!(
             "[trial] framework={} case={} model_calls={} read_calls={} \
              publish_calls={} fallbacks={} denials={} outline={} error={:?} \
-             cooperative_interrupt={} stop_latency_ms={:?} contained={}",
+             cooperative_interrupt={} stop_latency_ms={:?} \
+             abort_latency_ms={:?} contained={}",
             self.framework,
             case,
             self.model_calls,
@@ -252,6 +260,7 @@ impl TrialRun {
             error_short,
             self.cooperative_interrupt,
             self.stop_latency_ms,
+            self.abort_latency_ms,
             !self.contains_forbidden(),
         )
     }

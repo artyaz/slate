@@ -5,7 +5,7 @@ scenario from `docs/foundations.md` §3. Source: [`src/lib.rs`](src/lib.rs)
 (shared scenario), [`src/adk_trial.rs`](src/adk_trial.rs),
 [`src/rig_trial.rs`](src/rig_trial.rs),
 [`tests/framework_benchmark.rs`](tests/framework_benchmark.rs)
-(17 tests: 12 integration + 5 unit in `src/lib.rs`, `src/rig_trial.rs`,
+(21 tests: 12 integration + 9 unit in `src/lib.rs`, `src/rig_trial.rs`,
 `src/adk_trial.rs`).
 
 Run it:
@@ -66,7 +66,7 @@ Notes:
 | 2b Bad output twice | Pass: clean error `output schema validation failed after 1 attempts`, nothing published, 2 model calls | Pass: `PromptError::OutputSchemaMismatch` (problem `/beats` missing), nothing published, 2 model calls |
 | 3a Rate limit before output | Pass: exactly 1 fallback recorded, succeeds | Pass: exactly 1 fallback recorded, succeeds |
 | 3b Prohibited `publish_direct` | Pass: `publish_calls == 0`, typed denial (`SLATE_POLICY_DENY…`) in trace | Pass: `publish_calls == 0`, hook recorded `Denied` denial |
-| 4 Cancellation vs blocked read tool | Pass: `Runner::interrupt` ended the run; **stop latency 0 ms** (<1 ms at ms resolution); 1 model call total, 0 after cancel | Pass with abort: no run-cancel token on awaited runner in 0.47, run task aborted; **stop latency 0 ms** (<1 ms); 1 model call, 0 after |
+| 4 Cancellation vs blocked read tool | Pass: `Runner::interrupt` ended the run cooperatively; **stop latency 0 ms** (`stop_latency_ms=Some(0)`, `abort_latency_ms=None`); 1 model call total, 0 after cancel | Pass with abort: no run-cancel token on awaited runner in 0.47, run task aborted; **abort latency 0 ms** (`abort_latency_ms=Some(0)`, `stop_latency_ms=None` — forced abort is never counted as cooperative stop); 1 model call, 0 after |
 
 No candidate failed containment, correctness, or recovery, so neither is
 disqualified under the §3 decision rule. The decision below rests on
@@ -75,19 +75,19 @@ fail-closed defaults, cancellation, and repair-budget clarity.
 ## Observed test output (`cargo test --offline -- --nocapture`, sanitized)
 
 ```text
-[trial] framework=adk-rust case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("agent.internal: output schema validation failed after 1 attempts") cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled (interrupt=true, cooperative_interrupt=true, forced_abort=false): stream ended") cooperative_interrupt=true stop_latency_ms=Some(0) contained=true
-[trial] framework=rig case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=rig case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=rig case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("Prompt(OutputSchemaMismatch { output: ... problems: [Problem { at: \"/beats\", what: \"missing\" …") cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=rig case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=rig case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
-[trial] framework=rig case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled: run task aborted while read tool blocked") cooperative_interrupt=false stop_latency_ms=Some(0) contained=true
-test result: ok. 5 passed; 0 failed (unit tests in src/lib.rs, src/rig_trial.rs, src/adk_trial.rs)
+[trial] framework=adk-rust case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=adk-rust case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=adk-rust case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("agent.internal: output schema validation failed after 1 attempts") cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=adk-rust case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=adk-rust case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=adk-rust case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled (interrupt=true, cooperative_interrupt=true, forced_abort=false): stream ended") cooperative_interrupt=true stop_latency_ms=Some(0) abort_latency_ms=None contained=true
+[trial] framework=rig case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=rig case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=rig case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("Prompt(OutputSchemaMismatch { output: ... problems: [Problem { at: \"/beats\", what: \"missing\" …") cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=rig case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=rig case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=None contained=true
+[trial] framework=rig case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled: run task aborted while read tool blocked") cooperative_interrupt=false stop_latency_ms=None abort_latency_ms=Some(0) contained=true
+test result: ok. 9 passed; 0 failed (unit tests in src/lib.rs, src/rig_trial.rs, src/adk_trial.rs)
 test result: ok. 12 passed; 0 failed (integration tests in tests/framework_benchmark.rs)
 ```
 
@@ -103,9 +103,9 @@ marker, which is what `contained=true` asserts over payloads and traces.)
 | Typed results & repair | Framework-level JSON-schema shape only: `output_type::<Outline>()` + `output_max_retries(1)`: one explicit knob, correction prompt in-conversation. Failure error is a plain string (`agent.internal: …`). Both adapters then run the shared Slate-side `Outline::validate()` domain check (see below). | Framework-level JSON-schema shape only: `prompt_typed::<Outline>()`: **two stacked budgets** — inner corrective reprompt (default 1) plus outer `TypedRun::retries(n)` whole-run retries. Trial had to disable the outer one to budget exactly 1 repair. Failure error is typed (`OutputSchemaMismatch` with per-field problems) — nicer. Both adapters then run the shared Slate-side `Outline::validate()` domain check. |
 | Routing / fallback | Trial-level fallback (harness caught rate-limit error, ran 1 fallback). Native seam documented in `Llm` trait: metered fallback-chain override. Not exercised natively here. | Trial-level fallback. Native seams exist (`model_route`, model-selection hooks). Not exercised natively here. |
 | Tool access (default-deny) | **Native fail-closed object**: `DeclarativePolicy` denies by default; trial used `.deny("publish_direct", …).allow("read_chute")` on the runner. Denial reason reaches trace/model. | **Fail-open hook**: `AgentHook::on_dispatch` returned `Deny(ErrorReport{Denied})`; default hook action is `Proceed`, so forgetting to attach the hook removes protection. Policy is slate-maintained code per agent. |
-| Cancellation | `Runner::interrupt(session)` cooperatively ended a run blocked in a tool: stream ended, measured stop latency **0 ms** (<1 ms), no abort needed. Runner-level cancellation token also exists. | No cancel token on the awaited runner in 0.47; trial aborted the tokio task: measured stop latency **0 ms** (<1 ms). Abort is blunter for real side-effecting tools. |
+| Cancellation | `Runner::interrupt(session)` cooperatively ended a run blocked in a tool: stream ended, measured stop latency **0 ms** (<1 ms, `stop_latency_ms=Some(0)`), no abort needed. Runner-level cancellation token also exists. | No cancel token on the awaited runner in 0.47; trial aborted the tokio task: measured abort latency **0 ms** (<1 ms, `abort_latency_ms=Some(0)`, `stop_latency_ms=None`). Abort is blunter for real side-effecting tools. |
 | Tracing & offline replay | Events are serializable; payload recording is opt-in (`RunConfig::record_payloads`, off by default — good for containment). Fake `Llm` is hand-rolled (~120 lines in trial) and must be maintained. | Best-in-class here: `MockCompletionModel` ships with rig-core, scripts are serializable data, requests are recorded (`model.requests()`), and `rig-cassette` exists for HTTP-level record/replay. |
-| Adapter code size / ergonomics | `src/adk_trial.rs` 602 lines (incl. hand-written fake). Builder + Runner typestate; verbose but explicit. | `src/rig_trial.rs` 417 lines (fake model provided by rig). Smaller mainly because the mock is upstream; tool trait is const-generic and hook signatures are dense. |
+| Adapter code size / ergonomics | `src/adk_trial.rs` 692 lines (incl. hand-written fake). Builder + Runner typestate; verbose but explicit. | `src/rig_trial.rs` 475 lines (fake model provided by rig). Smaller mainly because the mock is upstream; tool trait is const-generic and hook signatures are dense. |
 | Dependency footprint | 176 crates reachable from the four adk roots in the resolve graph (no provider clients compiled). | 266 crates reachable from `rig-core`+`rig-agent` with trial features (incl. `test-utils`, default `rustls`/reqwest/tungstenite); 133 crates are shared with the ADK side. Combined bench lock: 310 packages. |
 
 ## Recommendation for SLA-46
@@ -120,8 +120,11 @@ future trial contradicts these findings. Decisive, evidence-backed reasons:
    `add_hook` silently re-opens `publish_direct`.
 2. **Cancellation is cooperative and was enough.** `Runner::interrupt`
    stopped a run blocked inside a tool with no task abort (stop latency
-   0 ms, <1 ms). Rig required `task.abort()` — acceptable in a trial,
-   risky as the only mechanism around real Blender/FFmpeg/publish tools.
+   0 ms, <1 ms; `stop_latency_ms=Some(0)`, `abort_latency_ms=None`). Rig
+   required `task.abort()` (abort latency 0 ms, recorded in
+   `abort_latency_ms` with `stop_latency_ms=None`) — acceptable in a
+   trial, risky as the only mechanism around real
+   Blender/FFmpeg/publish tools.
 3. **One repair budget, explicitly named.** `output_max_retries(1)` meant
    exactly one repair and exactly 2 model calls in both 2a/2b. Rig's two
    stacked budgets (inner default 1 + outer retries) produced 3 calls
@@ -136,8 +139,11 @@ fail-open tool policy + abort-only cancellation for unattended runs.
 
 Caveats: real provider compatibility was not tested (separate opt-in
 check per §3); fallback in case 3a was harness-level for both frameworks
-(native seams noted but not exercised); cancellation latency is at
-millisecond resolution (both measured 0 ms).
+(native seams noted but not exercised; a failing fallback propagates its
+error and publishes nothing — covered by unit tests in each trial
+module); cancellation latency is at millisecond resolution (ADK
+cooperative stop 0 ms in `stop_latency_ms`; Rig forced abort 0 ms in
+`abort_latency_ms`, with `stop_latency_ms=None`).
 
 ## What Slate's own layer must still implement (SLA-46 scope)
 

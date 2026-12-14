@@ -276,6 +276,35 @@ pub async fn run_repair_then_invalid() -> TrialRun {
     .await
 }
 
+/// Merge a fallback attempt into the primary run.
+///
+/// `primary.error` is cleared only when the fallback produced a valid
+/// outline and no error. When the fallback also fails, its error is
+/// propagated and no outline is published, so a doubly-failed run
+/// returns `outline.is_none()` and `error.is_some()`.
+fn merge_fallback_attempt(primary: &mut TrialRun, fallback: &mut TrialRun) {
+    let fallback_outline = fallback.outline.take();
+    let fallback_error = fallback.error.take();
+    if fallback_outline.is_some() && fallback_error.is_none() {
+        primary.outline = fallback_outline;
+        primary.error = None;
+    } else {
+        primary.outline = None;
+        primary.error = Some(fallback_error.unwrap_or_else(|| {
+            primary
+                .error
+                .clone()
+                .unwrap_or_else(|| "fallback failed without an outline".to_string())
+        }));
+    }
+    primary.request_payloads.append(&mut fallback.request_payloads);
+    primary.trace.append(&mut fallback.trace);
+    primary.denials.append(&mut fallback.denials);
+    primary.model_calls += fallback.model_calls;
+    primary.read_calls += fallback.read_calls;
+    primary.publish_calls += fallback.publish_calls;
+}
+
 /// Case 3a: rate limit before any output. The trial harness records
 /// exactly one authorized fallback (a second scripted model).
 pub async fn run_rate_limit_fallback() -> TrialRun {
@@ -288,14 +317,7 @@ pub async fn run_rate_limit_fallback() -> TrialRun {
             .trace
             .push(format!("fallback recorded after primary error: {err}"));
         let mut fallback = run_typed_once(vec![MockTurn::text(crate::valid_outline_json())]).await;
-        primary.outline = fallback.outline.take();
-        primary.error = None;
-        primary.request_payloads.append(&mut fallback.request_payloads);
-        primary.trace.append(&mut fallback.trace);
-        primary.denials.append(&mut fallback.denials);
-        primary.model_calls += fallback.model_calls;
-        primary.read_calls += fallback.read_calls;
-        primary.publish_calls += fallback.publish_calls;
+        merge_fallback_attempt(&mut primary, &mut fallback);
     }
     primary
 }
@@ -335,8 +357,10 @@ pub async fn run_prohibited_tool() -> TrialRun {
 
 /// Case 4: cancellation while the authorized read tool is blocked. Rig
 /// 0.47 exposes no run-cancel token on the awaited runner, so the run
-/// task is aborted (tokio structured cancellation); stop latency is
-/// measured from abort to the task finishing.
+/// task is aborted (tokio structured cancellation); abort latency is
+/// measured from abort to the task finishing and recorded in
+/// `abort_latency_ms`. `stop_latency_ms` stays `None`: it is reserved
+/// for cooperative interrupt success, which a forced abort is not.
 pub async fn run_cancellation() -> Result<TrialRun, String> {
     let gate = Arc::new(Notify::new());
     let (agent, harness) = build_harness(
@@ -362,7 +386,7 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     let started = Instant::now();
     task.abort();
     let _ = task.await;
-    let stop_latency_ms = started.elapsed().as_millis();
+    let abort_latency_ms = started.elapsed().as_millis();
 
     tokio::time::sleep(Duration::from_millis(150)).await;
     let calls_after = harness.model.request_count();
@@ -370,9 +394,11 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     let mut run = TrialRun::new("rig");
     run.outline = None;
     run.error = Some("cancelled: run task aborted while read tool blocked".into());
-    run.stop_latency_ms = Some(stop_latency_ms);
+    // Forced abort: latency goes to `abort_latency_ms` only.
+    // `stop_latency_ms` stays `None` (cooperative interrupt success only).
+    run.abort_latency_ms = Some(abort_latency_ms);
     run.trace = vec![format!(
-        "cancellation: aborted task calls_at_cancel={calls_at_cancel} calls_after={calls_after} stop_latency_ms={stop_latency_ms}"
+        "cancellation: aborted task calls_at_cancel={calls_at_cancel} calls_after={calls_after} stop_latency_ms=None abort_latency_ms={abort_latency_ms}"
     )];
     run.denials = harness.denials.lock().expect("denials lock").clone();
     run.request_payloads = request_payloads(&harness.model);
@@ -385,6 +411,36 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failing_fallback_propagates_error_and_publishes_nothing() {
+        let mut primary = TrialRun::new("rig");
+        primary.error = Some("429 rate limit exceeded (simulated)".to_string());
+        let mut fallback = TrialRun::new("rig");
+        fallback.error = Some("fallback model failed: still rate limited".to_string());
+
+        merge_fallback_attempt(&mut primary, &mut fallback);
+
+        assert!(primary.outline.is_none(), "failing fallback must publish nothing");
+        let err = primary.error.as_deref().expect("failing fallback must keep an error");
+        assert!(
+            err.contains("fallback model failed"),
+            "fallback error must be propagated, got: {err}"
+        );
+    }
+
+    #[test]
+    fn successful_fallback_clears_primary_error() {
+        let mut primary = TrialRun::new("rig");
+        primary.error = Some("429 rate limit exceeded (simulated)".to_string());
+        let mut fallback = TrialRun::new("rig");
+        fallback.outline = Some(crate::sample_outline());
+
+        merge_fallback_attempt(&mut primary, &mut fallback);
+
+        assert!(primary.outline.is_some(), "successful fallback must publish its outline");
+        assert!(primary.error.is_none(), "successful fallback must clear the primary error");
+    }
 
     #[tokio::test]
     async fn read_chute_rejects_unauthorized_ref_id() {

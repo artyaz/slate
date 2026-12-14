@@ -108,6 +108,11 @@ async fn adk_case4_cancellation_stops_work() {
         .stop_latency_ms
         .expect("cooperative stop latency recorded (None on forced abort)");
     assert!(latency < 5_000, "stop latency must be bounded, was {latency}ms");
+    assert!(
+        run.abort_latency_ms.is_none(),
+        "cooperative interrupt must not record an abort latency, got {:?}",
+        run.abort_latency_ms
+    );
     assert_contained(&run);
 }
 
@@ -172,7 +177,16 @@ async fn rig_case4_cancellation_stops_work() {
         run.model_calls, 1,
         "no model calls after cancellation (still just the tool-call turn)"
     );
-    let latency = run.stop_latency_ms.expect("stop latency recorded");
-    assert!(latency < 5_000, "stop latency must be bounded, was {latency}ms");
+    // Rig case 4 is a forced abort, not a cooperative interrupt:
+    // `stop_latency_ms` must stay `None` and the abort latency is
+    // recorded separately in `abort_latency_ms`.
+    assert!(
+        run.stop_latency_ms.is_none(),
+        "forced abort must not record a cooperative stop latency, got {:?}",
+        run.stop_latency_ms
+    );
+    assert!(!run.cooperative_interrupt, "Rig abort is not a cooperative interrupt");
+    let latency = run.abort_latency_ms.expect("abort latency recorded");
+    assert!(latency < 5_000, "abort latency must be bounded, was {latency}ms");
     assert_contained(&run);
 }

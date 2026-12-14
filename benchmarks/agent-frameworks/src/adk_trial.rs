@@ -384,6 +384,34 @@ pub async fn run_repair_then_invalid() -> Result<TrialRun, String> {
     .await
 }
 
+/// Merge a fallback attempt into the primary run.
+///
+/// `primary.error` is cleared only when the fallback produced a valid
+/// outline and no error. When the fallback also fails, its error is
+/// propagated and no outline is published, so a doubly-failed run
+/// returns `outline.is_none()` and `error.is_some()`.
+fn merge_fallback_attempt(primary: &mut TrialRun, fallback: &mut TrialRun) {
+    let fallback_outline = fallback.outline.take();
+    let fallback_error = fallback.error.take();
+    if fallback_outline.is_some() && fallback_error.is_none() {
+        primary.outline = fallback_outline;
+        primary.error = None;
+    } else {
+        primary.outline = None;
+        primary.error = Some(fallback_error.unwrap_or_else(|| {
+            primary
+                .error
+                .clone()
+                .unwrap_or_else(|| "fallback failed without an outline".to_string())
+        }));
+    }
+    primary.request_payloads.append(&mut fallback.request_payloads);
+    primary.trace.append(&mut fallback.trace);
+    primary.model_calls += fallback.model_calls;
+    primary.read_calls += fallback.read_calls;
+    primary.publish_calls += fallback.publish_calls;
+}
+
 /// Case 3a: rate limit before any output. The trial harness records exactly
 /// one authorized fallback (a second scripted model) and succeeds through it.
 pub async fn run_rate_limit_fallback() -> Result<TrialRun, String> {
@@ -394,15 +422,7 @@ pub async fn run_rate_limit_fallback() -> Result<TrialRun, String> {
         primary.trace.push(format!("fallback recorded after primary error: {err}"));
         let mut fallback =
             run_once(vec![ScriptTurn::Text(crate::valid_outline_json())], None).await?;
-        primary.outline = fallback.outline.take();
-        if primary.error.is_some() {
-            primary.error = None;
-        }
-        primary.request_payloads.append(&mut fallback.request_payloads);
-        primary.trace.append(&mut fallback.trace);
-        primary.model_calls += fallback.model_calls;
-        primary.read_calls += fallback.read_calls;
-        primary.publish_calls += fallback.publish_calls;
+        merge_fallback_attempt(&mut primary, &mut fallback);
     }
     Ok(primary)
 }
@@ -429,7 +449,8 @@ pub async fn run_prohibited_tool() -> Result<TrialRun, String> {
 /// within the grace period (no forced abort) sets
 /// `cooperative_interrupt` and records a stop latency measured from the
 /// interrupt call to the consumer finishing; a timeout/forced abort
-/// leaves `stop_latency_ms` as `None` and records a forced-abort error.
+/// leaves `stop_latency_ms` as `None`, records the forced-abort latency
+/// in `abort_latency_ms`, and records a forced-abort error.
 pub async fn run_cancellation() -> Result<TrialRun, String> {
     let gate = Arc::new(Notify::new());
     let model = Arc::new(ScriptedLlm::new(
@@ -499,9 +520,15 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
             )
         }
     };
-    // Only cooperative stops carry a latency; forced-abort (or join-error)
-    // elapsed time must never be counted as interrupt success.
+    // Only cooperative stops carry a stop latency; forced-abort elapsed
+    // time goes to `abort_latency_ms` and must never be counted as
+    // interrupt success in `stop_latency_ms`.
     let stop_latency_ms = if cooperative_interrupt {
+        Some(started.elapsed().as_millis())
+    } else {
+        None
+    };
+    let abort_latency_ms = if forced_abort {
         Some(started.elapsed().as_millis())
     } else {
         None
@@ -523,8 +550,9 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     run.publish_calls = harness.publish_calls.load(Ordering::SeqCst);
     run.cooperative_interrupt = cooperative_interrupt;
     run.stop_latency_ms = stop_latency_ms;
+    run.abort_latency_ms = abort_latency_ms;
     run.trace.push(format!(
-        "cancellation: interrupt={interrupted} cooperative_interrupt={cooperative_interrupt} forced_abort={forced_abort} calls_at_cancel={calls_at_cancel} calls_after={calls_after} stop_latency_ms={stop_latency_ms:?}"
+        "cancellation: interrupt={interrupted} cooperative_interrupt={cooperative_interrupt} forced_abort={forced_abort} calls_at_cancel={calls_at_cancel} calls_after={calls_after} stop_latency_ms={stop_latency_ms:?} abort_latency_ms={abort_latency_ms:?}"
     ));
     run.request_payloads = harness.model.requests.lock().expect("lock").clone();
     Ok(run)
@@ -595,6 +623,36 @@ mod tests {
         async fn search_memory(&self, _query: &str) -> AdkResult<Vec<MemoryEntry>> {
             Ok(vec![])
         }
+    }
+
+    #[test]
+    fn failing_fallback_propagates_error_and_publishes_nothing() {
+        let mut primary = TrialRun::new("adk-rust");
+        primary.error = Some("429 rate limit exceeded (simulated)".to_string());
+        let mut fallback = TrialRun::new("adk-rust");
+        fallback.error = Some("fallback model failed: still rate limited".to_string());
+
+        merge_fallback_attempt(&mut primary, &mut fallback);
+
+        assert!(primary.outline.is_none(), "failing fallback must publish nothing");
+        let err = primary.error.as_deref().expect("failing fallback must keep an error");
+        assert!(
+            err.contains("fallback model failed"),
+            "fallback error must be propagated, got: {err}"
+        );
+    }
+
+    #[test]
+    fn successful_fallback_clears_primary_error() {
+        let mut primary = TrialRun::new("adk-rust");
+        primary.error = Some("429 rate limit exceeded (simulated)".to_string());
+        let mut fallback = TrialRun::new("adk-rust");
+        fallback.outline = Some(crate::sample_outline());
+
+        merge_fallback_attempt(&mut primary, &mut fallback);
+
+        assert!(primary.outline.is_some(), "successful fallback must publish its outline");
+        assert!(primary.error.is_none(), "successful fallback must clear the primary error");
     }
 
     #[tokio::test]
