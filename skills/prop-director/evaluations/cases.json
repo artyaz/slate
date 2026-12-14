@@ -1,0 +1,44 @@
+{
+  "package": "slate.prop-director@1.0.0",
+  "cases": [
+    {
+      "id": "story-bead-flower-payoff",
+      "example": "story-last-drop",
+      "expected": "accept",
+      "assertions": ["bead@3, chute@2, basin@1, and flower@1 have narrative function, scale, first appearance, placement, ownership, and story-critical classification", "basin contact at frame 228 causes the flower to open after frame 240", "background and set details remain separate from the prop ledger", "pacing covers [0,360) and the flower holds its open state through frame 359"]
+    },
+    {
+      "id": "explainer-bead-gauge-payoff",
+      "example": "explainer-gauge",
+      "expected": "accept",
+      "assertions": ["bead@3, chute@2, basin@1, and local:gauge@1 have complete prop records", "Chunk 0 initializes the short-local gauge without screen time", "contact at frame 228 causes the gauge to change from off to lit amber at frame 240", "canonUsed is a subset of input canon and does not cite flower@1", "pacing covers [0,360) and the lit state holds through frame 359"]
+    },
+    {
+      "id": "reject-premature-and-causeless",
+      "example": "counterexample-premature-and-causeless",
+      "expected": "reject",
+      "assertions": ["fails premature-appearance because basin@1 is visible at frame 60 before its recorded frame 120 introduction", "fails causeless-motion because the flower opens at frame 180 without a recorded cause", "rejects before scored quality dimensions"]
+    },
+    {
+      "id": "reject-timeline-out-of-range",
+      "example": "story-last-drop",
+      "mutation": "Set the final pacing beat end to frameCount + 1.",
+      "expected": "reject",
+      "assertions": ["fails timeline-range", "rejects before scored quality dimensions"]
+    },
+    {
+      "id": "reject-missing-classification",
+      "example": "explainer-gauge",
+      "mutation": "Remove the indicator classification.",
+      "expected": "reject",
+      "assertions": ["fails missing-classification", "rejects before scored quality dimensions"]
+    },
+    {
+      "id": "reject-canon-mutation",
+      "example": "explainer-gauge",
+      "mutation": "Treat local:gauge@1 as a project canon replacement for flower@1.",
+      "expected": "reject",
+      "assertions": ["fails canon-mutation", "rejects before scored quality dimensions"]
+    }
+  ]
+}

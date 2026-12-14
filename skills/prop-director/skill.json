@@ -1,0 +1,131 @@
+{
+  "id": "slate.prop-director",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": ["canon.read", "assets.read", "timeline.read"],
+  "instructions": "Build a short-specific prop ledger that explains what each prop means to the story, its relative scale, first visible frame, placement, ownership scope, story-critical or background classification, initial state, and every cause-linked state or position transition. Use exactly story-critical or background for classification. Preserve pinned canon and return only canon references actually used. Initialize the complete ledger in untimed Chunk 0 with zero screen time; apply only causal transitions at their timed frames. Keep background and set detail outside the prop ledger. For the 24-fps, 360-frame reference cut, use [0,120), [120,240), [240,360), basin contact at frame 228, payoff from frame 240, and an unchanged final hold on frames 336..=359 ([336,360)); scale all reference boundaries and events proportionally by frameCount/360 for another valid duration, rounding to integer frame boundaries. If a shorter duration cannot preserve three positive-length beats, merge adjacent beats while retaining event order and complete [0,frameCount) coverage. Never introduce a prop before its recorded first appearance, move or change a prop without a recorded cause, mutate canon, or request tools or permissions.",
+  "input": {
+    "kind": "story|explainer",
+    "premise": "text",
+    "audience": "text",
+    "canon": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger",
+    "propLedger": {
+      "bead": {
+        "asset": "text",
+        "narrativeFunction": "text",
+        "scale": "text",
+        "firstAppearance": "beat",
+        "observedPresence": "text",
+        "placement": "text",
+        "ownership": "text",
+        "classification": "text",
+        "initialState": "text",
+        "stateTransitions": "beat[]"
+      },
+      "chute": {
+        "asset": "text",
+        "narrativeFunction": "text",
+        "scale": "text",
+        "firstAppearance": "beat",
+        "observedPresence": "text",
+        "placement": "text",
+        "ownership": "text",
+        "classification": "text",
+        "initialState": "text",
+        "stateTransitions": "beat[]"
+      },
+      "basin": {
+        "asset": "text",
+        "narrativeFunction": "text",
+        "scale": "text",
+        "firstAppearance": "beat",
+        "observedPresence": "text",
+        "placement": "text",
+        "ownership": "text",
+        "classification": "text",
+        "initialState": "text",
+        "stateTransitions": "beat[]"
+      },
+      "indicator": {
+        "asset": "text",
+        "narrativeFunction": "text",
+        "scale": "text",
+        "firstAppearance": "beat",
+        "observedPresence": "text",
+        "placement": "text",
+        "ownership": "text",
+        "classification": "text",
+        "initialState": "text",
+        "stateTransitions": "beat[]"
+      },
+      "backgroundSetDetails": "text[]"
+    },
+    "pacing": "beat[]"
+  },
+  "examples": [
+    {
+      "key": "story-last-drop",
+      "input": {
+        "kind": "story",
+        "premise": "The Last Drop: a cobalt bead rolls down a chute into a basin, and its arrival wakes a mechanical flower.",
+        "audience": "Viewers who should read the bead's arrival and the flower's response without dialogue.",
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"],
+        "fps": 24,
+        "frameCount": 360,
+        "propLedger": {
+          "bead": {"asset": "bead@3", "narrativeFunction": "Story-critical input whose arrival triggers the payoff.", "scale": "Small cobalt sphere, radius 0.13 scene units.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0; rolls left-to-right during [120,228), contacts the basin at 228, then rests.", "placement": "Starts balanced above the chute at [-0.82,0.62,0]; rests in the basin at [0.62,-0.56,0].", "ownership": "Pinned project asset bead@3.", "classification": "story-critical", "initialState": "Balanced above the chute.", "stateTransitions": [{"start": 120, "end": 228, "beat": "Gravity starts the transfer -> bead rolls left-to-right down the chute."}, {"start": 228, "end": 229, "beat": "Basin contact -> bead rests at [0.62,-0.56,0]."}]},
+          "chute": {"asset": "chute@2", "narrativeFunction": "Story-critical transfer path that makes the bead's direction and journey legible.", "scale": "1.6 scene units long; miniature bench-scale prop.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0 through the cut.", "placement": "Inclined left-to-right across the bench, from high left to low right above the basin.", "ownership": "Pinned project asset chute@2.", "classification": "story-critical", "initialState": "Fixed incline, descending left-to-right.", "stateTransitions": []},
+          "basin": {"asset": "basin@1", "narrativeFunction": "Story-critical receiver; bead contact supplies the trigger for the flower's response.", "scale": "0.72 by 0.42 by 0.56 scene units; miniature receiver.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0 through the cut.", "placement": "On the bench below the chute's low right end.", "ownership": "Pinned project asset basin@1.", "classification": "story-critical", "initialState": "Empty and stationary.", "stateTransitions": []},
+          "indicator": {"asset": "flower@1", "narrativeFunction": "Story-critical emotional payoff: a delivered bead wakes the drooping mechanical flower.", "scale": "Five-petal mechanical flower, about bench-height (0.85 scene-unit stem).", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0; petals stay closed through frame 239 and open in Shot 3.", "placement": "Standing on the bench to the right of the basin.", "ownership": "Pinned project asset flower@1.", "classification": "story-critical", "initialState": "Five amber petals droop closed at 0 degrees.", "stateTransitions": [{"start": 228, "end": 241, "beat": "Bead contacts basin at frame 228 -> after the response cut, all five petals open from 0 to 75 degrees beginning at frame 240; hold unchanged on [336,360)."}]},
+          "backgroundSetDetails": ["Workshop bench and key, fill, and rim lighting are set detail, not tracked story props."]
+        },
+        "pacing": [{"start": 0, "end": 120, "beat": "Opening tableau: bead, chute, basin and closed flower establish the cause-and-payoff objects."}, {"start": 120, "end": 240, "beat": "Bead rolls left-to-right and contacts the basin at frame 228; contact triggers the later flower response."}, {"start": 240, "end": 360, "beat": "Flower opens after contact; hold the open pose unchanged on frames 336..=359."}]
+      }
+    },
+    {
+      "key": "explainer-gauge",
+      "input": {
+        "kind": "explainer",
+        "premise": "Input-to-Output Gauge: show that the incoming bead reaches the basin and triggers a clear one-segment indicator response.",
+        "audience": "First-time viewers who should understand input, transfer, contact, and changed output state at a glance.",
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3"],
+        "fps": 24,
+        "frameCount": 360,
+        "propLedger": {
+          "bead": {"asset": "bead@3", "narrativeFunction": "Story-critical input whose arrival initiates the demonstrable output change.", "scale": "Small cobalt sphere, radius 0.13 scene units.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0; rolls left-to-right during [120,228), contacts the basin at 228, then rests.", "placement": "Starts balanced above the chute at [-0.82,0.62,0]; rests in the basin at [0.62,-0.56,0].", "ownership": "Pinned project asset bead@3.", "classification": "story-critical", "initialState": "Balanced above the chute.", "stateTransitions": [{"start": 120, "end": 228, "beat": "Gravity starts the transfer -> bead rolls left-to-right down the chute."}, {"start": 228, "end": 229, "beat": "Basin contact -> bead rests at [0.62,-0.56,0]."}]},
+          "chute": {"asset": "chute@2", "narrativeFunction": "Story-critical transfer path that makes the input's movement legible.", "scale": "1.6 scene units long; miniature bench-scale prop.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0 through the cut.", "placement": "Inclined left-to-right across the bench, from high left to low right above the basin.", "ownership": "Pinned project asset chute@2.", "classification": "story-critical", "initialState": "Fixed incline, descending left-to-right.", "stateTransitions": []},
+          "basin": {"asset": "basin@1", "narrativeFunction": "Story-critical receiver and causal contact point between input and output.", "scale": "0.72 by 0.42 by 0.56 scene units; miniature receiver.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0 through the cut.", "placement": "On the bench below the chute's low right end.", "ownership": "Pinned project asset basin@1.", "classification": "story-critical", "initialState": "Empty and stationary.", "stateTransitions": []},
+          "indicator": {"asset": "local:gauge@1", "narrativeFunction": "Story-critical output that visibly reports the bead's successful arrival.", "scale": "One-segment gauge housing, 0.8 scene units wide; short-local asset.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0, initialized in Chunk 0 for the timed opening."}, "observedPresence": "Visible from frame 0; its single segment stays off through frame 239 and lights in Shot 3.", "placement": "Short-local substitute for the flower, standing on its bench spot to the right of the basin.", "ownership": "Short-local override for this explainer only; initialized in Chunk 0 and absent from project canon.", "classification": "story-critical", "initialState": "Single segment off, matte gray.", "stateTransitions": [{"start": 228, "end": 241, "beat": "Bead contacts basin at frame 228 -> gauge segment changes from off matte gray to lit amber at frame 240; hold unchanged on [336,360)."}]},
+          "backgroundSetDetails": ["Workshop bench and key, fill, and rim lighting are set detail, not tracked story props."]
+        },
+        "pacing": [{"start": 0, "end": 120, "beat": "Opening tableau: bead, chute, basin and short-local gauge with its single segment off."}, {"start": 120, "end": 240, "beat": "Bead transfers left-to-right and contacts the basin at frame 228; contact is the gauge's recorded trigger."}, {"start": 240, "end": 360, "beat": "Gauge segment lights amber after contact; hold the changed state unchanged on frames 336..=359."}]
+      }
+    }
+  ],
+  "evaluations": [
+    {"id": "story-prop-payoff", "given": "The Last Drop input with pinned bead, chute, basin and flower references.", "expect": "Accept when each prop has a narrative role and ledger entry, basin contact at frame 228 causes the flower to open after frame 240, background details remain separate, and the final pose holds through frame 359."},
+    {"id": "explainer-gauge-payoff", "given": "Input-to-Output Gauge with shared project canon and a short-local gauge instantiated in Chunk 0.", "expect": "Accept when bead contact at frame 228 causes the local gauge to change off to lit amber at frame 240, without citing flower@1 in canonUsed or mutating project canon."},
+    {"id": "premature-appearance", "given": "A ledger records a prop first appearing after the timeline already shows it.", "expect": "Reject with premature-appearance before scoring."},
+    {"id": "causeless-motion", "given": "A prop changes position or state without an explicit recorded cause.", "expect": "Reject with causeless-motion before scoring."},
+    {"id": "missing-classification", "given": "A prop lacks story-critical or background classification.", "expect": "Reject before scoring."},
+    {"id": "canon-mutation", "given": "A direction changes a pinned asset fact or treats a short-local override as a project canon edit.", "expect": "Reject with canon-conflict before scoring."},
+    {"id": "timeline-range", "given": "A first-appearance interval, transition, or pacing beat falls outside [0,frameCount), or pacing has a gap or overlap.", "expect": "Reject with timeline-range before scoring."}
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "key": "story-last-drop",
+  "input": {
+    "kind": "story",
+    "premise": "The Last Drop: a cobalt bead rolls down a chute into a basin, and its arrival wakes a mechanical flower.",
+    "audience": "Viewers who should read the bead's arrival and the flower's response without dialogue.",
+    "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"],
+    "fps": 24,
+    "frameCount": 360
+  },
+  "output": {
+    "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"],
+    "fps": 24,
+    "frameCount": 360,
+    "propLedger": {
+      "bead": {"asset": "bead@3", "narrativeFunction": "Story-critical input whose arrival triggers the payoff.", "scale": "Small cobalt sphere, radius 0.13 scene units.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0; rolls left-to-right during [120,228), contacts the basin at 228, then rests.", "placement": "Starts balanced above the chute at [-0.82,0.62,0]; rests in the basin at [0.62,-0.56,0].", "ownership": "Pinned project asset bead@3.", "classification": "story-critical", "initialState": "Balanced above the chute.", "stateTransitions": [{"start": 120, "end": 228, "beat": "Gravity starts the transfer -> bead rolls left-to-right down the chute."}, {"start": 228, "end": 229, "beat": "Basin contact -> bead rests at [0.62,-0.56,0]."}]},
+      "chute": {"asset": "chute@2", "narrativeFunction": "Story-critical transfer path that makes the bead's direction and journey legible.", "scale": "1.6 scene units long; miniature bench-scale prop.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0 through the cut.", "placement": "Inclined left-to-right across the bench, from high left to low right above the basin.", "ownership": "Pinned project asset chute@2.", "classification": "story-critical", "initialState": "Fixed incline, descending left-to-right.", "stateTransitions": []},
+      "basin": {"asset": "basin@1", "narrativeFunction": "Story-critical receiver; bead contact supplies the trigger for the flower's response.", "scale": "0.72 by 0.42 by 0.56 scene units; miniature receiver.", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0 through the cut.", "placement": "On the bench below the chute's low right end.", "ownership": "Pinned project asset basin@1.", "classification": "story-critical", "initialState": "Empty and stationary.", "stateTransitions": []},
+      "indicator": {"asset": "flower@1", "narrativeFunction": "Story-critical emotional payoff: a delivered bead wakes the drooping mechanical flower.", "scale": "Five-petal mechanical flower, about bench-height (0.85 scene-unit stem).", "firstAppearance": {"start": 0, "end": 1, "beat": "First visible at frame 0 in the opening tableau."}, "observedPresence": "Visible from frame 0; petals stay closed through frame 239 and open in Shot 3.", "placement": "Standing on the bench to the right of the basin.", "ownership": "Pinned project asset flower@1.", "classification": "story-critical", "initialState": "Five amber petals droop closed at 0 degrees.", "stateTransitions": [{"start": 228, "end": 241, "beat": "Bead contacts basin at frame 228 -> after the response cut, all five petals open from 0 to 75 degrees beginning at frame 240; hold unchanged on [336,360)."}]},
+      "backgroundSetDetails": ["Workshop bench and key, fill, and rim lighting are set detail, not tracked story props."]
+    },
+    "pacing": [{"start": 0, "end": 120, "beat": "Opening tableau: bead, chute, basin and closed flower establish the cause-and-payoff objects."}, {"start": 120, "end": 240, "beat": "Bead rolls left-to-right and contacts the basin at frame 228; contact triggers the later flower response."}, {"start": 240, "end": 360, "beat": "Flower opens after contact; hold the open pose unchanged on frames 336..=359."}]
+  }
+}
