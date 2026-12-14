@@ -1,0 +1,55 @@
+{
+  "key": "valid-returning-lead-and-new-secondary",
+  "input": {
+    "shortBrief": "Mara returns to the greenhouse with a new sparrow caretaker.",
+    "canon": ["proj:greenhouse-world@4", "char:mara@3", "voice:mara@2"],
+    "pinnedDirectory": {
+      "projectRef": "proj:greenhouse-world@4",
+      "revision": 4,
+      "recurringLead": {
+        "characterRef": "char:mara@3",
+        "voiceRef": "voice:mara@2",
+        "speakerId": "speaker:mara",
+        "name": "Mara",
+        "silhouette": "Compact pear-shaped gardener; broad hat brim and one loose curl read clearly in a 9:16 medium shot.",
+        "palette": ["moss green #54735B", "warm ochre #C88A3D", "cream #F2E8D4"],
+        "proportions": "Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.",
+        "physicalTraits": ["Left cheek dimple", "One loose dark curl beneath hat"],
+        "behavioralTraits": ["Pauses to inspect small changes", "Offers help with an open palm"],
+        "tone": "Warm, grounded alto with gentle curiosity.",
+        "cadence": "Measured phrases with a soft lift at the end of observations.",
+        "deliveryBoundaries": "No shouting, sarcasm, or fast comic patter."
+      }
+    },
+    "newSecondaryBrief": "A shy sparrow carries one seedling leaf and communicates with a short whistle."
+  },
+  "output": {
+    "canonUsed": ["proj:greenhouse-world@4", "char:mara@3", "voice:mara@2"],
+    "setupTiming": {"chunkId": "chunk:0", "screenTimeFrames": "0", "speechInEditFrames": "0", "captionsInEdit": "0", "frameRange": "absent"},
+    "characters": {
+      "returningLead": {
+        "stableId": "char:mara@3", "scope": "project_canon", "role": "lead", "characterRef": "char:mara@3", "name": "Mara",
+        "silhouette": "Compact pear-shaped gardener; broad hat brim and one loose curl read clearly in a 9:16 medium shot.",
+        "palette": ["moss green #54735B", "warm ochre #C88A3D", "cream #F2E8D4"],
+        "proportions": "Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.",
+        "physicalTraits": ["Left cheek dimple", "One loose dark curl beneath hat"],
+        "behavioralTraits": ["Pauses to inspect small changes", "Offers help with an open palm"],
+        "speakerId": "speaker:mara", "voiceRef": "voice:mara@2", "tone": "Warm, grounded alto with gentle curiosity.",
+        "cadence": "Measured phrases with a soft lift at the end of observations.", "deliveryBoundaries": "No shouting, sarcasm, or fast comic patter; preserve the pinned voice across shorts.", "non_speaking": "false"
+      },
+      "newSecondary": {
+        "stableId": "local:char-finch@1", "scope": "short_local", "role": "supporting", "name": "Pip",
+        "silhouette": "Small upright teardrop body, round head, swept-back tail; distinct from Mara in a 9:16 two-shot.",
+        "palette": ["soft rust #B96C4B", "seed gold #D9AD4B", "warm cream #F2E8D4"],
+        "proportions": "Head is one third of total height; wings reach mid-body and tail adds one quarter of body height.",
+        "physicalTraits": ["Three dark crown feathers", "Tiny pale beak"],
+        "behavioralTraits": ["Holds the leaf carefully with both wings", "Hops twice before approaching Mara"],
+        "speakerId": "speaker:local-finch", "voiceRef": "local:voice-finch@1", "tone": "Bright, airy whistle with tentative warmth.",
+        "cadence": "Two short notes followed by a longer rising note; generous pauses.", "deliveryBoundaries": "Whistle only; no intelligible words or alarm calls.", "non_speaking": "false"
+      }
+    },
+    "costumeOverride": {"overrideType": "none", "persistsToProjectCanon": "false", "baseCharacterRef": "char:mara@3", "changes": ["No costume change."], "invariants": ["Pinned wardrobe and identity remain unchanged."]},
+    "redesignProposal": {"overrideType": "none", "requiresProjectRevisionBump": "false", "baseCharacterRef": "char:mara@3", "proposedChanges": ["No redesign proposed."]},
+    "canonMutation": "none"
+  }
+}

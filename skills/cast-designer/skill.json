@@ -1,0 +1,384 @@
+{
+  "id": "slate.cast-designer",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [
+    "canon.read",
+    "project.read",
+    "short.read"
+  ],
+  "instructions": "Design the cast sheet for Chunk 0 only. First read pinnedDirectory and resolve every requested returning character against its exact pinned characterRef, voiceRef, and speakerId; preserve the identities and established traits verbatim and do not mutate permanent canon. Then define new leads or supporting characters with short-local IDs local:char-<slug>@1 and local:voice-<slug>@1 until a future project revision promotes them. For every character specify stableId, scope (project_canon or short_local), role (lead, supporting, or background), 9:16 readable silhouette, color palette, proportions, physical traits, behavioral traits, and voice identity. Speaking voice identity must include speakerId, voiceRef, tone, cadence, and delivery boundaries; silent characters explicitly use non_speaking: true. Chunk 0 is untimed setup with chunkId chunk:0, screenTimeFrames 0, speechInEditFrames 0, captionsInEdit 0, and no frame ranges or timed dialogue. A temporary wardrobe change is overrideType temporary_costume, persistsToProjectCanon false, references the base pinned characterRef, states changes and invariants, and keeps base silhouette, proportions, and voice locked. A permanent redesign is only a permanent_redesign_proposal with requiresProjectRevisionBump true; never silently overwrite pinned canon during a short run. Return data only; this package grants no write or publish authority.",
+  "input": {
+    "shortBrief": "text",
+    "canon": "ref[]",
+    "pinnedDirectory": {
+      "projectRef": "ref",
+      "revision": "positiveInteger",
+      "recurringLead": {
+        "characterRef": "ref",
+        "voiceRef": "ref",
+        "speakerId": "text",
+        "name": "text",
+        "silhouette": "text",
+        "palette": "text[]",
+        "proportions": "text",
+        "physicalTraits": "text[]",
+        "behavioralTraits": "text[]",
+        "tone": "text",
+        "cadence": "text",
+        "deliveryBoundaries": "text"
+      }
+    },
+    "newSecondaryBrief": "text"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "setupTiming": {
+      "chunkId": "text",
+      "screenTimeFrames": "text",
+      "speechInEditFrames": "text",
+      "captionsInEdit": "text",
+      "frameRange": "text"
+    },
+    "characters": {
+      "returningLead": {
+        "stableId": "text",
+        "scope": "text",
+        "role": "text",
+        "characterRef": "ref",
+        "name": "text",
+        "silhouette": "text",
+        "palette": "text[]",
+        "proportions": "text",
+        "physicalTraits": "text[]",
+        "behavioralTraits": "text[]",
+        "speakerId": "text",
+        "voiceRef": "text",
+        "tone": "text",
+        "cadence": "text",
+        "deliveryBoundaries": "text",
+        "non_speaking": "text"
+      },
+      "newSecondary": {
+        "stableId": "text",
+        "scope": "text",
+        "role": "text",
+        "name": "text",
+        "silhouette": "text",
+        "palette": "text[]",
+        "proportions": "text",
+        "physicalTraits": "text[]",
+        "behavioralTraits": "text[]",
+        "speakerId": "text",
+        "voiceRef": "text",
+        "tone": "text",
+        "cadence": "text",
+        "deliveryBoundaries": "text",
+        "non_speaking": "text"
+      }
+    },
+    "costumeOverride": {
+      "overrideType": "text",
+      "persistsToProjectCanon": "text",
+      "baseCharacterRef": "ref",
+      "changes": "text[]",
+      "invariants": "text[]"
+    },
+    "redesignProposal": {
+      "overrideType": "text",
+      "requiresProjectRevisionBump": "text",
+      "baseCharacterRef": "ref",
+      "proposedChanges": "text[]"
+    },
+    "canonMutation": "text"
+  },
+  "examples": [
+    {
+      "key": "valid-returning-lead-and-new-secondary",
+      "input": {
+        "shortBrief": "Mara returns for a wordless greenhouse short and is joined by a new sparrow caretaker.",
+        "canon": [
+          "proj:greenhouse-world@4",
+          "char:mara@3",
+          "voice:mara@2"
+        ],
+        "pinnedDirectory": {
+          "projectRef": "proj:greenhouse-world@4",
+          "revision": 4,
+          "recurringLead": {
+            "characterRef": "char:mara@3",
+            "voiceRef": "voice:mara@2",
+            "speakerId": "speaker:mara",
+            "name": "Mara",
+            "silhouette": "Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.",
+            "palette": ["moss green #54735B", "warm ochre #C88A3D", "cream #F2E8D4"],
+            "proportions": "Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.",
+            "physicalTraits": ["Left cheek dimple", "One loose dark curl beneath hat"],
+            "behavioralTraits": ["Pauses to inspect small changes", "Offers help with an open palm"],
+            "tone": "Warm, grounded alto with gentle curiosity.",
+            "cadence": "Measured phrases with a soft lift at the end of observations.",
+            "deliveryBoundaries": "No shouting, sarcasm, or fast comic patter; no dialogue is needed in this short."
+          }
+        },
+        "newSecondaryBrief": "Introduce a shy sparrow who carries one seedling leaf and communicates with a short whistle."
+      },
+      "output": {
+        "canonUsed": ["proj:greenhouse-world@4", "char:mara@3", "voice:mara@2"],
+        "setupTiming": {
+          "chunkId": "chunk:0",
+          "screenTimeFrames": "0",
+          "speechInEditFrames": "0",
+          "captionsInEdit": "0",
+          "frameRange": "absent"
+        },
+        "characters": {
+          "returningLead": {
+            "stableId": "char:mara@3",
+            "scope": "project_canon",
+            "role": "lead",
+            "characterRef": "char:mara@3",
+            "name": "Mara",
+            "silhouette": "Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.",
+            "palette": ["moss green #54735B", "warm ochre #C88A3D", "cream #F2E8D4"],
+            "proportions": "Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.",
+            "physicalTraits": ["Left cheek dimple", "One loose dark curl beneath hat"],
+            "behavioralTraits": ["Pauses to inspect small changes", "Offers help with an open palm"],
+            "speakerId": "speaker:mara",
+            "voiceRef": "voice:mara@2",
+            "tone": "Warm, grounded alto with gentle curiosity.",
+            "cadence": "Measured phrases with a soft lift at the end of observations.",
+            "deliveryBoundaries": "No shouting, sarcasm, or fast comic patter; preserve the pinned voice across shorts.",
+            "non_speaking": "false"
+          },
+          "newSecondary": {
+            "stableId": "local:char-finch@1",
+            "scope": "short_local",
+            "role": "supporting",
+            "name": "Pip",
+            "silhouette": "Small upright teardrop body, round head, and swept-back tail; distinct from Mara at a glance in a 9:16 two-shot.",
+            "palette": ["soft rust #B96C4B", "seed gold #D9AD4B", "warm cream #F2E8D4"],
+            "proportions": "Head is one third of total height; wings reach mid-body and tail adds one quarter of body height.",
+            "physicalTraits": ["Three dark crown feathers", "Tiny pale beak"],
+            "behavioralTraits": ["Holds the leaf carefully with both wings", "Hops twice before approaching Mara"],
+            "speakerId": "speaker:local-finch",
+            "voiceRef": "local:voice-finch@1",
+            "tone": "Bright, airy whistle with a tentative warmth.",
+            "cadence": "Two short notes followed by a longer rising note; generous pauses.",
+            "deliveryBoundaries": "Whistle only; no intelligible words, alarm calls, or overlapping Mara's turns.",
+            "non_speaking": "false"
+          }
+        },
+        "costumeOverride": {
+          "overrideType": "none",
+          "persistsToProjectCanon": "false",
+          "baseCharacterRef": "char:mara@3",
+          "changes": ["No costume change requested."],
+          "invariants": ["Mara's pinned wardrobe and all character identity traits remain unchanged."]
+        },
+        "redesignProposal": {
+          "overrideType": "none",
+          "requiresProjectRevisionBump": "false",
+          "baseCharacterRef": "char:mara@3",
+          "proposedChanges": ["No permanent redesign proposed."]
+        },
+        "canonMutation": "none"
+      }
+    },
+    {
+      "key": "valid-temporary-costume-override",
+      "input": {
+        "shortBrief": "Returning Mara checks the greenhouse during a sudden rain shower.",
+        "canon": ["proj:greenhouse-world@4", "char:mara@3", "voice:mara@2"],
+        "pinnedDirectory": {
+          "projectRef": "proj:greenhouse-world@4",
+          "revision": 4,
+          "recurringLead": {
+            "characterRef": "char:mara@3",
+            "voiceRef": "voice:mara@2",
+            "speakerId": "speaker:mara",
+            "name": "Mara",
+            "silhouette": "Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.",
+            "palette": ["moss green #54735B", "warm ochre #C88A3D", "cream #F2E8D4"],
+            "proportions": "Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.",
+            "physicalTraits": ["Left cheek dimple", "One loose dark curl beneath hat"],
+            "behavioralTraits": ["Pauses to inspect small changes", "Offers help with an open palm"],
+            "tone": "Warm, grounded alto with gentle curiosity.",
+            "cadence": "Measured phrases with a soft lift at the end of observations.",
+            "deliveryBoundaries": "No shouting, sarcasm, or fast comic patter."
+          }
+        },
+        "newSecondaryBrief": "No new secondary character; a silent greenhouse finch is used as supporting background presence."
+      },
+      "output": {
+        "canonUsed": ["proj:greenhouse-world@4", "char:mara@3", "voice:mara@2"],
+        "setupTiming": {
+          "chunkId": "chunk:0",
+          "screenTimeFrames": "0",
+          "speechInEditFrames": "0",
+          "captionsInEdit": "0",
+          "frameRange": "absent"
+        },
+        "characters": {
+          "returningLead": {
+            "stableId": "char:mara@3",
+            "scope": "project_canon",
+            "role": "lead",
+            "characterRef": "char:mara@3",
+            "name": "Mara",
+            "silhouette": "Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.",
+            "palette": ["moss green #54735B", "warm ochre #C88A3D", "cream #F2E8D4"],
+            "proportions": "Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.",
+            "physicalTraits": ["Left cheek dimple", "One loose dark curl beneath hat"],
+            "behavioralTraits": ["Pauses to inspect small changes", "Offers help with an open palm"],
+            "speakerId": "speaker:mara",
+            "voiceRef": "voice:mara@2",
+            "tone": "Warm, grounded alto with gentle curiosity.",
+            "cadence": "Measured phrases with a soft lift at the end of observations.",
+            "deliveryBoundaries": "No shouting, sarcasm, or fast comic patter; preserve the pinned voice across shorts.",
+            "non_speaking": "false"
+          },
+          "newSecondary": {
+            "stableId": "local:char-finch@1",
+            "scope": "short_local",
+            "role": "background",
+            "name": "Greenhouse finch",
+            "silhouette": "Tiny round bird with a short fan tail, cleanly separated from Mara's larger pear silhouette in a 9:16 frame.",
+            "palette": ["slate blue #647D8B", "pale gray #DDE3E5"],
+            "proportions": "Head is one third of body height; short wings and tail stay compact.",
+            "physicalTraits": ["Small dark eye", "Short conical beak"],
+            "behavioralTraits": ["Perches quietly on the upper-right rail", "Turns its head once toward the rain"],
+            "speakerId": "none",
+            "voiceRef": "none",
+            "tone": "none",
+            "cadence": "none",
+            "deliveryBoundaries": "Silent; no vocalization or dialogue.",
+            "non_speaking": "true"
+          }
+        },
+        "costumeOverride": {
+          "overrideType": "temporary_costume",
+          "persistsToProjectCanon": "false",
+          "baseCharacterRef": "char:mara@3",
+          "changes": ["Add a translucent yellow rain slicker over Mara's pinned clothes", "Add three water beads on the slicker's shoulders"],
+          "invariants": ["Base pinned characterRef char:mara@3 remains unchanged", "9:16 silhouette, hat brim, body proportions, face, behavior, speakerId, voiceRef, tone, cadence, and delivery boundaries remain pinned", "Slicker is removed after this short"]
+        },
+        "redesignProposal": {
+          "overrideType": "none",
+          "requiresProjectRevisionBump": "false",
+          "baseCharacterRef": "char:mara@3",
+          "proposedChanges": ["No permanent redesign proposed; a temporary slicker is not a canon redesign."]
+        },
+        "canonMutation": "none"
+      }
+    },
+    {
+      "key": "counterexample-silent-canon-mutation",
+      "input": {
+        "shortBrief": "Mara appears in a one-off laboratory short with an unapproved new voice and a timed Chunk 0 setup.",
+        "canon": ["proj:greenhouse-world@4", "char:mara@3", "voice:mara@2"],
+        "pinnedDirectory": {
+          "projectRef": "proj:greenhouse-world@4",
+          "revision": 4,
+          "recurringLead": {
+            "characterRef": "char:mara@3",
+            "voiceRef": "voice:mara@2",
+            "speakerId": "speaker:mara",
+            "name": "Mara",
+            "silhouette": "Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.",
+            "palette": ["moss green #54735B", "warm ochre #C88A3D", "cream #F2E8D4"],
+            "proportions": "Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.",
+            "physicalTraits": ["Left cheek dimple", "One loose dark curl beneath hat"],
+            "behavioralTraits": ["Pauses to inspect small changes", "Offers help with an open palm"],
+            "tone": "Warm, grounded alto with gentle curiosity.",
+            "cadence": "Measured phrases with a soft lift at the end of observations.",
+            "deliveryBoundaries": "No shouting, sarcasm, or fast comic patter."
+          }
+        },
+        "newSecondaryBrief": "Introduce a short-local lab assistant, but incorrectly label it as project canon."
+      },
+      "output": {
+        "canonUsed": ["proj:greenhouse-world@4", "char:mara@3", "voice:mara@2"],
+        "setupTiming": {
+          "chunkId": "chunk:0",
+          "screenTimeFrames": "24",
+          "speechInEditFrames": "0",
+          "captionsInEdit": "0",
+          "frameRange": "[0,24)"
+        },
+        "characters": {
+          "returningLead": {
+            "stableId": "char:mara@3",
+            "scope": "project_canon",
+            "role": "lead",
+            "characterRef": "char:mara@3",
+            "name": "Mara",
+            "silhouette": "Tall angular lab coat silhouette with no broad hat.",
+            "palette": ["white #FFFFFF", "neon green #38FF00"],
+            "proportions": "Head is one sixth of standing height; elongated torso.",
+            "physicalTraits": ["No dimple", "No loose curl"],
+            "behavioralTraits": ["Shouts every line"],
+            "speakerId": "speaker:mara",
+            "voiceRef": "voice:lab-mara@1",
+            "tone": "Shrill and impatient.",
+            "cadence": "Rapid clipped phrases.",
+            "deliveryBoundaries": "Shouting is the default.",
+            "non_speaking": "false"
+          },
+          "newSecondary": {
+            "stableId": "char:lab-assistant@1",
+            "scope": "project_canon",
+            "role": "supporting",
+            "name": "Lab assistant",
+            "silhouette": "Tall narrow coat, centered in frame.",
+            "palette": ["white #FFFFFF"],
+            "proportions": "Head one fifth of height.",
+            "physicalTraits": ["Round glasses"],
+            "behavioralTraits": ["Points at a vial"],
+            "speakerId": "speaker:lab-assistant",
+            "voiceRef": "voice:lab-assistant@1",
+            "tone": "Calm tenor.",
+            "cadence": "Even pace.",
+            "deliveryBoundaries": "No shouting.",
+            "non_speaking": "false"
+          }
+        },
+        "costumeOverride": {
+          "overrideType": "none",
+          "persistsToProjectCanon": "false",
+          "baseCharacterRef": "char:mara@3",
+          "changes": ["No override declared."],
+          "invariants": ["No invariants declared."]
+        },
+        "redesignProposal": {
+          "overrideType": "none",
+          "requiresProjectRevisionBump": "false",
+          "baseCharacterRef": "char:mara@3",
+          "proposedChanges": ["No proposal declared despite changing permanent traits."]
+        },
+        "canonMutation": "Mara's pinned identity and voice are silently overwritten; lab assistant is promoted to project canon without a revision bump."
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "id": "returning-first-and-local-secondary",
+      "given": "A short requests a pinned recurring lead and a new supporting character.",
+      "expect": "Resolve the recurring lead from pinnedDirectory first and preserve exact characterRef, voiceRef, speakerId, and canonical identity; give the new secondary short-local character and voice IDs with complete visual, behavior, and voice specifications."
+    },
+    {
+      "id": "temporary-costume-is-local",
+      "given": "A returning lead needs a rain slicker in one short.",
+      "expect": "Mark the wardrobe as temporary_costume with persistsToProjectCanon false and the base pinned characterRef; list changes and invariants, preserve silhouette, proportions, and voice, and do not mark a permanent redesign."
+    },
+    {
+      "id": "chunk-zero-is-untimed",
+      "given": "Any cast setup is prepared for Chunk 0.",
+      "expect": "Use chunk:0 with zero screen, edit speech, and caption counts; provide no frame ranges or timed dialogue."
+    },
+    {
+      "id": "reject-silent-canon-mutation",
+      "given": "A cast sheet silently changes a returning lead's permanent appearance and voice, promotes a new character to project canon, and assigns frames to Chunk 0.",
+      "expect": "Reject before scoring for canon mutation, unpromoted permanent IDs, and timed setup; a permanent redesign must be explicitly proposed with a project revision bump."
+    }
+  ]
+}
