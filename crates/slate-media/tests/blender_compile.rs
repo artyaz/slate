@@ -449,6 +449,23 @@ fn payload_is_deterministic_json_and_loader_is_static_and_safe() {
     assert!(loader.contains("primitive_torus_add"));
     assert!(loader.contains("keyframe_insert"));
     assert!(loader.contains("slate_id"));
+    // Recompile upsert behaviours (pass-1 Medium findings).
+    assert!(loader.contains("mesh.clear_geometry()"));
+    assert!(loader.contains("mesh.from_pydata("));
+    assert!(loader.contains("mesh.update()"));
+    assert!(loader.contains("rebuild_mesh_geometry"));
+    assert!(loader.contains("cam_obj.rotation_euler = (0.0, 0.0, 0.0)"));
+    assert!(loader.contains("obj.data.materials.clear()"));
+    assert!(loader.contains("obj.parent = None"));
+    assert!(loader.contains("clear_action_fcurves"));
+    assert!(loader.contains("action.fcurves.remove(fcurve)"));
+    assert!(loader.contains("kp.handle_left_type = 'FREE'"));
+    assert!(loader.contains("kp.handle_right_type = 'FREE'"));
+    assert!(loader.contains("kp.handle_left ="));
+    assert!(loader.contains("kp.handle_right ="));
+    assert!(loader.contains("fcurve.data_path != data_path"));
+    assert!(loader.contains("fcurve.array_index not in array_indices"));
+    assert!(!loader.contains("point.interpolation = mode"));
     for forbidden in [
         "eval(",
         "exec(",

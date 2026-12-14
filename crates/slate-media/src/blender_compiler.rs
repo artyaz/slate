@@ -1472,16 +1472,38 @@ def create_primitive_object(entry, mesh_entry):
     return obj
 
 
+def rebuild_mesh_geometry(mesh, entry, mesh_entry):
+    temp_obj = create_primitive_object(entry, mesh_entry)
+    temp_mesh = temp_obj.data
+    vertices = [tuple(vertex.co) for vertex in temp_mesh.vertices]
+    faces = [tuple(polygon.vertices) for polygon in temp_mesh.polygons]
+    smooth = [polygon.use_smooth for polygon in temp_mesh.polygons]
+    bpy.data.objects.remove(temp_obj, do_unlink=True)
+    bpy.data.meshes.remove(temp_mesh)
+    mesh.clear_geometry()
+    mesh.from_pydata(vertices, [], faces)
+    mesh.update()
+    for polygon, use_smooth in zip(mesh.polygons, smooth):
+        polygon.use_smooth = use_smooth
+    return mesh
+
+
 def get_or_create_object(entry, meshes_by_name):
     obj = bpy.data.objects.get(entry["blenderName"])
     mesh_name = entry.get("meshName")
     if obj is not None:
         if mesh_name is not None and mesh_name in meshes_by_name:
-            obj.data = bpy.data.meshes.get(mesh_name)
+            existing_mesh = bpy.data.meshes.get(mesh_name)
+            if existing_mesh is not None:
+                rebuild_mesh_geometry(
+                    existing_mesh, entry, meshes_by_name[mesh_name])
+                obj.data = existing_mesh
         return obj
     if mesh_name is not None and mesh_name in meshes_by_name:
         existing_mesh = bpy.data.meshes.get(mesh_name)
         if existing_mesh is not None:
+            rebuild_mesh_geometry(
+                existing_mesh, entry, meshes_by_name[mesh_name])
             obj = bpy.data.objects.new(entry["blenderName"], existing_mesh)
             bpy.context.collection.objects.link(obj)
             return obj
@@ -1554,27 +1576,32 @@ def get_or_create_camera(entry):
     data = bpy.data.cameras.get(entry["blenderName"])
     if data is None:
         data = bpy.data.cameras.new(name=entry["blenderName"])
-    obj = bpy.data.objects.get(entry["blenderName"])
-    if obj is None:
-        obj = bpy.data.objects.new(entry["blenderName"], data)
-        bpy.context.collection.objects.link(obj)
-    obj.data = data
-    obj.location = entry["location"]
+    cam_obj = bpy.data.objects.get(entry["blenderName"])
+    if cam_obj is None:
+        cam_obj = bpy.data.objects.new(entry["blenderName"], data)
+        bpy.context.collection.objects.link(cam_obj)
+    cam_obj.data = data
+    cam_obj.location = entry["location"]
     if entry.get("target") is not None:
         direction = Vector(entry["target"]) - Vector(entry["location"])
-        obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler("XYZ")
+        cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler("XYZ")
     elif entry.get("rotationEulerDeg") is not None:
-        obj.rotation_euler = degrees_to_radians(entry["rotationEulerDeg"])
+        cam_obj.rotation_euler = degrees_to_radians(entry["rotationEulerDeg"])
+    else:
+        cam_obj.rotation_euler = (0.0, 0.0, 0.0)
     data.lens = float(entry["lensMm"])
     data.sensor_width = float(entry["sensorWidthMm"])
     data.clip_start = float(entry["clipStart"])
     data.clip_end = float(entry["clipEnd"])
-    return obj
+    return cam_obj
 
 
 def apply_material(obj, entry, materials_by_name):
+    if obj.data is None:
+        return
     material_name = entry.get("materialName")
-    if material_name is None or obj.data is None:
+    if material_name is None:
+        obj.data.materials.clear()
         return
     mat = materials_by_name.get(material_name)
     if mat is None:
@@ -1603,30 +1630,87 @@ INTERPOLATIONS = {
 }
 
 
+def clear_action_fcurves(obj):
+    if obj.animation_data is None or obj.animation_data.action is None:
+        return
+    action = obj.animation_data.action
+    for fcurve in list(action.fcurves):
+        action.fcurves.remove(fcurve)
+
+
+def remove_matching_fcurves(obj, data_path, array_indices):
+    if obj.animation_data is None or obj.animation_data.action is None:
+        return
+    action = obj.animation_data.action
+    for fcurve in list(action.fcurves):
+        if fcurve.data_path != data_path:
+            continue
+        if fcurve.array_index not in array_indices:
+            continue
+        action.fcurves.remove(fcurve)
+
+
+def style_keyframe_points(
+        obj, data_path, frame, array_indices, mode, handle_in, handle_out):
+    if obj.animation_data is None or obj.animation_data.action is None:
+        return
+    for fcurve in obj.animation_data.action.fcurves:
+        if fcurve.data_path != data_path:
+            continue
+        if fcurve.array_index not in array_indices:
+            continue
+        for kp in fcurve.keyframe_points:
+            if int(round(kp.co[0])) != frame:
+                continue
+            kp.interpolation = mode
+            if mode == "BEZIER":
+                if handle_in is not None:
+                    if isinstance(handle_in, (list, tuple)):
+                        handle_value = float(handle_in[fcurve.array_index])
+                    else:
+                        handle_value = float(handle_in)
+                    kp.handle_left_type = 'FREE'
+                    kp.handle_left = (kp.handle_left[0], handle_value)
+                if handle_out is not None:
+                    if isinstance(handle_out, (list, tuple)):
+                        handle_value = float(handle_out[fcurve.array_index])
+                    else:
+                        handle_value = float(handle_out)
+                    kp.handle_right_type = 'FREE'
+                    kp.handle_right = (kp.handle_right[0], handle_value)
+
+
 def apply_channel(channel):
     obj = bpy.data.objects.get(channel["blenderName"])
     if obj is None:
         return
     prop = channel["property"]
+    mode = INTERPOLATIONS.get(channel["interpolation"], "LINEAR")
+    if prop in VEC3_PATHS:
+        data_path = VEC3_PATHS[prop]
+        array_indices = (0, 1, 2)
+    elif prop in SCALAR_PROPS:
+        data_path = '["' + SCALAR_PROPS[prop] + '"]'
+        array_indices = (0,)
+    else:
+        return
+    remove_matching_fcurves(obj, data_path, array_indices)
     for keyframe in channel["keyframes"]:
         frame = int(keyframe["frame"])
         if prop in VEC3_PATHS:
-            path = VEC3_PATHS[prop]
             value = keyframe["value"]
             if prop == "rotationEulerDeg":
-                setattr(obj, path, degrees_to_radians(value))
+                setattr(obj, data_path, degrees_to_radians(value))
             else:
-                setattr(obj, path, tuple(float(item) for item in value))
-            obj.keyframe_insert(data_path=path, frame=frame)
-        elif prop in SCALAR_PROPS:
+                setattr(obj, data_path, tuple(float(item) for item in value))
+            obj.keyframe_insert(data_path=data_path, frame=frame)
+        else:
             custom = SCALAR_PROPS[prop]
             obj[custom] = float(keyframe["value"])
-            obj.keyframe_insert(data_path="[\"" + custom + "\"]", frame=frame)
-    if obj.animation_data is not None and obj.animation_data.action is not None:
-        mode = INTERPOLATIONS.get(channel["interpolation"], "LINEAR")
-        for fcurve in obj.animation_data.action.fcurves:
-            for point in fcurve.keyframe_points:
-                point.interpolation = mode
+            obj.keyframe_insert(data_path=data_path, frame=frame)
+        style_keyframe_points(
+            obj, data_path, frame, array_indices, mode,
+            keyframe.get("handleIn"), keyframe.get("handleOut"))
 
 
 def main():
@@ -1645,6 +1729,8 @@ def main():
         parent_name = entry.get("parentName")
         if parent_name is not None and parent_name in objects_by_name:
             obj.parent = objects_by_name[parent_name]
+        else:
+            obj.parent = None
         transform = entry["localTransform"]
         obj.location = transform["location"]
         obj.rotation_mode = "XYZ"
@@ -1662,7 +1748,12 @@ def main():
     scene.frame_start = int(manifest["frameInterval"]["startFrame"])
     scene.frame_end = int(manifest["frameInterval"]["endFrame"]) - 1
     scene.render.fps = int(manifest["fps"])
+    cleared_animation_objects = set()
     for channel in manifest["keyframes"]:
+        channel_obj = bpy.data.objects.get(channel["blenderName"])
+        if channel_obj is not None and channel_obj.name not in cleared_animation_objects:
+            cleared_animation_objects.add(channel_obj.name)
+            clear_action_fcurves(channel_obj)
         apply_channel(channel)
 
 
