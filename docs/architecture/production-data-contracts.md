@@ -45,11 +45,12 @@ case-folded similarity.
 | `runId` | `run:<slug>` | One attempt at a specific short revision |
 | `setupId` | `setup:<slug>` | The Chunk 0 setup record; pinned references to it are `<setupId>@<setup.revision>` exactly, matched by §8 step 13 |
 | `chunkId` | `chunk:0` (setup only); `chunk:<n>` with `n >= 1` (timed only) | Role-locked: `setup.chunkId` is exactly `chunk:0`, a timed chunk's `chunkId` is a nonzero `chunk:<n>`; timed chunks in array order must form the exact sequence `1..=N` with `chunks[i].index == i + 1` and `chunks[i].chunkId == "chunk:<i + 1>"` (§8 step 11) |
-| `beatId` | `beat:<slug>` | One story beat; unique across the whole short |
-| `shotId` | `shot:<n>` | One shot on the timeline |
-| `lineId` | `line:<slug>` | One attributed line inside a shot |
+| `beatId` | `beat:<slug>` | One story beat; unique across the whole short (`DUPLICATE_BEAT_ID`, §8 step 4) |
+| `shotId` | `shot:<n>` | One shot on the timeline; unique bundle-wide (`DUPLICATE_ENTITY_ID`, §8 step 4) |
+| `lineId` | `line:<slug>` | One attributed line inside a shot; unique bundle-wide (`DUPLICATE_ENTITY_ID`, §8 step 4) |
+| `attemptId` | `attempt:<slug>` | One model attempt on the Run; unique across `run.modelAttempts[]` (`DUPLICATE_ATTEMPT_ID`, §8 step 4) |
 | `speakerId` | `speaker:<slug>` | One speaker identity resolved by Chunk 0 or the pinned directory |
-| `artifactId` | `artifact:<slug>` | One immutable artifact, always paired with its `contentHash` and project-scoped `grantRef` |
+| `artifactId` | `artifact:<slug>` | One immutable artifact, always paired with its `contentHash` and project-scoped `grantRef`; unique across `artifacts[]` (`DUPLICATE_ARTIFACT_ID`, §8 step 4) |
 
 Two identifier rules apply to **every** ID and reference field in the
 schema, without exception:
@@ -88,7 +89,12 @@ form `sha256:` plus 64 lowercase hex digits, a positive `sizeBytes`, the
 `grant:proj:<slug>@<revision>` scoping read authorization to the project,
 and pinned `upstreamRefs`. The same hash always denotes the same bytes;
 correcting content produces a new artifact with a new hash, never an
-in-place edit.
+in-place edit. An `artifactId` is declared **once** in `artifacts[]`: a
+second declaration of the same `artifactId` — even a byte-identical
+repeat, and a fortiori a conflicting repeat with a different
+`contentHash`, grant, or `upstreamRefs` — selects neither object
+deterministically downstream, so step 4 (§8) rejects **any** duplicate
+`artifactId` with `DUPLICATE_ARTIFACT_ID` before publication.
 
 **Artifact grants are bound to the pinned project (mandatory semantic
 rule).** The schema pattern on `grantRef` checks shape only; JSON Schema
@@ -120,9 +126,11 @@ product contract §3). Concretely:
   `modelRef`, outcome, and required non-empty pinned `upstreamRefs`). One chunk may be drafted by several attempts
   (parallel shot writes plus a repair, as in the valid fixture's
   `chunk:2`), and one attempt may draft only part of a chunk. An attempt
-  may name a `chunkId` for traceability; that link never makes the chunk
-  a call boundary and never derives chunk boundaries from the attempt
-  list.
+  may name a `chunkId` for traceability (resolved at step 15, §8);
+  that link never makes the chunk a call boundary and never derives
+  chunk boundaries from the attempt list. Each `attemptId` is declared
+  once per run: a repeat in `run.modelAttempts[]` is rejected at
+  step 4 with `DUPLICATE_ATTEMPT_ID` (§2, §8).
 - A retry of a run reuses the same pinned inputs. Changed inputs produce
   a new short revision, never a mutated run or a silently re-cut chunk.
 
@@ -245,6 +253,23 @@ positive integer revision (`pinnedRef`: `name@<revision>`, e.g.
   short. Publishing a local entry upward creates a new directory
   revision for future runs; it never mutates the pinned revision
   (product contract §6).
+- **Every reference resolves (mandatory semantic rule).** Pinned shape
+  is not resolution. Step 15 (§8) requires **every** reference-bearing
+  field — every `upstreamRefs` array (bundle, setup, timed chunks,
+  model attempts, artifacts), `shots[].subjectRefs`,
+  `shots[].audioCueRefs`, `run.modelAttempts[].chunkId`,
+  `run.modelAttempts[].outputArtifactIds`, and the declaration fields
+  listed in §8 — to resolve, by exact string equality, to an entity
+  declared in this bundle (the pinned `projectRef`/`shortRef`,
+  `"<setupId>@<setup.revision>"`, the declared chunks, shots, beats,
+  lines, speakers, attempts and artifacts, `setup.resolvedRefs`, or
+  `setup.localOverrides` `with`/`replaces`) or to an entry of the
+  pinned project directory revision brought into the bundle by a
+  declaration field. A dangling reference such as
+  `artifact:missing@1`, and a cross-project reference such as
+  `set:other-project@1` in `subjectRefs`, resolve nowhere and are
+  rejected with `UNRESOLVED_REFERENCE`, never silently dropped,
+  rewritten, or read outside the pinned project.
 
 ## 7. Schema versioning and upgrade policy
 
@@ -286,7 +311,7 @@ code, so every invalid bundle produces exactly one declared code:
 | 1 | `json-parse` | `INVALID_JSON` | The file parses as JSON |
 | 2 | `version-dispatch` | `UNSUPPORTED_SCHEMA_VERSION` | `schemaVersion` is the integer 1, checked before any v1 schema work |
 | 3 | `schema` | `SCHEMA_INVALID` (or `TIMED_SETUP` for any timing/screen-time/edit-speech/caption failure on `setup`) | Validates against `production-handoff.v1.schema.json`; `setup.chunkId` must be `chunk:0`, each timed `chunkId` must match `^chunk:[1-9][0-9]*$`, and every timed chunk must carry both `entryState` and `exitState` (required; an empty object declares no facts, omission is schema-invalid) |
-| 4 | `semantic-duplicate-beat-id` | `DUPLICATE_BEAT_ID` | Beat IDs unique bundle-wide, across chunks and shots |
+| 4 | `semantic-duplicate-entity-ids` | `DUPLICATE_BEAT_ID` / `DUPLICATE_ARTIFACT_ID` / `DUPLICATE_ATTEMPT_ID` / `DUPLICATE_ENTITY_ID` | Entity IDs unique bundle-wide, checked in this sub-order: (a) `beatId` across all chunks/shots — duplicate emits `DUPLICATE_BEAT_ID` (the `invalid-duplicate-ids.json` outcome); (b) `artifactId` across `artifacts[]` — any repeat, conflicting or identical, emits `DUPLICATE_ARTIFACT_ID`; (c) `attemptId` across `run.modelAttempts[]` — any repeat emits `DUPLICATE_ATTEMPT_ID`; (d) `shotId` bundle-wide, `lineId` bundle-wide, and `speakerId` within each speaker list (`setup.resolvedSpeakers[]`, `pinnedDirectory.speakers[]`) — any repeat emits `DUPLICATE_ENTITY_ID`. Timed `chunkId`/`index` uniqueness is step 11 (`CHUNK_ID_INDEX_MISMATCH`), not this step |
 | 5 | `semantic-unknown-speaker` | `UNKNOWN_SPEAKER` | Every line `speakerId` resolves in Chunk 0 or the pinned directory |
 | 6 | `semantic-run-id` | `RUN_ID_MISMATCH` | Top-level `runId` equals `run.runId` |
 | 7 | `semantic-duration` | `DURATION_OUT_OF_RANGE` | `0 < totalFrames <= fps * 300` |
@@ -297,6 +322,7 @@ code, so every invalid bundle produces exactly one declared code:
 | 12 | `semantic-revision-pins` | `REVISION_PIN_MISMATCH` | `projectRef` equals `"<projectId>@<projectRevision>"` and `shortRef` equals `"<shortId>@<shortRevision>"`; repeated pins `run.projectRef`/`run.shortRef` and `pinnedDirectory.projectRef` (with `pinnedDirectory.revision` vs `projectRevision`) equal the top-level pins exactly (§6) |
 | 13 | `semantic-setup-reference` | `SETUP_REFERENCE_MISMATCH` | Every `setup:*` upstream reference equals the exact declared `"<setup.setupId>@<setup.revision>"` by exact string equality (§6) |
 | 14 | `semantic-chunk-continuity` | `UNKNOWN_STATE_SUBJECT` / `CHUNK_CONTINUITY_MISMATCH` | Two ordered parts. (1) Subject resolution: every key in every timed chunk's `entryState` and `exitState` must resolve by exact string equality to a declared subject reference in `setup.resolvedRefs` or `setup.localOverrides` (`with`/`replaces`; v1 declares no `cast`/`props` subject set) — an unresolved/typo key such as `bead@4` is rejected with `UNKNOWN_STATE_SUBJECT` **before** any boundary comparison. (2) Full carryover: for every adjacent timed chunk pair `(chunks[i], chunks[i + 1])` in array order, `chunks[i].exitState.keys() ⊆ chunks[i + 1].entryState.keys()` and every carried value must be exactly equal (`chunks[i].exitState[k] == chunks[i + 1].entryState[k]`); an omitted key — including an empty `{}` `entryState` after a non-empty `exitState` — is rejected with `CHUNK_CONTINUITY_MISMATCH`. In v1 Chunk 0 declares no initial-state map, so `chunks[0].entryState` is the initial timed state and no Chunk 0 comparison applies (its keys must still resolve) |
+| 15 | `semantic-referential-integrity` | `UNRESOLVED_REFERENCE` | Every reference-bearing field resolves by exact string equality to an entity declared in this bundle or to an entry of the pinned project directory revision brought in by a declaration field (§8 precise statement below: full field inventory, resolution universe, declaration-vs-use distinction, and project-scope guard). Fields already owned by an earlier specific step keep that step's code (`speakerId` step 5, `grantRef` step 10, revision pins step 12, `setup:*` upstream refs step 13, state keys step 14); this step owns every remaining reference and emits `UNRESOLVED_REFERENCE` for a dangling or cross-project reference such as `artifact:missing@1` or `set:other-project@1` |
 
 Two classification rules matter for the fixtures. First, the
 `TIMED_SETUP` classification matches the schema and this pipeline
@@ -310,13 +336,14 @@ screen-time, edit-speech, or caption violation on `setup`, at whichever
 pipeline stage it is detected. The `invalid-timed-setup.json` fixture
 proves the `frameRange` case; the same rule covers a nonzero
 `speechInEditFrames` or a nonzero `captionsInEdit` identically. Second,
-steps 4–14 are semantic because JSON Schema cannot express them
-(cross-chunk uniqueness, speaker resolution against two sources,
+steps 4–15 are semantic because JSON Schema cannot express them
+(bundle-wide entity-ID uniqueness, speaker resolution against two sources,
 duration arithmetic over two fields, exact chunk coverage and nested
 range containment, artifact grant binding to the pinned project,
 positional timed-chunk `index`/`chunkId` contiguity, top-level
-revision-pin consistency, setup-reference matching, and cross-chunk
-state continuity). Step 7 owns both duration bounds
+revision-pin consistency, setup-reference matching, cross-chunk
+state continuity, and resolution of every remaining reference against
+the declared entities and the pinned directory revision). Step 7 owns both duration bounds
 because the schema sets `"minimum": 0` on `totalFrames`, so zero and
 overlong durations alike reach step 7 and emit `DURATION_OUT_OF_RANGE`
 rather than a step-3 `SCHEMA_INVALID`. Each semantic
@@ -445,6 +472,121 @@ chunk `chunk:2` `[120, 360)` escapes both its chunk and
 `[0, totalFrames)`, so it is rejected with
 `TIMELINE_RANGE_OUT_OF_BOUNDS` (§5), never clamped into the cut.
 
+Entity-ID uniqueness deserves one precise statement: step 4
+(`semantic-duplicate-entity-ids`) collects every declared ID of each
+kind bundle-wide and checks kinds in the sub-order beat, artifact,
+attempt, shot, line, speaker, so the first duplicated kind owns the
+code. A repeated `beatId` — `beat:bead-waits` in `chunk:1` `shot:1`
+and again in `chunk:2` `shot:3`, as in `invalid-duplicate-ids.json` —
+emits `DUPLICATE_BEAT_ID` and the fixture outcome is unchanged. A
+repeated `artifactId` in `artifacts[]` emits `DUPLICATE_ARTIFACT_ID`
+whether the repeat is byte-identical or conflicting (different
+`contentHash`, `sizeBytes`, `producingStage`, `grantRef`, or
+`upstreamRefs`): there is exactly one declaration per artifact, so a
+consumer resolving `artifact:last-drop-frames@1` never has to choose
+between two objects. A repeated `attemptId` in
+`run.modelAttempts[]` — for example renaming `attempt:chunk2-repair`
+to the already-used `attempt:chunk2-shot3-write` — emits
+`DUPLICATE_ATTEMPT_ID`, so retry and spend reconciliation keyed by
+`attemptId` can never merge two distinct pieces of model work. A
+repeated `shotId` or `lineId` anywhere in the bundle emits
+`DUPLICATE_ENTITY_ID`, as does a repeated `speakerId` within
+`setup.resolvedSpeakers[]` or within `pinnedDirectory.speakers[]`
+(the same speaker declared once in each source is not a duplicate:
+step 5 resolves a line against either source). Timed chunk identity
+is the one deliberate exception to this step: duplicate or
+non-contiguous timed `index`/`chunkId` values are rejected at step 11
+with `CHUNK_ID_INDEX_MISMATCH`, never with a step-4 code.
+
+Referential integrity deserves one precise statement: step 15
+(`semantic-referential-integrity`, `UNRESOLVED_REFERENCE`) is the
+catch-all resolution pass for every reference-bearing field the
+earlier specific steps do not already own, and it runs last so the
+more specific codes keep precedence (`speakerId` step 5, `grantRef`
+step 10, top-level and repeated revision pins step 12, `setup:*`
+entries in `upstreamRefs` step 13, `entryState`/`exitState` keys
+step 14). The field inventory is exhaustive for v1 — no
+reference-bearing field is exempt:
+
+- **Use fields (must resolve against the resolution universe below):**
+  bundle `upstreamRefs[]`; `setup.upstreamRefs[]`;
+  `chunks[].upstreamRefs[]`; `chunks[].shots[].subjectRefs[]`;
+  `chunks[].shots[].audioCueRefs[]`;
+  `run.modelAttempts[].upstreamRefs[]`;
+  `run.modelAttempts[].chunkId` (unpinned: must be the declared
+  `chunk:0` or a declared timed `chunkId`);
+  `run.modelAttempts[].outputArtifactIds[]` (unpinned: each must be a
+  declared `artifactId` in `artifacts[]`);
+  `artifacts[].upstreamRefs[]`.
+- **Declaration fields (bring a pinned-directory entry into the
+  bundle; checked by the project-scope guard below, then available as
+  resolution targets):** `setup.resolvedRefs[]`;
+  `setup.localOverrides[].replaces` and `.with`;
+  `setup.resolvedSpeakers[].speakerRef` and `.voiceRef`;
+  `pinnedDirectory.speakers[].speakerRef` and `.voiceRef`;
+  `run.modelAttempts[].modelRef`. A declaration field is how an entry
+  of the pinned directory revision — sets, camera and sound
+  references in `resolvedRefs`, speaker and voice identities, model
+  catalogue entries in `modelRef` — enters the bundle; the entry's
+  existence at exactly the pinned directory revision is the claim
+  Chunk 0 makes by declaring it there, under a `pinnedDirectory`
+  whose `projectRef`/`revision` step 12 already bound to the top-level
+  pins. Declaration fields are not exempt from project isolation:
+  see the guard below.
+
+The **resolution universe** for a use field is exactly, by exact
+string equality (never prefix, family, or case-folded similarity):
+(1) the pinned `projectRef` and `shortRef`; (2) the declared setup
+pin `"<setupId>@<setup.revision>"` (already step 13 for `setup:*`
+upstream entries); (3) every entry of `setup.resolvedRefs[]`; (4)
+every `setup.localOverrides[]` `with` and `replaces` reference;
+(5) every `speakerRef`/`voiceRef` declared by a speaker in
+`setup.resolvedSpeakers[]` or `pinnedDirectory.speakers[]`; and
+(6) the constructed v1 pinned form `"<declaredId>@1"` of every
+bundle-declared chunk (`chunk:0`, timed `chunk:<n>`), shot, beat,
+line, speaker, attempt, and artifact ID — v1 declares no per-entity
+revision for chunks, shots, beats, lines, attempts, or artifacts, so
+`@1` is the only pinned spelling a bundle-internal reference to such
+an entity may take (for example `chunk:1@1`, `attempt:<id>@1`, and
+`artifact:<id>@1` in the valid fixture resolve this way). Anything
+else — a name declared nowhere, a declared ID at any other revision,
+a `proj:`/`short:`/`setup:` pin for a different project, short, or
+setup — resolves nowhere and is rejected at step 15 with
+`UNRESOLVED_REFERENCE`. The **project-scope guard** for declaration
+fields applies the same isolation to the fields that import pinned
+directory entries: a declaration whose base is `proj:` MUST equal the
+pinned `projectRef` exactly, a base of `short:` MUST equal the pinned
+`shortRef`, and a base of `setup:` MUST equal the declared setup pin;
+any other pinned base (`set:`, `sound:`, `camera:`, `model:`,
+`speaker:` voice references, unnamespaced subjects such as `bead@3`)
+is a pinned-directory entry import, accepted only under the pinned
+directory revision step 12 bound.
+
+The valid fixture passes step 15 cleanly, field by field: bundle
+and setup `upstreamRefs` are the two top-level pins; chunk
+`upstreamRefs` are the declared setup pin and the project pin; every
+`subjectRefs` entry (`bead@3`, `chute@2`, `basin@1`, `flower@1`) and
+every `audioCueRefs` entry (`sound:room-tone@1`,
+`sound:bead-roll@1`, `sound:contact-click@1`, `sound:bloom-chime@1`)
+is an entry of `setup.resolvedRefs`; model-attempt `upstreamRefs`
+resolve to the project pin, `set:workshop-chute@1` (a `resolvedRefs`
+entry), the setup pin, `chunk:1@1` (constructed form of the declared
+`chunk:1`), and `attempt:chunk2-shot3-write@1` (constructed form of
+that declared attempt); every model-attempt `chunkId` is `chunk:0`,
+`chunk:1`, or `chunk:2` as declared; artifact `upstreamRefs` resolve
+to the short and project pins and to `artifact:last-drop-storyboard@1`
+and `artifact:last-drop-frames@1` (constructed forms of the declared
+artifacts); and every declaration field is in project scope
+(`resolvedRefs` leads with the pinned project pin, and each
+`modelRef` such as `model:example-writer@1` is a pinned model
+catalogue import under the pinned directory revision). Mutations
+that pass steps 1–14 fail here instead: an artifact `upstreamRefs`
+of `artifact:missing@1` names no declared artifact, and a
+`subjectRefs` of `set:other-project@1` is declared in no
+`resolvedRefs`, `localOverrides`, speaker, or pinned form — both are
+rejected with `UNRESOLVED_REFERENCE`, never repaired by dropping the
+entry or by reading the other project's asset.
+
 ## 9. Fixtures and expected outcomes
 
 `expected-outcomes.json` is normative for the fixture set: it lists the
@@ -453,7 +595,7 @@ validation order above and maps each fixture to its exact result.
 | Fixture | Expected | Stage | Error code |
 | --- | --- | --- | --- |
 | `valid-two-chunk-handoff.json` | pass | — | — |
-| `invalid-duplicate-ids.json` | fail | `semantic-duplicate-beat-id` | `DUPLICATE_BEAT_ID` |
+| `invalid-duplicate-ids.json` | fail | `semantic-duplicate-entity-ids` | `DUPLICATE_BEAT_ID` |
 | `invalid-dangling-speaker.json` | fail | `semantic-unknown-speaker` | `UNKNOWN_SPEAKER` |
 | `invalid-unsupported-version.json` | fail | `version-dispatch` | `UNSUPPORTED_SCHEMA_VERSION` |
 | `invalid-timed-setup.json` | fail | `schema` | `TIMED_SETUP` |
@@ -522,7 +664,23 @@ step 14 with `UNKNOWN_STATE_SUBJECT` before any boundary comparison;
 and that `chunk:2.entryState` emptied to `{}` after `chunk:1` exited
 with `bead@3` and `flower@1` is rejected at step 14 with
 `CHUNK_CONTINUITY_MISMATCH` (every exited key must be carried into
-the next chunk's entry state).
+the next chunk's entry state); that a second declaration of
+`artifact:last-drop-frames` in `artifacts[]` (conflicting `contentHash`
+or identical) passes the schema but is rejected at step 4 with
+`DUPLICATE_ARTIFACT_ID`; that renaming `attempt:chunk2-repair` to the
+already-used `attempt:chunk2-shot3-write` passes the schema but is
+rejected at step 4 with `DUPLICATE_ATTEMPT_ID`; that a repeated
+`shotId` or `lineId` is likewise rejected at step 4 with
+`DUPLICATE_ENTITY_ID`, while the duplicate-`beatId` fixture still
+emits `DUPLICATE_BEAT_ID` at that step; that an artifact
+`upstreamRefs` entry mutated to the dangling `artifact:missing@1`
+passes steps 1–14 but is rejected at step 15 with
+`UNRESOLVED_REFERENCE`; that a `subjectRefs` entry mutated to the
+cross-project `set:other-project@1` is likewise rejected at step 15
+with `UNRESOLVED_REFERENCE`; and that the unmutated valid fixture
+passes every step-15 resolution check, including every
+`upstreamRefs`, `subjectRefs`, `audioCueRefs`, `modelAttempts[].chunkId`
+and `modelAttempts[].outputArtifactIds` entry (§8).
 Schema validation of a bundle is
 the receiving stage's job at handoff time; the commands above prove
 the artifacts themselves are well-formed and behave as declared.
