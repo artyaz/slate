@@ -22,6 +22,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
+
 use crate::WorkflowError;
 
 /// Deterministic request key binding one branch to its exact inputs.
@@ -45,7 +47,11 @@ pub fn join_subject(join_stage: &StageId) -> Result<SubjectKey, DomainError> {
     SubjectKey::new(format!("join:{}", join_stage.as_str()))
 }
 
-/// Deterministic request key for the join stage.
+/// Deterministic request key for the join stage. Legacy key bound
+/// only to `(run_id, join_stage, input_revision)`; new join execution
+/// uses [`join_request_key_for_plan`], which also binds the exact
+/// branch plan and branch outputs so a changed plan can never collide
+/// with or reuse a stale join checkpoint.
 pub fn join_request_key(
     run_id: &RunId,
     join_stage: &StageId,
@@ -57,6 +63,73 @@ pub fn join_request_key(
         join_stage.as_str(),
         input_revision.value()
     ))
+}
+
+fn hash_field(hasher: &mut Sha256, field: &str) {
+    hasher.update((field.len() as u64).to_be_bytes());
+    hasher.update(field.as_bytes());
+}
+
+fn hex_digest(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Deterministic SHA-256 digest binding a join to the exact ordered
+/// branch plan (stage + subject per branch, in declared order) and
+/// the exact verified branch output refs (hash, size, media type and
+/// producing stage, in declared branch order).
+pub fn join_inputs_digest(plan: &BranchPlan, branch_outputs: &[Vec<ArtifactRef>]) -> String {
+    let mut hasher = Sha256::new();
+    hash_field(&mut hasher, "slate.workflow/join-inputs-v1");
+    hash_field(&mut hasher, plan.run_id.as_str());
+    hash_field(&mut hasher, plan.project_id.as_str());
+    hash_field(&mut hasher, plan.join_stage.as_str());
+    hash_field(&mut hasher, &plan.input_revision.value().to_string());
+    hash_field(&mut hasher, &plan.branches.len().to_string());
+    hash_field(&mut hasher, &branch_outputs.len().to_string());
+    for (index, branch) in plan.branches.iter().enumerate() {
+        hash_field(&mut hasher, branch.stage.as_str());
+        hash_field(&mut hasher, branch.subject.as_str());
+        let outputs: &[ArtifactRef] = branch_outputs.get(index).map_or(&[], Vec::as_slice);
+        hash_field(&mut hasher, &outputs.len().to_string());
+        for artifact in outputs {
+            hash_field(&mut hasher, artifact.hash.as_str());
+            hash_field(&mut hasher, &artifact.size_bytes.to_string());
+            hash_field(&mut hasher, &artifact.media_type);
+            hash_field(&mut hasher, artifact.producing_stage.as_str());
+        }
+    }
+    hex_digest(hasher)
+}
+
+/// Deterministic request key for the join stage, bound to
+/// `inputs_digest` (see [`join_inputs_digest`]).
+pub fn join_request_key_for_inputs(
+    run_id: &RunId,
+    join_stage: &StageId,
+    input_revision: Revision,
+    inputs_digest: &str,
+) -> Result<RequestKey, DomainError> {
+    RequestKey::new(format!(
+        "{}:{}:join:{}:{}",
+        run_id.as_str(),
+        join_stage.as_str(),
+        input_revision.value(),
+        inputs_digest
+    ))
+}
+
+/// Join request key for an exact plan + verified branch outputs.
+pub fn join_request_key_for_plan(
+    plan: &BranchPlan,
+    branch_outputs: &[Vec<ArtifactRef>],
+) -> Result<RequestKey, DomainError> {
+    let digest = join_inputs_digest(plan, branch_outputs);
+    join_request_key_for_inputs(&plan.run_id, &plan.join_stage, plan.input_revision, &digest)
 }
 
 /// Identity handed to a branch executor for one dispatch.
@@ -312,9 +385,22 @@ fn validate_plan(plan: &BranchPlan) -> Result<(), WorkflowError> {
     if plan.branches.is_empty() {
         return Err(invalid_plan("branch plan declares no branches"));
     }
+    let reserved_join_subject = join_subject(&plan.join_stage)?;
     let mut subjects = HashSet::new();
     let mut stage_subjects = HashSet::new();
     for branch in &plan.branches {
+        if branch.stage == plan.join_stage {
+            return Err(invalid_plan(format!(
+                "branch {} uses stage {} which is reserved for the join stage",
+                branch.subject, branch.stage
+            )));
+        }
+        if branch.subject == reserved_join_subject {
+            return Err(invalid_plan(format!(
+                "branch subject {} collides with the reserved join checkpoint subject for stage {}",
+                branch.subject, plan.join_stage
+            )));
+        }
         if !subjects.insert(branch.subject.as_str()) {
             return Err(invalid_plan(format!(
                 "duplicate branch subject {}",
@@ -338,17 +424,23 @@ const DEFAULT_LEASE_TTL_SECS: u64 = 300;
 /// belong to the plan's project; creation uses the plan's input
 /// revision as the short revision (the plan pins that exact revision).
 #[allow(clippy::result_large_err)]
+fn check_run_project(record: &RunRecord, plan: &BranchPlan) -> Result<(), WorkflowError> {
+    if record.project_id() != &plan.project_id {
+        return Err(WorkflowError::Message(format!(
+            "existing run {} belongs to project {}, not {}",
+            plan.run_id,
+            record.project_id(),
+            plan.project_id
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
 async fn ensure_run<S: RunStore>(store: &S, plan: &BranchPlan) -> Result<RunRecord, WorkflowError> {
     match store.load_run(&plan.run_id).await {
         Ok(record) => {
-            if record.project_id() != &plan.project_id {
-                return Err(WorkflowError::Message(format!(
-                    "existing run {} belongs to project {}, not {}",
-                    plan.run_id,
-                    record.project_id(),
-                    plan.project_id
-                )));
-            }
+            check_run_project(&record, plan)?;
             Ok(record)
         }
         Err(RunStoreError::NotFound { .. }) => {
@@ -365,8 +457,14 @@ async fn ensure_run<S: RunStore>(store: &S, plan: &BranchPlan) -> Result<RunReco
                 .await
             {
                 Ok(record) => Ok(record),
-                // A concurrent creator won the race: reuse its record.
-                Err(RunStoreError::Conflict { .. }) => Ok(store.load_run(&plan.run_id).await?),
+                // A concurrent creator won the race: reload its record
+                // and enforce the same project-ownership check as the
+                // normal load arm before reusing the run.
+                Err(RunStoreError::Conflict { .. }) => {
+                    let record = store.load_run(&plan.run_id).await?;
+                    check_run_project(&record, plan)?;
+                    Ok(record)
+                }
                 Err(e) => Err(WorkflowError::RunStore(e)),
             }
         }
@@ -606,9 +704,16 @@ async fn claim_and_prepare<S: RunStore>(
 ) -> Result<ClaimPrepared, WorkflowError> {
     let prior_attempts = store.list_attempts(&ownership.run_id, request_key).await?;
     let attempt_number = prior_attempts.len() + 1;
+    // Bind attempt identity to the exact request key (which for the
+    // join embeds the branch-inputs digest) so re-executing the same
+    // stage/subject for different inputs cannot collide with the
+    // previous attempt/reservation ids.
+    let mut key_hasher = Sha256::new();
+    key_hasher.update(request_key.as_str().as_bytes());
+    let request_key_suffix: String = hex_digest(key_hasher).chars().take(16).collect();
     let attempt_id = AttemptId::new(format!(
-        "{}:{}:{}:attempt:{}",
-        ownership.run_id, ownership.stage, ownership.subject, attempt_number
+        "{}:{}:{}:{}:attempt:{}",
+        ownership.run_id, ownership.stage, ownership.subject, request_key_suffix, attempt_number
     ))?;
     let claim = store
         .try_claim_dispatch(
@@ -643,8 +748,8 @@ async fn claim_and_prepare<S: RunStore>(
         }
     };
     let reservation_id = format!(
-        "{}:{}:{}:reservation:{}",
-        ownership.run_id, ownership.stage, ownership.subject, attempt_number
+        "{}:{}:{}:{}:reservation:{}",
+        ownership.run_id, ownership.stage, ownership.subject, request_key_suffix, attempt_number
     );
     let prepared = async {
         store
@@ -954,7 +1059,7 @@ async fn execute_join_with<S: RunStore, A: ArtifactStore>(
     branch_outputs: Vec<Vec<ArtifactRef>>,
     join_executor: &Arc<dyn JoinExecutor>,
 ) -> Result<WorkflowProgress, WorkflowError> {
-    let request_key = join_request_key(&plan.run_id, &plan.join_stage, plan.input_revision)?;
+    let request_key = join_request_key_for_plan(plan, &branch_outputs)?;
     let subject = join_subject(&plan.join_stage)?;
     let ownership = RequestOwnership {
         run_id: plan.run_id.clone(),
@@ -1171,6 +1276,7 @@ impl<S: RunStore, A: ArtifactStore> StageExecutionCoordinator<S, A> {
         plan: &BranchPlan,
         spec: &BranchSpec,
     ) -> Result<BranchOutcome, WorkflowError> {
+        validate_plan(plan)?;
         ensure_run(&self.run_store, plan).await?;
         execute_branch_with(
             &self.run_store,
@@ -1195,26 +1301,34 @@ impl<S: RunStore, A: ArtifactStore> StageExecutionCoordinator<S, A> {
     ) -> Result<WorkflowProgress, WorkflowError> {
         validate_plan(plan)?;
         ensure_run(&self.run_store, plan).await?;
+        // Gate on durable checkpoints first: this yields the exact
+        // current branch outputs whose digest binds the join.
+        let branch_outputs = JoinGate::check(&self.run_store, &self.artifacts, plan).await?;
+        let expected_request_key = join_request_key_for_plan(plan, &branch_outputs)?;
         let subject = join_subject(&plan.join_stage)?;
         let existing = self
             .run_store
             .load_checkpoint(&plan.run_id, &plan.join_stage, &subject)
             .await?;
+        // Replay only when the persisted join checkpoint was produced
+        // for these exact inputs: its request keys must contain the
+        // digest-bound key for the current ordered branch plan and
+        // branch outputs. A checkpoint from a different branch set,
+        // order, or output refs is stale and must not be reused.
         let joined = existing.as_ref().is_some_and(|cp| {
             cp.status == StageStatus::Succeeded
                 && cp.input_revision == plan.input_revision
                 && !cp.output_refs.is_empty()
+                && cp.request_keys.contains(&expected_request_key)
         });
         if joined {
             let cp = existing.expect("checked is_some above");
             verify_refs(&self.artifacts, &cp.output_refs).await?;
-            let branch_outputs = JoinGate::check(&self.run_store, &self.artifacts, plan).await?;
             return Ok(WorkflowProgress::Completed {
                 branch_outputs,
                 join_output_refs: cp.output_refs,
             });
         }
-        let branch_outputs = JoinGate::check(&self.run_store, &self.artifacts, plan).await?;
         execute_join_with(
             &self.run_store,
             &self.artifacts,
@@ -1271,28 +1385,31 @@ impl<S: RunStore, A: ArtifactStore> StageExecutionCoordinator<S, A> {
                         let lease_ttl_secs = self.lease_ttl_secs;
                         let owned_plan = plan.clone();
                         let owned_spec = spec.clone();
-                        handles.push(tokio::task::spawn_local(async move {
-                            (
-                                index,
-                                execute_branch_with(
-                                    &store,
-                                    &artifacts,
-                                    &worker_id,
-                                    lease_ttl_secs,
-                                    &owned_plan,
-                                    &owned_spec,
+                        handles.push((
+                            index,
+                            tokio::task::spawn_local(async move {
+                                (
+                                    index,
+                                    execute_branch_with(
+                                        &store,
+                                        &artifacts,
+                                        &worker_id,
+                                        lease_ttl_secs,
+                                        &owned_plan,
+                                        &owned_spec,
+                                    )
+                                    .await,
                                 )
-                                .await,
-                            )
-                        }));
+                            }),
+                        ));
                     }
                     let mut collected: Vec<(usize, Result<BranchOutcome, WorkflowError>)> =
                         Vec::new();
-                    for handle in handles {
+                    for (index, handle) in handles {
                         match handle.await {
                             Ok(pair) => collected.push(pair),
                             Err(error) => collected.push((
-                                usize::MAX,
+                                index,
                                 Err(WorkflowError::Message(format!(
                                     "branch task failed: {error}"
                                 ))),
@@ -1304,7 +1421,11 @@ impl<S: RunStore, A: ArtifactStore> StageExecutionCoordinator<S, A> {
                 .await;
             for (index, result) in results {
                 match result {
-                    Ok(outcome) => outcomes[index] = Some(outcome),
+                    Ok(outcome) => {
+                        if let Some(slot) = outcomes.get_mut(index) {
+                            *slot = Some(outcome);
+                        }
+                    }
                     Err(error) => {
                         if first_error.is_none() {
                             first_error = Some(error);

@@ -7,6 +7,7 @@ publish = false
 description = "Stage orchestration over Slate ports (offline rehearsal smoke workflow)."
 
 [dependencies]
+sha2.workspace = true
 slate-domain.workspace = true
 slate-ports.workspace = true
 tokio.workspace = true

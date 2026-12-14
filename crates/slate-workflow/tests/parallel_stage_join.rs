@@ -486,3 +486,428 @@ async fn join_gate_rejects_incomplete_and_revision_mismatched_plans() {
     assert_eq!(count(&counters.join), 1, "join re-executed on replay");
     cleanup(&root);
 }
+
+/// Finding (SLA-66 pass 1): a join checkpoint must only replay for the
+/// exact branch plan + branch outputs that produced it. Identical
+/// replay reuses it with 0 extra join calls; reversing branch order
+/// (same run/join_stage/input_revision) must re-execute the join.
+#[tokio::test]
+async fn join_replay_binds_exact_branch_plan_and_outputs() {
+    let root = temp_root("joinbind");
+    let (run_id, project_id, short_id) = ids("joinbind");
+    let counters = FixtureCounters::new();
+    let (store, artifacts) = open_stores(&root);
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let revision = Revision::new(1);
+    let no_stop = || Arc::new(AtomicBool::new(false)) as Arc<AtomicBool>;
+    let plan = two_shot_plan(
+        &run_id,
+        &project_id,
+        &short_id,
+        revision,
+        counters.shot_executor(&counters.shot_01, no_stop(), 0),
+        counters.shot_executor(&counters.shot_02, no_stop(), 0),
+    );
+    let join = counters.join_executor();
+    let first = coordinator.run_workflow(&plan, &join).await.unwrap();
+    let WorkflowProgress::Completed {
+        branch_outputs,
+        join_output_refs: first_join_refs,
+    } = &first
+    else {
+        panic!("expected Completed, got: {first:?}");
+    };
+    assert_eq!(count(&counters.join), 1);
+
+    // Digest/key helpers: identical inputs are stable, reversed
+    // branch order (plan and outputs together) changes the digest.
+    let digest = join_inputs_digest(&plan, branch_outputs);
+    assert_eq!(digest, join_inputs_digest(&plan, branch_outputs));
+    let mut reversed_outputs = branch_outputs.clone();
+    reversed_outputs.reverse();
+    let mut reversed_plan = plan.clone();
+    reversed_plan.branches.reverse();
+    assert_ne!(
+        digest,
+        join_inputs_digest(&reversed_plan, &reversed_outputs),
+        "reversed branch order must change the join inputs digest"
+    );
+    assert_ne!(
+        join_request_key_for_plan(&plan, branch_outputs).unwrap(),
+        join_request_key_for_plan(&reversed_plan, &reversed_outputs).unwrap()
+    );
+
+    // (a) Identical replay: 0 extra join executions, same join ref.
+    let replay = coordinator.try_run_join(&plan, &join).await.unwrap();
+    assert_eq!(count(&counters.join), 1, "identical replay re-ran the join");
+    match &replay {
+        WorkflowProgress::Completed {
+            join_output_refs, ..
+        } => assert_eq!(*join_output_refs, *first_join_refs),
+        other => panic!("expected Completed replay, got: {other:?}"),
+    }
+
+    // (b) Same (run_id, join_stage, input_revision), reversed branch
+    // order: the stale join artifact must NOT be reused.
+    let reversed = coordinator
+        .try_run_join(&reversed_plan, &join)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&counters.join),
+        2,
+        "join reused stale checkpoint for a changed branch order"
+    );
+    let WorkflowProgress::Completed {
+        branch_outputs: reversed_seen,
+        join_output_refs: second_join_refs,
+    } = &reversed
+    else {
+        panic!("expected Completed for reversed plan, got: {reversed:?}");
+    };
+    assert_ne!(
+        *second_join_refs, *first_join_refs,
+        "changed branch order returned the stale join artifact"
+    );
+    // Join received outputs in the reversed declared order.
+    let expected_reversed: Vec<ContentHash> = reversed_seen
+        .iter()
+        .flatten()
+        .map(|artifact| artifact.hash.clone())
+        .collect();
+    assert_eq!(*counters.received.lock().unwrap(), expected_reversed);
+    let mut expected_original = expected_reversed.clone();
+    expected_original.reverse();
+    assert_ne!(expected_reversed, expected_original);
+
+    // Replaying the reversed plan identically now reuses its join.
+    let replay2 = coordinator
+        .try_run_join(&reversed_plan, &join)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&counters.join),
+        2,
+        "identical reversed replay re-ran the join"
+    );
+    match &replay2 {
+        WorkflowProgress::Completed {
+            join_output_refs, ..
+        } => assert_eq!(*join_output_refs, *second_join_refs),
+        other => panic!("expected Completed replay, got: {other:?}"),
+    }
+    cleanup(&root);
+}
+
+/// Finding (SLA-66 pass 1): branches colliding with the join
+/// checkpoint identity are rejected by plan validation.
+#[tokio::test]
+async fn branch_colliding_with_join_checkpoint_is_rejected() {
+    let root = temp_root("joincol");
+    let (run_id, project_id, short_id) = ids("joincol");
+    let counters = FixtureCounters::new();
+    let (store, artifacts) = open_stores(&root);
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let join = counters.join_executor();
+    let exec =
+        |c: &Arc<AtomicUsize>| counters.shot_executor(c, Arc::new(AtomicBool::new(false)), 0);
+
+    // Branch stage == join_stage (any subject) collides.
+    let bad_stage = BranchPlan::new(
+        run_id.clone(),
+        project_id.clone(),
+        short_id.clone(),
+        Revision::new(1),
+        vec![BranchSpec::new(
+            stage("join-assemble"),
+            subject("shot-01"),
+            exec(&counters.shot_01),
+        )],
+        stage("join-assemble"),
+    );
+    let err = coordinator
+        .try_run_join(&bad_stage, &join)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            WorkflowError::StageExecution(StageExecutionError::InvalidPlan { .. })
+        ),
+        "expected InvalidPlan for join-stage branch, got: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("reserved for the join"),
+        "error must explain the collision: {err}"
+    );
+
+    // Branch subject == reserved join subject collides even on a
+    // different stage.
+    let reserved = join_subject(&stage("join-assemble")).unwrap();
+    let bad_subject = BranchPlan::new(
+        run_id.clone(),
+        project_id.clone(),
+        short_id.clone(),
+        Revision::new(1),
+        vec![BranchSpec::new(
+            stage("shot-render"),
+            reserved,
+            exec(&counters.shot_01),
+        )],
+        stage("join-assemble"),
+    );
+    let err = coordinator
+        .try_run_join(&bad_subject, &join)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            WorkflowError::StageExecution(StageExecutionError::InvalidPlan { .. })
+        ),
+        "expected InvalidPlan for join-subject branch, got: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("join checkpoint subject"),
+        "error must explain the collision: {err}"
+    );
+    assert_eq!(count(&counters.join), 0);
+    cleanup(&root);
+}
+
+struct PanickingExecutor;
+
+impl BranchExecutor for PanickingExecutor {
+    fn execute<'a>(
+        &'a self,
+        _ctx: BranchContext,
+    ) -> Pin<Box<dyn Future<Output = Result<BranchOutput, BranchError>> + Send + 'a>> {
+        Box::pin(async move { panic!("branch executor boom") })
+    }
+}
+
+/// Finding (SLA-66 pass 1): a panicking branch task must surface as a
+/// clean `Err(WorkflowError::Message(..))`, never an OOB panic while
+/// indexing outcomes.
+#[tokio::test]
+async fn panicking_branch_returns_clean_error() {
+    let root = temp_root("panic");
+    let (run_id, project_id, short_id) = ids("panic");
+    let counters = FixtureCounters::new();
+    let (store, artifacts) = open_stores(&root);
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let plan = BranchPlan::new(
+        run_id.clone(),
+        project_id.clone(),
+        short_id.clone(),
+        Revision::new(1),
+        vec![
+            BranchSpec::new(
+                stage("shot-render"),
+                subject("shot-01"),
+                Arc::new(PanickingExecutor),
+            ),
+            BranchSpec::new(
+                stage("shot-render"),
+                subject("shot-02"),
+                counters.shot_executor(&counters.shot_02, Arc::new(AtomicBool::new(false)), 0),
+            ),
+        ],
+        stage("join-assemble"),
+    );
+    let join = counters.join_executor();
+    let err = coordinator.run_workflow(&plan, &join).await.unwrap_err();
+    assert!(
+        matches!(&err, WorkflowError::Message(msg) if msg.contains("branch task failed")),
+        "expected clean Message error from panicking branch, got: {err:?}"
+    );
+    assert_eq!(
+        count(&counters.join),
+        0,
+        "join ran behind a panicked branch"
+    );
+    cleanup(&root);
+}
+
+/// Fake store simulating a lost `create_run` race: the run is absent
+/// on first load, `create_run` reports `Conflict`, and the winning
+/// record (different project) appears on reload.
+#[derive(Clone)]
+struct RacingStore {
+    winner: Arc<Mutex<Option<RunRecord>>>,
+    winner_project: ProjectId,
+}
+
+impl RacingStore {
+    fn conflict_err() -> RunStoreError {
+        RunStoreError::Conflict {
+            expected: Revision::new(0),
+            actual: Revision::new(1),
+        }
+    }
+    fn not_found(run_id: &RunId) -> RunStoreError {
+        RunStoreError::NotFound {
+            run_id: run_id.clone(),
+        }
+    }
+}
+
+impl RunStore for RacingStore {
+    async fn create_run(&self, run: NewRun) -> Result<RunRecord, RunStoreError> {
+        let mut slot = self.winner.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(RunRecord::new(
+                run.run_id.clone(),
+                self.winner_project.clone(),
+                run.short_id.clone(),
+                run.short_revision,
+                run.pinned_directory_revision,
+                Revision::new(1),
+                StageStatus::Pending,
+                RunLifecycle::Active,
+                run.pinned_skill_refs.clone(),
+                run.policy_ref.clone(),
+            ));
+        }
+        Err(Self::conflict_err())
+    }
+    async fn load_run(&self, run_id: &RunId) -> Result<RunRecord, RunStoreError> {
+        match &*self.winner.lock().unwrap() {
+            Some(record) if record.run_id() == run_id => Ok(record.clone()),
+            _ => Err(Self::not_found(run_id)),
+        }
+    }
+    async fn transition_run_lifecycle(
+        &self,
+        _run_id: &RunId,
+        _expected_rev: Revision,
+        _new_lifecycle: RunLifecycle,
+    ) -> Result<RunRecord, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn commit_checkpoint(
+        &self,
+        _commit: CheckpointCommit,
+    ) -> Result<CommittedCheckpoint, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn load_checkpoint(
+        &self,
+        _run_id: &RunId,
+        _stage: &StageId,
+        _subject: &SubjectKey,
+    ) -> Result<Option<Checkpoint>, RunStoreError> {
+        Ok(None)
+    }
+    async fn try_claim_dispatch(
+        &self,
+        _ownership: &RequestOwnership,
+        _key: &RequestKey,
+        _attempt_id: AttemptId,
+        _owner: WorkerId,
+        _lease_ttl_secs: u64,
+    ) -> Result<DispatchClaim, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn record_attempt(
+        &self,
+        _lease: &DispatchLease,
+        _attempt: AttemptRecord,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn mark_dispatched(&self, _lease: &DispatchLease) -> Result<(), RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn release_undispatched_claim(
+        &self,
+        _lease: &DispatchLease,
+    ) -> Result<(), RunStoreError> {
+        Ok(())
+    }
+    async fn update_attempt(
+        &self,
+        _lease: &DispatchLease,
+        _outcome: AttemptOutcome,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn reconcile_unknown_attempt(
+        &self,
+        _key: &RequestKey,
+        _attempt_id: &AttemptId,
+        _resolution: ReconciliationResolution,
+    ) -> Result<ReconciliationRecord, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn list_attempts(
+        &self,
+        _run_id: &RunId,
+        _request_key: &RequestKey,
+    ) -> Result<Vec<AttemptRecord>, RunStoreError> {
+        Ok(Vec::new())
+    }
+    async fn reserve_spend(
+        &self,
+        _lease: &DispatchLease,
+        _reservation: NewSpendReservation,
+    ) -> Result<SpendReservation, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn settle_spend(
+        &self,
+        _reservation_id: &str,
+        _settlement: SpendSettlement,
+    ) -> Result<SpendReservation, RunStoreError> {
+        Err(Self::conflict_err())
+    }
+    async fn load_reservation(
+        &self,
+        _attempt_id: &AttemptId,
+    ) -> Result<Option<SpendReservation>, RunStoreError> {
+        Ok(None)
+    }
+}
+
+/// Finding (SLA-66 pass 1): when a concurrent creator wins the
+/// `create_run` race with a different `project_id`, the loser must
+/// reject the winner's run instead of reusing it unchecked.
+#[tokio::test]
+async fn concurrent_create_conflict_enforces_project_ownership() {
+    let root = temp_root("race");
+    let (run_id, project_id, short_id) = ids("race");
+    let winner_project = ProjectId::new("project-sla66-other-winner".to_string()).unwrap();
+    let counters = FixtureCounters::new();
+    let artifacts = LocalArtifactStore::new(root.join("artifacts")).unwrap();
+    let store = RacingStore {
+        winner: Arc::new(Mutex::new(None)),
+        winner_project: winner_project.clone(),
+    };
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let plan = two_shot_plan(
+        &run_id,
+        &project_id,
+        &short_id,
+        Revision::new(1),
+        counters.shot_executor(&counters.shot_01, Arc::new(AtomicBool::new(false)), 0),
+        counters.shot_executor(&counters.shot_02, Arc::new(AtomicBool::new(false)), 0),
+    );
+    let err = coordinator
+        .execute_branch(&plan, &plan.branches[0])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, WorkflowError::Message(msg) if msg.contains("belongs to project")),
+        "cross-project race winner must be rejected, got: {err:?}"
+    );
+    assert!(
+        err.to_string().contains(winner_project.as_str()),
+        "error must name the winner project: {err}"
+    );
+    assert_eq!(
+        count(&counters.shot_01),
+        0,
+        "branch executed under a foreign-project run"
+    );
+    cleanup(&root);
+}
