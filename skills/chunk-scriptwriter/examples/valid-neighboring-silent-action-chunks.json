@@ -1,0 +1,35 @@
+{
+  "exampleKey": "valid-neighboring-silent-action-chunks",
+  "short": {"shortRef": "short:last-drop@1", "kind": "story", "fps": 24, "frameRange": {"start": 0, "end": 360, "endExclusive": true}, "durationSeconds": 15},
+  "globalArc": "A cobalt bead waits above a chute, rolls into a basin and triggers the mechanical flower to bloom.",
+  "chunkZero": {"setupRef": "setup:last-drop-chunk0@1", "resolvedSpeakers": [], "resolvedSubjects": ["bead@3", "chute@2", "basin@1", "flower@1"], "resolvedEnvironment": ["set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1"]},
+  "priorChunkSummary": "",
+  "establishedFacts": [],
+  "endingBeatId": "beat:flower-bloom",
+  "chunks": [
+    {
+      "chunkId": "chunk:1",
+      "fps": 24,
+      "frameRange": {"start": 0, "end": 180, "endExclusive": true},
+      "entryState": {"bead@3": "balanced above chute at [-0.82, 0.62, 0]", "flower@1": "drooping, petal opening angle 0 deg"},
+      "exitState": {"bead@3": "midway down chute, moving left to right", "flower@1": "drooping, petal opening angle 0 deg"},
+      "beats": [
+        {"beatId": "beat:opening-tableau", "frameRange": {"start": 0, "end": 60, "endExclusive": true}, "actions": ["Hold a locked wide view of the bench; the cobalt bead balances above the high end of the chute."], "narration": [], "lines": [], "soundCueRefs": ["sound:room-tone@1"]},
+        {"beatId": "beat:quiet-wait", "frameRange": {"start": 60, "end": 120, "endExclusive": true}, "actions": ["Keep the bead poised and the five flower petals closed; let the stillness read."], "narration": [], "lines": [], "soundCueRefs": ["sound:room-tone@1"]},
+        {"beatId": "beat:bead-starts", "frameRange": {"start": 120, "end": 180, "endExclusive": true}, "actions": ["On the hard cut, the bead begins rolling down the chute from left to right; the camera holds the full path."], "narration": [], "lines": [], "soundCueRefs": ["sound:room-tone@1", "sound:bead-roll@1"]}
+      ]
+    },
+    {
+      "chunkId": "chunk:2",
+      "fps": 24,
+      "frameRange": {"start": 180, "end": 360, "endExclusive": true},
+      "entryState": {"bead@3": "midway down chute, moving left to right", "flower@1": "drooping, petal opening angle 0 deg"},
+      "exitState": {"bead@3": "resting in basin at [0.62, -0.56, 0]", "flower@1": "bloom open, petal opening angle 75 deg, held"},
+      "beats": [
+        {"beatId": "beat:bead-continues", "frameRange": {"start": 180, "end": 228, "endExclusive": true}, "actions": ["Continue the uninterrupted left-to-right roll; the bead reaches the basin lip."], "narration": [], "lines": [], "soundCueRefs": ["sound:room-tone@1", "sound:bead-roll@1"]},
+        {"beatId": "beat:basin-contact", "frameRange": {"start": 228, "end": 240, "endExclusive": true}, "actions": ["At frame 228 the bead lands, clicks and settles at [0.62, -0.56, 0]."], "narration": [], "lines": [], "soundCueRefs": ["sound:room-tone@1", "sound:contact-click@1"]},
+        {"beatId": "beat:flower-bloom", "frameRange": {"start": 240, "end": 360, "endExclusive": true}, "actions": ["After contact, unfold all five petals together from 0 to 75 degrees across frames 240–335, then hold the open pose unchanged through frame 359; keep the settled bead visible."], "narration": [], "lines": [], "soundCueRefs": ["sound:room-tone@1", "sound:bloom-chime@1"]}
+      ]
+    }
+  ]
+}

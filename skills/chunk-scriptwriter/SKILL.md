@@ -1,0 +1,20 @@
+# Chunk Scriptwriter
+
+Contract v1 package `slate.chunk-scriptwriter@1.0.0` expands one assigned timed chunk (`chunk:1` or later) into visual actions, optional narration, attributed dialogue and non-speech sound hooks. Chunk 0 remains untimed and is the authority for speaker, voice, prop and environment identities.
+
+## Inputs and boundaries
+
+- Use the global arc, assigned beats, chunk `[startFrame,endFrame)` and `fps`; the overall short must be at most 300 seconds.
+- Begin in every required `entryState` and end in every required `exitState`. Adjacent chunks carry each prior exit value into the next entry unchanged.
+- Resolve each line's `speakerId` and `voiceRef` exactly against Chunk 0. Keep a recurring character's voice and cadence stable; never invent a speaker.
+- Keep every beat and line inside the chunk. Lines must also fit their owning beat and speaking-rate budget; do not overlap lines from the same speaker.
+
+## Continuity and ending
+
+Use `priorChunkSummary` and `establishedFacts` to avoid repeating setup or exposition. Preserve the assigned arc and don't resolve the ending before `endingBeatId`. If the chunk is final, the payoff belongs only in that assigned final beat.
+
+## Modes
+
+A silent-action chunk may have zero narration and dialogue lines. Make its visual actions legible and attach only available non-speech sound cue references. A dialogue-heavy chunk may use multiple attributed lines, provided each character voice is distinct and every line fits its beat's duration.
+
+Worked examples and evaluation definitions are in `examples/` and `evaluations/`.

@@ -1,0 +1,30 @@
+{
+  "exampleKey": "counterexample-repeated-exposition-early-ending",
+  "expectedResult": "reject",
+  "violations": ["no-repeated-exposition", "chunk-zero-speaker-resolution", "ending-beat-guard"],
+  "short": {"shortRef": "short:last-drop-dialogue@1", "kind": "story", "fps": 24, "frameRange": {"start": 0, "end": 360, "endExclusive": true}, "durationSeconds": 15},
+  "chunkZero": {"resolvedSpeakers": [{"speakerId": "speaker:maker", "voiceRef": "voice:maker@1"}, {"speakerId": "speaker:apprentice", "voiceRef": "voice:apprentice@1"}]},
+  "endingBeatId": "beat:flower-bloom",
+  "establishedFacts": ["The basin is steady.", "The maker gave a brief instruction; the apprentice confirmed readiness."],
+  "chunks": [
+    {
+      "chunkId": "chunk:1",
+      "frameRange": {"start": 0, "end": 180, "endExclusive": true},
+      "entryState": {"bead@3": "balanced above chute", "flower@1": "closed"},
+      "exitState": {"bead@3": "midway down chute", "flower@1": "closed"},
+      "beats": [{"beatId": "beat:setup", "frameRange": {"start": 0, "end": 180, "endExclusive": true}, "actions": ["The bead begins to roll."], "lines": [{"lineId": "line:setup-maker", "speakerId": "speaker:maker", "voiceRef": "voice:maker@1", "delivery": "measured", "text": "The basin is steady.", "frameRange": {"start": 10, "end": 70, "endExclusive": true}}]}]
+    },
+    {
+      "chunkId": "chunk:2",
+      "frameRange": {"start": 180, "end": 360, "endExclusive": true},
+      "entryState": {"bead@3": "midway down chute", "flower@1": "closed"},
+      "exitState": {"bead@3": "resting in basin", "flower@1": "open"},
+      "priorChunkSummary": "The basin is steady.",
+      "establishedFacts": ["The basin is steady."],
+      "beats": [
+        {"beatId": "beat:premature-payoff", "frameRange": {"start": 180, "end": 228, "endExclusive": true}, "actions": ["Before contact, the flower suddenly blooms completely; the ending is resolved."], "lines": [{"lineId": "line:unknown-voice", "speakerId": "speaker:visitor", "voiceRef": "voice:visitor@1", "delivery": "dramatic", "text": "The basin is steady.", "frameRange": {"start": 181, "end": 228, "endExclusive": true}}]},
+        {"beatId": "beat:flower-bloom", "frameRange": {"start": 228, "end": 360, "endExclusive": true}, "actions": ["Hold the already-open flower."], "lines": []}
+      ]
+    }
+  ]
+}
