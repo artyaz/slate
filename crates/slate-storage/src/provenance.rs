@@ -419,6 +419,34 @@ impl JsonParser {
     }
 }
 
+/// Split one delimiter-free key segment into subwords at camelCase and
+/// letter/digit transitions, so `accessToken` yields `token` and
+/// `token2` yields `token`, while `tokenizer` stays a single subword.
+fn key_subwords(segment: &str) -> Vec<String> {
+    let chars: Vec<char> = segment.chars().collect();
+    let mut words = Vec::new();
+    let mut start = 0;
+    for i in 1..chars.len() {
+        let prev = chars[i - 1];
+        let curr = chars[i];
+        let next = chars.get(i + 1).copied();
+        let boundary = (prev.is_ascii_lowercase() || prev.is_ascii_digit())
+            && curr.is_ascii_uppercase()
+            || prev.is_ascii_uppercase()
+                && curr.is_ascii_uppercase()
+                && matches!(next, Some(c) if c.is_ascii_lowercase())
+            || prev.is_ascii_alphabetic() != curr.is_ascii_alphabetic();
+        if boundary {
+            words.push(chars[start..i].iter().collect());
+            start = i;
+        }
+    }
+    if start < chars.len() {
+        words.push(chars[start..].iter().collect());
+    }
+    words
+}
+
 fn is_credential_key(key: &str) -> bool {
     let normalized: String = key
         .to_lowercase()
@@ -428,8 +456,13 @@ fn is_credential_key(key: &str) -> bool {
     if normalized.is_empty() {
         return false;
     }
-    // Normalized forms cover `set-cookie`/`set_cookie` -> `setcookie`,
-    // `session_id` -> `sessionid`, and `private_key` -> `privatekey`.
+    // Strong substrings in the fully normalized form cover compound and
+    // concatenated keys (`proxy_authorization`, `x-authorization`,
+    // `set_cookie` -> `setcookie`, `private_key` -> `privatekey`,
+    // `client_secret`, `myApiKey`). `token` and `session` are handled
+    // at word level below so safe names such as `max_tokens` (word
+    // `tokens`) and `tokenizer` are not rejected; compound token forms
+    // (`accesstoken`, `refreshtoken`, ...) are listed here explicitly.
     if matches!(
         normalized.as_str(),
         "apikey"
@@ -439,11 +472,6 @@ fn is_credential_key(key: &str) -> bool {
             | "secret"
             | "clientsecret"
             | "token"
-            | "accesstoken"
-            | "refreshtoken"
-            | "authtoken"
-            | "sessiontoken"
-            | "bearertoken"
             | "credential"
             | "credentials"
             | "privatekey"
@@ -452,24 +480,63 @@ fn is_credential_key(key: &str) -> bool {
             | "setcookie"
             | "bearer"
             | "sessionid"
+            | "session"
     ) {
         return true;
     }
-    normalized.contains("apikey")
+    if normalized.contains("apikey")
+        || normalized.contains("authorization")
         || normalized.contains("password")
         || normalized.contains("passwd")
         || normalized.contains("secret")
         || normalized.contains("credential")
-        || normalized.contains("credentials")
         || normalized.contains("privatekey")
         || normalized.contains("cookie")
-        || normalized.contains("setcookie")
         || normalized.contains("bearer")
         || normalized.contains("sessionid")
-        || normalized.ends_with("accesstoken")
-        || normalized.ends_with("refreshtoken")
-        || normalized.ends_with("authtoken")
-        || normalized.ends_with("sessiontoken")
+        || normalized.contains("sessiontoken")
+        || normalized.contains("accesstoken")
+        || normalized.contains("refreshtoken")
+        || normalized.contains("authtoken")
+        || normalized.contains("bearertoken")
+        || normalized.contains("oauthtoken")
+    {
+        return true;
+    }
+    // Word-level matching: split the key on `_`, `-`, `.`, and space,
+    // then on camelCase/letter-digit transitions inside each segment,
+    // and reject when any resulting word names a credential. This
+    // catches `proxy_authorization`, `oauth_token_value`,
+    // `refresh_token_v2`, and `accessToken`, while `max_tokens` and
+    // `tokenizer` pass because their word is `tokens`/`tokenizer`,
+    // not the exact word `token`.
+    for segment in key.split(['_', '-', '.', ' ']) {
+        if segment.is_empty() {
+            continue;
+        }
+        for word in key_subwords(segment) {
+            let word = word.to_lowercase();
+            if matches!(
+                word.as_str(),
+                "authorization"
+                    | "token"
+                    | "secret"
+                    | "password"
+                    | "passwd"
+                    | "cookie"
+                    | "bearer"
+                    | "credential"
+                    | "credentials"
+                    | "apikey"
+                    | "privatekey"
+                    | "session"
+                    | "auth"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn reject_credential_keys(value: &Json) -> Result<(), ArtifactProvenanceError> {
@@ -514,6 +581,13 @@ fn canonical_number(raw: &str) -> Result<String, ArtifactProvenanceError> {
         None => (rest, "0"),
     };
     let exponent: i64 = exp_part.parse().map_err(|_| invalid())?;
+    // Reject extreme exponents cleanly instead of overflowing the
+    // i64 exponent arithmetic below (comparison form avoids the
+    // `i64::MIN.abs()` overflow panic on `1e-9223372036854775808`).
+    const MAX_ABS_EXPONENT: i64 = 308;
+    if !(-MAX_ABS_EXPONENT..=MAX_ABS_EXPONENT).contains(&exponent) {
+        return Err(invalid());
+    }
     let (int_part, frac_part) = match mantissa.split_once('.') {
         Some((i, f)) => (i, f),
         None => (mantissa, ""),
@@ -537,31 +611,40 @@ fn canonical_number(raw: &str) -> Result<String, ArtifactProvenanceError> {
     let mut coeff = digits.to_string();
     while coeff.ends_with('0') {
         coeff.pop();
-        exponent_adj += 1;
+        exponent_adj = exponent_adj.checked_add(1).ok_or_else(invalid)?;
     }
     let sign = if negative { "-" } else { "" };
     // Scientific form: d[.ddd]e<sci_exp> with value = coeff * 10^exponent_adj.
-    let scientific = |sign: &str, coeff: &str, exponent_adj: i64| -> String {
-        let sci_exp = exponent_adj + coeff.len() as i64 - 1;
-        if coeff.len() == 1 {
-            format!("{sign}{}e{sci_exp}", &coeff[0..1])
-        } else {
-            format!("{sign}{}.{}e{sci_exp}", &coeff[0..1], &coeff[1..])
-        }
-    };
+    let scientific =
+        |sign: &str, coeff: &str, exponent_adj: i64| -> Result<String, ArtifactProvenanceError> {
+            let sci_exp = exponent_adj
+                .checked_add(coeff.len() as i64)
+                .and_then(|v| v.checked_sub(1))
+                .ok_or_else(invalid)?;
+            Ok(if coeff.len() == 1 {
+                format!("{sign}{}e{sci_exp}", &coeff[0..1])
+            } else {
+                format!("{sign}{}.{}e{sci_exp}", &coeff[0..1], &coeff[1..])
+            })
+        };
     const MAX_PLAIN: i64 = 4096;
     if exponent_adj >= 0 {
-        if coeff.len() as i64 + exponent_adj > MAX_PLAIN {
-            return Ok(scientific(sign, &coeff, exponent_adj));
+        let plain_len = (coeff.len() as i64)
+            .checked_add(exponent_adj)
+            .ok_or_else(invalid)?;
+        if plain_len > MAX_PLAIN {
+            return scientific(sign, &coeff, exponent_adj);
         }
         return Ok(format!(
             "{sign}{coeff}{}",
             "0".repeat(exponent_adj as usize)
         ));
     }
-    let point_pos = coeff.len() as i64 + exponent_adj;
+    let point_pos = (coeff.len() as i64)
+        .checked_add(exponent_adj)
+        .ok_or_else(invalid)?;
     if point_pos < -MAX_PLAIN {
-        return Ok(scientific(sign, &coeff, exponent_adj));
+        return scientific(sign, &coeff, exponent_adj);
     }
     if point_pos > 0 {
         let split = point_pos as usize;
@@ -1347,10 +1430,16 @@ mod tests {
             r#"{"Set-Cookie":"session=secret"}"#,
             r#"{"session_id":"abc"}"#,
             r#"{"session_token":"abc"}"#,
-            r#"{"private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+            r#"{"private_key":"placeholder-value"}"#,
             r#"{"credential":"abc"}"#,
             r#"{"credentials":{"user":"u"}}"#,
             r#"{"nested":{"Cookie":"session=secret"}}"#,
+            r#"{"proxy_authorization":"v"}"#,
+            r#"{"x_authorization":"v"}"#,
+            r#"{"oauth_token_value":"v"}"#,
+            r#"{"refresh_token_v2":"v"}"#,
+            r#"{"access_token":"v"}"#,
+            r#"{"accessToken":"v"}"#,
         ] {
             assert!(
                 matches!(
@@ -1360,5 +1449,44 @@ mod tests {
                 "{settings} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn safe_token_like_keys_are_accepted() {
+        // `max_tokens`/`tokenizer` contain `token` as a substring but
+        // their word is `tokens`/`tokenizer`, not the exact word
+        // `token`, so they are model settings, not credentials.
+        for settings in [
+            r#"{"max_tokens":1024}"#,
+            r#"{"tokenizer":"cl100k"}"#,
+            r#"{"model":"m1","max_tokens":1024,"temperature":0}"#,
+        ] {
+            assert!(
+                canonicalize_generator_settings(settings).is_ok(),
+                "{settings} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_exponents_are_rejected_without_panic() {
+        for settings in [
+            r#"{"n":1e9223372036854775807}"#,
+            r#"{"n":1e-9223372036854775808}"#,
+            r#"{"n":1e309}"#,
+            r#"{"n":1e-309}"#,
+            r#"{"n":10e9223372036854775807}"#,
+        ] {
+            assert!(
+                matches!(
+                    canonicalize_generator_settings(settings),
+                    Err(ArtifactProvenanceError::InvalidSettings { .. })
+                ),
+                "{settings} must be rejected"
+            );
+        }
+        // Boundary exponents still canonicalize.
+        assert!(canonicalize_generator_settings(r#"{"n":1e308}"#).is_ok());
+        assert!(canonicalize_generator_settings(r#"{"n":1e-308}"#).is_ok());
     }
 }

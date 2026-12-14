@@ -650,17 +650,31 @@ impl LocalArtifactStore {
         Ok(map.get(&key).cloned())
     }
 
-    /// Record a project-wide grant for `hash` if none exists yet for this
-    /// project, otherwise return the existing grant unchanged. Duplicate
-    /// publishes of identical content under a new run/attempt reuse the
-    /// existing grant instead of failing on a run/stage conflict.
+    /// Record a project-wide grant (`run_id == None`) for `hash` if none
+    /// exists yet for this project, otherwise return the existing grant
+    /// unchanged. Duplicate publishes of identical content under a new
+    /// run/attempt reuse the existing grant instead of failing on a
+    /// run/stage conflict.
+    ///
+    /// Scope matching is exact: a durable run-scoped grant
+    /// (`run_id == Some(..)`, e.g. recorded by an ordinary run-scoped
+    /// `put`) is never reused as a project-wide grant, because that
+    /// would silently widen a run-private artifact to the whole project
+    /// (or claim provenance readable by runs the grant rejects). Such a
+    /// mismatch is rejected with `Unauthorized`, leaving the durable
+    /// run-scoped grant untouched.
     pub(crate) fn ensure_project_grant(
         &self,
         project_id: &ProjectId,
         hash: &ContentHash,
         producing_stage: &StageId,
     ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        // The requested scope for a provenance publish is project-wide.
+        let requested_run_id: Option<&RunId> = None;
         if let Some(existing) = self.existing_project_grant(project_id, hash)? {
+            if existing.run_id.as_ref() != requested_run_id {
+                return Err(ArtifactStoreError::Unauthorized { hash: hash.clone() });
+            }
             return Ok(existing);
         }
         let grant = ArtifactGrant {
@@ -672,10 +686,13 @@ impl LocalArtifactStore {
         match self.record_grant(&grant) {
             Ok(()) => Ok(grant),
             Err(ArtifactStoreError::Unauthorized { .. }) => {
-                // A concurrent publisher recorded a grant first; it is
-                // authoritative and reusable for this project.
-                self.existing_project_grant(project_id, hash)?
-                    .ok_or_else(|| ArtifactStoreError::Unauthorized { hash: hash.clone() })
+                // A concurrent publisher recorded a grant first. Reuse
+                // it only on an exact scope match; a concurrent
+                // run-scoped grant must not become project-wide here.
+                match self.existing_project_grant(project_id, hash)? {
+                    Some(existing) if existing.run_id.as_ref() == requested_run_id => Ok(existing),
+                    _ => Err(ArtifactStoreError::Unauthorized { hash: hash.clone() }),
+                }
             }
             Err(e) => Err(e),
         }

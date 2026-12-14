@@ -167,6 +167,70 @@ fn blob_inode(path: &std::path::Path) -> u64 {
 }
 
 #[tokio::test]
+async fn run_scoped_grant_is_not_reused_as_project_wide_grant() {
+    let root = temp_root("runscopedreuse");
+    let store = open_pair(&root);
+    let proj = project("proj-a");
+    let content = b"run private bytes";
+
+    // An ordinary run-scoped put owns the only grant for this hash.
+    let artifact_ref = store
+        .artifacts()
+        .put(PutArtifact {
+            content: content.to_vec(),
+            media_type: "application/json".to_string(),
+            grant: NewArtifactGrant {
+                project_id: proj.clone(),
+                run_id: Some(run("run-a")),
+                producing_stage: stage("script"),
+            },
+        })
+        .await
+        .unwrap();
+
+    // A provenance publish (which records a project-wide grant) must
+    // not reuse that run-scoped grant as a project-wide one.
+    let result = store
+        .publish_with_provenance(publish_req(
+            content,
+            &proj,
+            "run-b",
+            "script",
+            "attempt-1",
+            vec![],
+            vec![],
+            r#"{"model":"m1"}"#,
+        ))
+        .await;
+    assert!(
+        matches!(result, Err(ArtifactProvenanceError::Unauthorized { .. })),
+        "expected Unauthorized, got {result:?}"
+    );
+    // No provenance row was recorded, and the grant was not widened:
+    // run-a can still read, other runs and project-wide auth cannot.
+    let hash = hash_of(content);
+    assert_eq!(store.trace_artifact(&proj, &hash).unwrap(), None);
+    let auth_a = ReadAuthorization {
+        project_id: proj.clone(),
+        run_id: Some(run("run-a")),
+    };
+    assert_eq!(
+        store
+            .artifacts()
+            .read(&artifact_ref, &auth_a)
+            .await
+            .unwrap(),
+        content
+    );
+    assert!(matches!(
+        store.artifacts().read(&artifact_ref, &auth(&proj)).await,
+        Err(ArtifactStoreError::Unauthorized { .. })
+    ));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn interrupted_write_never_appears_complete() {
     let root = temp_root("interrupted");
     let store = open_pair(&root);
