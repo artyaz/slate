@@ -29,7 +29,12 @@
     },
     {
       "id": "timed-chunk-zero",
-      "condition": "Chunk 0 carries a frame range, nonzero screen time, edit speech or captions, or timed dialogue.",
+      "condition": "setupTiming.chunkId is not exactly chunk:0, screenTimeFrames, speechInEditFrames, or captionsInEdit is not exactly zero, or a frame range or timed dialogue is present.",
+      "result": "reject"
+    },
+    {
+      "id": "permanent-canon-mutation",
+      "condition": "canonMutation has any non-empty value, or any permanent project-canon entry (including any returning or non-returning entry) is mutated, added, or removed without a project revision.",
       "result": "reject"
     },
     {
