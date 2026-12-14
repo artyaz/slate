@@ -151,7 +151,7 @@ Every ID and reference in v1 is a single-line, typed, exact-match token:
 | `materialId` | `mat:<slug>` | One declared material (`DUPLICATE_MATERIAL_ID`) |
 | `lightId` | `light:<slug>` | One declared light (`DUPLICATE_LIGHT_ID`) |
 | `cameraId` | `camera:<slug>` | The shot camera |
-| `shortRef` / `projectRef` / `setRef` / `rigRef` | `pinnedRef`: `name@<rev>` | Revision-pinned parents, e.g. `short:last-drop@1`, `set:workshop-chute@1`, `camera:vertical-9x16@1` |
+| `shortRef` / `projectRef` / `setRef` / `rigRef` | `pinnedRef`: `^(proj\|project\|short\|set\|rig\|camera\|asset\|local\|setup\|char\|voice\|beat\|mat\|light):[a-z][a-z0-9_-]*@[1-9][0-9]*$` | Revision-pinned parents, e.g. `short:last-drop@1`, `set:workshop-chute@1`, `camera:vertical-9x16@1` |
 | `assetRef` | `asset:<id>@<rev>`, `local:<id>@<rev>`, or bare `<id>@<rev>` | Immutable pinned asset reference (below) |
 
 Two rules apply to **every** ID and reference field without exception, exactly
@@ -172,6 +172,30 @@ as in the production-handoff schema:
   well-formed `bead@99` still fails when the shot manifest declares only
   `bead@3` (§10 step 8).
 
+The exact `pinnedRef` syntax is normative and closed:
+
+```text
+^(proj|project|short|set|rig|camera|asset|local|setup|char|voice|beat|mat|light):[a-z][a-z0-9_-]*@[1-9][0-9]*$
+```
+
+That is, one namespace prefix from that closed list (`proj`, `project`,
+`short`, `set`, `rig`, `camera`, `asset`, `local`, `setup`, `char`,
+`voice`, `beat`, `mat`, `light`), a single `:`, a name starting with a
+lowercase letter and continuing with lowercase letters, digits, `_`, or
+`-`, then `@` and a positive integer revision with no leading zero. The
+name character class contains no `.`, so `..` traversal is
+unrepresentable; it contains no `/` and the pattern admits exactly one
+`:`, so every matching string has zero slashes and zero `://`, and URI
+forms such as `https://host@1` and path forms such as `../outside@1` are
+schema-invalid at step 3, never merely unresolved references. The
+explicit line-terminator ban above still applies on top of the anchored
+pattern, so a trailing CR, LF, U+2028, or U+2029 is also schema-invalid.
+Every other typed ID pattern (`nodeId`, `materialId`, `lightId`,
+`cameraId`) and the `assetRef` pattern (§3.1) use the same dot-free,
+slash-free name classes for the same reason. The verification script in
+§12 probes both `https://host@1` and `../outside@1` in `pinnedRef`
+fields and requires `SCHEMA_INVALID` for each.
+
 ### 3.1 Asset references and the shot asset manifest
 
 An `assetRef` is an immutable pointer to one asset revision: `asset:<id>@<rev>`
@@ -179,9 +203,11 @@ for project assets, `local:<id>@<rev>` for short-local assets (the explainer's
 `local:gauge@1`), and the bare pinned fixture form `<id>@<rev>` used throughout
 `fixtures/last-drop/` (`chute@2`, `basin@1`, `bead@3`, `flower@1`). All three
 forms are the same kind of reference — a name and a positive integer revision —
-and the schema pattern admits no other form: no `latest`, no path (`/`, `\`),
-no `..` traversal, no URI scheme (`http:`, `file:`), no content hash standing
-in for a revision. A renderer resolves a pinned ref against the shot's own
+and the schema pattern admits no other form. The exact `assetRef` syntax is
+`^(asset:|local:)?[a-z0-9][a-z0-9_-]*@[1-9][0-9]*$`: the name class contains
+no `.`, `/`, or second `:`, so there is no `latest`, no path (`/`, `\`),
+no `..` traversal, no URI scheme (`http:`, `file:`), and no content hash
+standing in for a revision. A renderer resolves a pinned ref against the shot's own
 `assetManifest`, never against the filesystem by name.
 
 `assetManifest` is therefore part of the shot data: a list of
@@ -465,10 +491,15 @@ document. The boundary is structural, not a filter applied to text:
    `sin(frame)`), an `eval`/`exec` string, a shader/OSL program, a node-graph
    dump, a command line, a callback, a modifier or constraint stack, or an
    import directive. Any of those field names — `script`, `python`, `code`,
-   `expression`, `driver`, `eval`, `exec`, `shader`, `osl`, `command`,
-   `path`, `uri`, `url`, `file`, `bpy`, `import`, `modifier`, `constraint`,
-   `callback`, `handler` — anywhere in the document is classified
-   `ARBITRARY_SCRIPT_FORBIDDEN` at the schema step (§10 step 3).
+   `expression`, `expressions`, `driver`, `drivers`, `eval`, `exec`,
+   `shader`, `osl`, `bpy`, `command`, `path`, `uri`, `url`, `file`, `import`,
+   `modifier`, `modifiers`, `constraint`, `constraints`, `callback`,
+   `handler` — anywhere in the document is classified
+   `ARBITRARY_SCRIPT_FORBIDDEN` at the schema step (§10 step 3). This
+   enumerated list is exactly the `FORBIDDEN_KEYS` set of the embedded
+   verifier in §12 and exactly the list in `expected-outcomes.json`
+   (§10 step 3): 24 names, singular and plural forms alike, and the
+   three must stay 1-to-1 identical.
 2. **Closed operations.** Geometry creation is the six-shape enum (§4.2);
    materials are `principled-pbr` parameters (§5); lights are the four-type
    enum (§6.1); animation is keyframe channels over five transform/scalar
@@ -477,7 +508,7 @@ document. The boundary is structural, not a filter applied to text:
    `UNSUPPORTED_OPERATION`, never executed, approximated, or silently
    dropped into a nearest equivalent.
 3. **No locations to read from.** Reference patterns admit only typed IDs and
-   `name@<positive-revision>` pinned refs (§3). File paths, path traversal
+   closed-namespace `<namespace>:<name>@<positive-revision>` pinned refs (§3). File paths, path traversal
    (`..`, `/`, `\`), URI schemes, globs, and `latest` are unrepresentable:
    they fail the anchored patterns at the schema step. Asset bytes are
    resolved by the trusted store from pinned refs after validation, exactly
@@ -632,7 +663,13 @@ step-15 semantic backstop is `INVALID_KEYFRAME_VALUE`), a
 (`INVALID_KEYFRAME_VALUE`), and an out-of-domain `rotationEulerDeg`
 keyframe endpoint value `[0, 1000, 0]` (`INVALID_KEYFRAME_VALUE`) — both
 endpoint values and bezier handles are validated against
-`in_domain(prop, ...)` at step 15. It exits non-zero on any mismatch. Save
+`in_domain(prop, ...)` at step 15 — plus a `pinnedRef` URI form
+(`projectRef: "https://host@1"`, `SCHEMA_INVALID`), a `pinnedRef` path
+traversal form (`shortRef: "../outside@1"`, `SCHEMA_INVALID`), an
+`assetRef` traversal form (`SCHEMA_INVALID`), and an injected `handler`
+key on a node (`ARBITRARY_SCRIPT_FORBIDDEN`, the same classification the
+§8 list and `expected-outcomes.json` step 3 both pin for that name). It
+exits non-zero on any mismatch. Save
 it as `verify_shots.py` in the repository root (scratch only; do not commit
 it) and run it as above.
 
@@ -943,6 +980,18 @@ def main():
     probe("scale-keyframe-zero-rejected", add_vec_channel("scale", [0, 1, 1]), "INVALID_KEYFRAME_VALUE")
     probe("scale-keyframe-negative-rejected", add_vec_channel("scale", [-1, 1, 1]), "INVALID_KEYFRAME_VALUE")
     probe("rotation-keyframe-out-of-domain-rejected", add_vec_channel("rotationEulerDeg", [0, 1000, 0]), "INVALID_KEYFRAME_VALUE")
+
+    # pinnedRef is a closed namespace: exactly one ':' from the closed
+    # namespace list, a dot-free/slash-free name, then @<positive rev>.
+    # URI and path-traversal forms are schema-invalid, never unresolved.
+    probe("pinnedref-uri-rejected", lambda d: d.update(projectRef="https://host@1"), "SCHEMA_INVALID")
+    probe("pinnedref-traversal-rejected", lambda d: d.update(shortRef="../outside@1"), "SCHEMA_INVALID")
+    probe("assetref-traversal-rejected", lambda d: d["nodes"][3].update(assetRef="../outside@1"), "SCHEMA_INVALID")
+
+    # "handler" is in FORBIDDEN_KEYS (the set §8 and expected-outcomes.json
+    # step 3 enumerate identically): injecting it on a node must classify
+    # as ARBITRARY_SCRIPT_FORBIDDEN, not generic SCHEMA_INVALID.
+    probe("handler-key-forbidden", lambda d: d["nodes"][3].update(handler="on_frame()"), "ARBITRARY_SCRIPT_FORBIDDEN")
 
     print(f"failures={failures} probes_failed={probes.count(False)}")
     sys.exit(1 if failures or not all(probes) else 0)

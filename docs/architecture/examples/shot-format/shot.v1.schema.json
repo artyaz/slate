@@ -87,36 +87,36 @@
     },
     "nodeId": {
       "type": "string",
-      "pattern": "^node:[a-z0-9][a-z0-9._-]*$",
+      "pattern": "^node:[a-z0-9][a-z0-9_-]*$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
       "description": "Stable node identifier, unique within the shot (DUPLICATE_NODE_ID)."
     },
     "materialId": {
       "type": "string",
-      "pattern": "^mat:[a-z0-9][a-z0-9._-]*$",
+      "pattern": "^mat:[a-z0-9][a-z0-9_-]*$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }]
     },
     "lightId": {
       "type": "string",
-      "pattern": "^light:[a-z0-9][a-z0-9._-]*$",
+      "pattern": "^light:[a-z0-9][a-z0-9_-]*$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }]
     },
     "cameraId": {
       "type": "string",
-      "pattern": "^camera:[a-z0-9][a-z0-9._-]*$",
+      "pattern": "^camera:[a-z0-9][a-z0-9_-]*$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }]
     },
     "pinnedRef": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*@[1-9][0-9]*$",
+      "pattern": "^(proj|project|short|set|rig|camera|asset|local|setup|char|voice|beat|mat|light):[a-z][a-z0-9_-]*@[1-9][0-9]*$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
-      "description": "Revision-pinned reference name@rev with a positive integer revision, e.g. proj:last-drop-world@1, short:last-drop@1, set:workshop-chute@1, camera:vertical-9x16@1. Unpinned references are invalid where a pinnedRef is required. Shape only: cross-field pin consistency is semantic."
+      "description": "Revision-pinned reference with exact closed-namespace syntax ^(proj|project|short|set|rig|camera|asset|local|setup|char|voice|beat|mat|light):[a-z][a-z0-9_-]*@[1-9][0-9]*$ : one namespace prefix from that closed list, a single colon, a name starting with a lowercase letter followed by lowercase letters, digits, underscore or hyphen (no dot, so no .. traversal), then @ and a positive integer revision. Zero slashes and zero :// are representable: path and URI forms such as https://host@1 and ../outside@1 are schema-invalid, not merely unresolved. Examples: proj:last-drop-world@1, short:last-drop@1, set:workshop-chute@1, camera:vertical-9x16@1. Unpinned references are invalid where a pinnedRef is required. Shape only: cross-field pin consistency is semantic."
     },
     "assetRef": {
       "type": "string",
-      "pattern": "^(asset:|local:)?[a-z0-9][a-z0-9._-]*@[1-9][0-9]*$",
+      "pattern": "^(asset:|local:)?[a-z0-9][a-z0-9_-]*@[1-9][0-9]*$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
-      "description": "Immutable pinned asset reference: asset:<id>@<rev>, local:<id>@<rev> for short-local assets, or the bare pinned fixture form <id>@<rev> used by fixtures/last-drop (chute@2, basin@1, bead@3, flower@1). Exact string equality against assetManifest decides resolution; no prefix matching, no latest, no path or URI form is allowed by this pattern."
+      "description": "Immutable pinned asset reference with exact syntax ^(asset:|local:)?[a-z0-9][a-z0-9_-]*@[1-9][0-9]*$ : asset:<id>@<rev>, local:<id>@<rev> for short-local assets, or the bare pinned fixture form <id>@<rev> used by fixtures/last-drop (chute@2, basin@1, bead@3, flower@1). The name admits no dot, slash, second colon, or URI scheme, so no .. traversal, path, or :// URI form is representable. Exact string equality against assetManifest decides resolution; no prefix matching and no latest form is allowed by this pattern."
     },
     "hexColor": {
       "type": "string",
