@@ -43,7 +43,7 @@ case-folded similarity.
 | `projectId` | `proj:<slug>` | One project boundary, e.g. `proj:last-drop-world` |
 | `shortId` | `short:<slug>` | One short inside the project, e.g. `short:last-drop` |
 | `runId` | `run:<slug>` | One attempt at a specific short revision |
-| `setupId` | `setup:<slug>` | The Chunk 0 setup record |
+| `setupId` | `setup:<slug>` | The Chunk 0 setup record; pinned references to it are `<setupId>@<revision>` exactly, matched by §8 step 13 |
 | `chunkId` | `chunk:0` (setup only); `chunk:<n>` with `n >= 1` (timed only) | Role-locked: `setup.chunkId` is exactly `chunk:0`, a timed chunk's `chunkId` is a nonzero `chunk:<n>` and must equal `chunk:<index>` (§8 step 11) |
 | `beatId` | `beat:<slug>` | One story beat; unique across the whole short |
 | `shotId` | `shot:<n>` | One shot on the timeline |
@@ -111,7 +111,7 @@ product contract §3). Concretely:
   boundaries do not move.
 - Model attempts and calls are recorded **separately, on the `Run`**
   (`run.modelAttempts[]`, each with an `attemptId`, role, pinned
-  `modelRef`, and outcome). One chunk may be drafted by several attempts
+  `modelRef`, outcome, and required non-empty pinned `upstreamRefs`). One chunk may be drafted by several attempts
   (parallel shot writes plus a repair, as in the valid fixture's
   `chunk:2`), and one attempt may draft only part of a chunk. An attempt
   may name a `chunkId` for traceability; that link never makes the chunk
@@ -173,6 +173,16 @@ displayed frame is `end - 1`. Every `frameRange` in the schema requires
 - Timed chunks `1..N` must cover `[0, totalFrames)` exactly, with no
   gaps and no overlaps. `[0, 120)` followed by `[120, 360)` is exact
   coverage: frame 120 belongs only to the second range.
+- Nested ranges stay inside their parents: every shot and beat inside
+  a timed chunk MUST satisfy
+  `chunk.start <= item.start < item.end <= chunk.end`, the shots
+  inside each chunk MUST partition the chunk's `[start, end)` with no
+  gaps and no overlaps, and every beat and line MUST stay inside its
+  enclosing shot (and thereby its chunk) and within
+  `[0, totalFrames)`. Escapes are rejected at step 9 (§8) with
+  `TIMELINE_RANGE_OUT_OF_BOUNDS` (containment) or
+  `TIMELINE_COVERAGE_INVALID` (shot partition), never silently
+  re-cut or clamped into the chunk.
 - An empty cut (`totalFrames` of 0, or `[0, 0)`) is rejected.
 - A synchronized audio track is required (`audioTrack.present: true`).
   Silent characters are valid and need no lines; a missing audio track
@@ -195,13 +205,32 @@ positive integer revision (`pinnedRef`: `name@<revision>`, e.g.
 
 - The bundle pins `projectId` + `projectRevision` + `projectRef` and
   `shortId` + `shortRevision` + `shortRef`. The short resolves every
-  project reference against exactly that directory revision.
+  project reference against exactly that directory revision. The
+  three-part pins MUST agree exactly (mandatory semantic rule):
+  `projectRef` MUST equal `"<projectId>@<projectRevision>"` and
+  `shortRef` MUST equal `"<shortId>@<shortRevision>"` (for example
+  `proj:last-drop-world@1` on `proj:last-drop-world` revision 1, and
+  `short:last-drop@1` on `short:last-drop` revision 1). Where the pins
+  repeat — `run.projectRef` and `run.shortRef`, and
+  `pinnedDirectory.projectRef` with `pinnedDirectory.revision` against
+  `projectRevision` — the repeats MUST equal the top-level pins
+  exactly. JSON Schema checks each field's shape only and cannot
+  compare across fields, so validation step 12 (§8) enforces this
+  equality; any contradiction is rejected with
+  `REVISION_PIN_MISMATCH`, never silently accepted or rewritten.
 - `pinnedDirectory` records the pinned directory revision and the
   speakers it defines.
 - Every derived thing names its parents in `upstreamRefs`: the bundle,
   the setup, each timed chunk, each model attempt, and each artifact.
   Upstream entries are pinned references, so a handoff always states the
-  exact input revisions it was derived from.
+  exact input revisions it was derived from. A model attempt's
+  `upstreamRefs` is required with at least one entry (schema-enforced).
+  Any `setup:*` upstream reference MUST name the declared Chunk 0 setup
+  record exactly, as `"<setupId>@<revision>"` for a positive integer
+  revision: with `setup.setupId: "setup:last-drop-chunk0"` every setup
+  parent reference is `"setup:last-drop-chunk0@1"`, never a
+  similarly-prefixed id such as `"setup:last-drop@1"` (matched by exact
+  string equality, §8 step 13, `SETUP_REFERENCE_MISMATCH`).
 - Short-local overrides (`setup.localOverrides[]`) live only inside the
   short. Publishing a local entry upward creates a new directory
   revision for future runs; it never mutates the pinned revision
@@ -252,9 +281,11 @@ code, so every invalid bundle produces exactly one declared code:
 | 6 | `semantic-run-id` | `RUN_ID_MISMATCH` | Top-level `runId` equals `run.runId` |
 | 7 | `semantic-duration` | `DURATION_OUT_OF_RANGE` | `0 < totalFrames <= fps * 300` |
 | 8 | `semantic-frame-range` | `FRAME_RANGE_INVALID` | Every `frameRange` has `end > start` |
-| 9 | `semantic-timeline` | `TIMELINE_GAP` / `TIMELINE_OVERLAP` | Timed chunks cover `[0, totalFrames)` exactly |
+| 9 | `semantic-timeline` | `TIMELINE_GAP` / `TIMELINE_OVERLAP` / `TIMELINE_RANGE_OUT_OF_BOUNDS` / `TIMELINE_COVERAGE_INVALID` | Timed chunks cover `[0, totalFrames)` exactly; every shot and beat inside a timed chunk satisfies `chunk.start <= item.start < item.end <= chunk.end`, shots partition each chunk's `[start, end)`, and every beat/line stays inside its enclosing shot/chunk and within `[0, totalFrames)` |
 | 10 | `semantic-artifact-grant` | `ARTIFACT_GRANT_PROJECT_MISMATCH` | Every artifact `grantRef` equals `grant:<projectId>@<projectRevision>` (§2) |
 | 11 | `semantic-chunk-id-index` | `CHUNK_ID_INDEX_MISMATCH` | Every timed chunk's `chunkId` equals `chunk:<index>` exactly, for its `index >= 1` |
+| 12 | `semantic-revision-pins` | `REVISION_PIN_MISMATCH` | `projectRef` equals `"<projectId>@<projectRevision>"` and `shortRef` equals `"<shortId>@<shortRevision>"`; repeated pins `run.projectRef`/`run.shortRef` and `pinnedDirectory.projectRef` (with `pinnedDirectory.revision` vs `projectRevision`) equal the top-level pins exactly (§6) |
+| 13 | `semantic-setup-reference` | `SETUP_REFERENCE_MISMATCH` | Every `setup:*` upstream reference equals `"<setup.setupId>@<revision>"` for a positive integer revision, by exact string equality (§6) |
 
 Two classification rules matter for the fixtures. First, the
 `TIMED_SETUP` classification matches the schema and this pipeline
@@ -268,11 +299,12 @@ screen-time, edit-speech, or caption violation on `setup`, at whichever
 pipeline stage it is detected. The `invalid-timed-setup.json` fixture
 proves the `frameRange` case; the same rule covers a nonzero
 `speechInEditFrames` or a nonzero `captionsInEdit` identically. Second,
-steps 4–11 are semantic because JSON Schema cannot express them
+steps 4–13 are semantic because JSON Schema cannot express them
 (cross-chunk uniqueness, speaker resolution against two sources,
-duration arithmetic over two fields, exact coverage, artifact grant
-binding to the pinned project, and timed-chunk `chunkId`/`index`
-equality). Step 7 owns both duration bounds
+duration arithmetic over two fields, exact chunk coverage and nested
+range containment, artifact grant binding to the pinned project,
+timed-chunk `chunkId`/`index` equality, top-level revision-pin
+consistency, and setup-reference matching). Step 7 owns both duration bounds
 because the schema sets `"minimum": 0` on `totalFrames`, so zero and
 overlong durations alike reach step 7 and emit `DURATION_OUT_OF_RANGE`
 rather than a step-3 `SCHEMA_INVALID`. Each semantic
@@ -306,6 +338,44 @@ rejected at step 11 with `CHUNK_ID_INDEX_MISMATCH`, never silently
 renumbered or accepted. By contrast `setup.chunkId: "chunk:7"` and a
 timed `chunkId: "chunk:0"` already fail the step-3 schema role locks
 and never reach step 11.
+
+Revision pins deserve one precise statement: step 12 requires
+`projectRef` to equal `"<projectId>@<projectRevision>"` and `shortRef`
+to equal `"<shortId>@<shortRevision>"`, built from the top-level fields
+by exact string equality, and requires every repeated pin —
+`run.projectRef`, `run.shortRef`, `pinnedDirectory.projectRef`, and
+`pinnedDirectory.revision` against `projectRevision` — to equal the
+top-level pin exactly. A contradictory pin such as
+`projectRef: "proj:customer-b@9"` on `proj:last-drop-world` revision 1
+is schema-valid in shape but is rejected at step 12 with
+`REVISION_PIN_MISMATCH`, never silently accepted or rewritten to the
+pinned project (§6).
+
+Setup references deserve one precise statement: step 13 requires every
+`setup:*` entry in any `upstreamRefs` array (bundle, setup, timed
+chunks, model attempts, artifacts) to equal
+`"<setup.setupId>@<revision>"` for a positive integer revision, by
+exact string equality with the declared Chunk 0 record. With
+`setupId: "setup:last-drop-chunk0"` the only valid setup parent
+reference is of the form `"setup:last-drop-chunk0@1"`; a
+similarly-prefixed but different id such as `"setup:last-drop@1"`
+resolves nowhere and is rejected at step 13 with
+`SETUP_REFERENCE_MISMATCH` (§6).
+
+Nested timeline ranges deserve one precise statement: step 9 first
+requires the timed chunks to cover `[0, totalFrames)` exactly
+(`TIMELINE_GAP` / `TIMELINE_OVERLAP`), then requires containment —
+every shot and beat inside a timed chunk MUST satisfy
+`chunk.start <= item.start < item.end <= chunk.end`, every beat and
+line MUST stay inside its enclosing shot, and every range MUST stay
+within `[0, totalFrames)` — rejecting any escape with
+`TIMELINE_RANGE_OUT_OF_BOUNDS`, and finally requires the shots inside
+each chunk, sorted by start, to partition the chunk's `[start, end)`
+with no gaps and no overlaps, rejecting any failure with
+`TIMELINE_COVERAGE_INVALID`. A `shot:3` mutated to `[360, 361)` inside
+chunk `chunk:2` `[120, 360)` escapes both its chunk and
+`[0, totalFrames)`, so it is rejected with
+`TIMELINE_RANGE_OUT_OF_BOUNDS` (§5), never clamped into the cut.
 
 ## 9. Fixtures and expected outcomes
 
@@ -358,7 +428,16 @@ a timed `chunkId: "chunk:0"` are schema-invalid at step 3 while
 rejected at step 11 with `CHUNK_ID_INDEX_MISMATCH`; and that failures
 on `setup.frameRange`, `setup.durationFrames`, a nonzero
 `setup.speechInEditFrames`, and a nonzero `setup.captionsInEdit` each
-classify as `TIMED_SETUP`. Schema validation of a bundle is
+classify as `TIMED_SETUP`; that a contradictory top-level
+`projectRef: "proj:customer-b@9"` passes the schema pattern but is
+rejected at step 12 with `REVISION_PIN_MISMATCH`; that a model attempt
+with its `upstreamRefs` removed is schema-invalid at step 3 (the
+field is required with `minItems: 1`); that `shot:3` mutated to
+`[360, 361)` inside chunk `chunk:2` `[120, 360)` is rejected at step 9
+with `TIMELINE_RANGE_OUT_OF_BOUNDS`; and that a setup parent reference
+`"setup:last-drop@1"` against declared
+`setupId: "setup:last-drop-chunk0"` is rejected at step 13 with
+`SETUP_REFERENCE_MISMATCH`. Schema validation of a bundle is
 the receiving stage's job at handoff time; the commands above prove
 the artifacts themselves are well-formed and behave as declared.
 

@@ -79,7 +79,7 @@
         "flower@1": "drooping, petal opening angle 0 deg"
       },
       "upstreamRefs": [
-        "setup:last-drop@1",
+        "setup:last-drop-chunk0@1",
         "proj:last-drop-world@1"
       ]
     },
@@ -138,7 +138,7 @@
         "flower@1": "bloom open, petal opening angle 75 deg, held"
       },
       "upstreamRefs": [
-        "setup:last-drop@1",
+        "setup:last-drop-chunk0@1",
         "proj:last-drop-world@1"
       ]
     }
@@ -162,7 +162,7 @@
         "modelRef": "model:example-writer@1",
         "chunkId": "chunk:1",
         "outcome": "completed",
-        "upstreamRefs": ["setup:last-drop@1"]
+        "upstreamRefs": ["setup:last-drop-chunk0@1"]
       },
       {
         "attemptId": "attempt:chunk2-shot2-write",
@@ -170,7 +170,7 @@
         "modelRef": "model:example-writer@1",
         "chunkId": "chunk:2",
         "outcome": "completed",
-        "upstreamRefs": ["setup:last-drop@1", "chunk:1@1"]
+        "upstreamRefs": ["setup:last-drop-chunk0@1", "chunk:1@1"]
       },
       {
         "attemptId": "attempt:chunk2-shot3-write",
@@ -178,7 +178,7 @@
         "modelRef": "model:example-writer@1",
         "chunkId": "chunk:2",
         "outcome": "completed",
-        "upstreamRefs": ["setup:last-drop@1", "chunk:1@1"]
+        "upstreamRefs": ["setup:last-drop-chunk0@1", "chunk:1@1"]
       },
       {
         "attemptId": "attempt:chunk2-repair",

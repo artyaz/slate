@@ -399,7 +399,7 @@
     "modelAttempt": {
       "type": "object",
       "description": "One model attempt recorded on the Run. Attempts are recorded separately from chunks: splitting or merging model calls never moves a chunk boundary, and a chunk boundary never implies a call boundary. An attempt may name the chunk it drafted for traceability only.",
-      "required": ["attemptId", "role", "modelRef", "outcome"],
+      "required": ["attemptId", "role", "modelRef", "outcome", "upstreamRefs"],
       "additionalProperties": false,
       "properties": {
         "attemptId": { "$ref": "#/$defs/attemptId" },
@@ -415,8 +415,9 @@
         "outcome": { "enum": ["completed", "failed", "repaired"] },
         "upstreamRefs": {
           "type": "array",
+          "minItems": 1,
           "items": { "$ref": "#/$defs/pinnedRef" },
-          "description": "Pinned inputs this attempt consumed."
+          "description": "Required pinned inputs this attempt consumed (at least one). Every model attempt must name the exact input revisions it was derived from; an attempt without upstreamRefs is schema-invalid."
         }
       }
     },

@@ -1,5 +1,5 @@
 {
-  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage, artifact grant project binding, timed chunkId/index equality. Each case pins the exact stage and structured error code that order must produce.",
+  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage (including nested shot/beat/line containment and shot partition), artifact grant project binding, timed chunkId/index equality, revision-pin consistency, and setup-reference matching. Each case pins the exact stage and structured error code that order must produce.",
   "documentVersion": 1,
   "schema": "production-handoff.v1.schema.json",
   "validationOrder": [
@@ -19,7 +19,7 @@
       "step": 3,
       "stage": "schema",
       "errorCode": "SCHEMA_INVALID",
-      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields and on entryState/exitState keys (propertyNames: pinned subject-reference syntax plus the line-terminator not-pattern), closed fixed-shape objects (additionalProperties: false; entryState/exitState are keyed maps allowing only propertyNames-validated keys with string values), the Chunk 0 frameRange/duration ban and zero consts, setup.chunkId const chunk:0, and timed chunkId pattern ^chunk:[1-9][0-9]*$ (nonzero). totalFrames carries only minimum 0 here so 0 reaches step 7. Any schema or semantic failure on setup.frameRange, setup.durationFrames (likewise durationSeconds), setup.screenTimeFrames, a nonzero setup.speechInEditFrames, or a nonzero setup.captionsInEdit is reported with the specific code TIMED_SETUP, never SCHEMA_INVALID."
+      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields and on entryState/exitState keys (propertyNames: pinned subject-reference syntax plus the line-terminator not-pattern), closed fixed-shape objects (additionalProperties: false; entryState/exitState are keyed maps allowing only propertyNames-validated keys with string values), the Chunk 0 frameRange/duration ban and zero consts, setup.chunkId const chunk:0, timed chunkId pattern ^chunk:[1-9][0-9]*$ (nonzero), and modelAttempt upstreamRefs required with minItems 1. totalFrames carries only minimum 0 here so 0 reaches step 7. Any schema or semantic failure on setup.frameRange, setup.durationFrames (likewise durationSeconds), setup.screenTimeFrames, a nonzero setup.speechInEditFrames, or a nonzero setup.captionsInEdit is reported with the specific code TIMED_SETUP, never SCHEMA_INVALID."
     },
     {
       "step": 4,
@@ -54,8 +54,8 @@
     {
       "step": 9,
       "stage": "semantic-timeline",
-      "errorCode": "TIMELINE_GAP / TIMELINE_OVERLAP",
-      "rule": "Timed chunks sorted by start must cover [0, totalFrames) exactly: a start below the cursor is TIMELINE_OVERLAP, a start above the cursor (or coverage ending short of totalFrames) is TIMELINE_GAP."
+      "errorCode": "TIMELINE_GAP / TIMELINE_OVERLAP / TIMELINE_RANGE_OUT_OF_BOUNDS / TIMELINE_COVERAGE_INVALID",
+      "rule": "Timed chunks sorted by start must cover [0, totalFrames) exactly: a start below the cursor is TIMELINE_OVERLAP, a start above the cursor (or coverage ending short of totalFrames) is TIMELINE_GAP. Then containment: every shot and beat inside a timed chunk must satisfy chunk.start <= item.start < item.end <= chunk.end, every beat and line must stay inside its enclosing shot and within [0, totalFrames); any escape (e.g. shot:3 mutated to [360, 361) inside chunk:2 [120, 360)) is TIMELINE_RANGE_OUT_OF_BOUNDS. Finally the shots inside each chunk, sorted by start, must partition the chunk [start, end) with no gaps or overlaps, else TIMELINE_COVERAGE_INVALID."
     },
     {
       "step": 10,
@@ -68,6 +68,18 @@
       "stage": "semantic-chunk-id-index",
       "errorCode": "CHUNK_ID_INDEX_MISMATCH",
       "rule": "Every timed chunk chunkId must equal chunk:<index> exactly for its own index >= 1 (e.g. index 2 with chunkId chunk:3 is rejected here). The schema already role-locks setup.chunkId to const chunk:0 and timed chunkId to ^chunk:[1-9][0-9]*$ at step 3; this step enforces the cross-field equality JSON Schema cannot express."
+    },
+    {
+      "step": 12,
+      "stage": "semantic-revision-pins",
+      "errorCode": "REVISION_PIN_MISMATCH",
+      "rule": "Top-level projectRef must equal <projectId>@<projectRevision> and shortRef must equal <shortId>@<shortRevision>, built by exact string equality; repeated pins run.projectRef/run.shortRef and pinnedDirectory.projectRef (with pinnedDirectory.revision against projectRevision) must equal the top-level pins exactly. A contradictory pin such as projectRef proj:customer-b@9 on proj:last-drop-world revision 1 is rejected here."
+    },
+    {
+      "step": 13,
+      "stage": "semantic-setup-reference",
+      "errorCode": "SETUP_REFERENCE_MISMATCH",
+      "rule": "Every setup:* entry in any upstreamRefs array must equal <setup.setupId>@<revision> for a positive integer revision, by exact string equality with the declared Chunk 0 setupId (e.g. setup:last-drop-chunk0@1; setup:last-drop@1 resolves nowhere and is rejected here)."
     }
   ],
   "cases": [
