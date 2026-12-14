@@ -9,6 +9,7 @@ pub mod dialogue_timing;
 pub mod export_verifier;
 pub mod ffmpeg_encoder;
 pub mod process_config;
+pub mod resumable_render;
 pub mod speech_adapter;
 
 use sha2::{Digest, Sha256};
@@ -47,6 +48,13 @@ pub use ffmpeg_encoder::{
     DEFAULT_MAX_TOTAL_INPUT_BYTES, DEFAULT_PROBE_TIMEOUT_SECS, MAX_ENCODE_TIMEOUT_SECS,
 };
 pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
+pub use resumable_render::{
+    compute_input_fingerprint, FrameDisposition, FrameManifestEntry, FrameRangeRenderer,
+    FrameRenderError, FrameRenderLedger, FrameWorkPlan, PlannedFrame, PublishedShotSequence,
+    ResumableRenderError, ResumableShotRenderer, ShotRenderOutcome, ShotRenderSpec,
+    ShotRenderState, FRAME_ARTIFACT_MEDIA_TYPE, FRAME_RENDER_STAGE, MAX_FRAME_ARTIFACT_BYTES,
+    MAX_PNG_RAW_SCANLINE_BYTES, MAX_RENDER_FPS, MAX_SHOT_SECONDS,
+};
 pub use speech_adapter::{
     build_local_speech_args, recorded_duration_ms, speech_cache_key, CachingSpeechAdapter,
     LocalCommandSpeechBackend, LocalSpeechConfig, MissingVoicePolicy, RecordedSpeechBackend,
