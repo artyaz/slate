@@ -181,12 +181,17 @@ into `slate-ports` or `slate-workflow` signatures. The adapter sends only scoped
 context: pinned references the role may see, nothing else. Role input is the
 closed `RoleInput` enum (structured variants with explicit pins, no raw caller
 bytes, no caller-implementable input trait). Before resolving the skill or
-dispatching, the workflow/adapter binds the authoritative `RunScope`
-from `RunStore` (`RunScope::from_run_record` on the `RunRecord` from
-`RunStore::load_run(&request.run_id)`), never from caller input, and
-runs `validate_scoped_request(&request, &run_scope)`:
-`request.run_id` must equal `run_scope.run_id()` and
-`request.context.project_id` must equal `run_scope.project_id()`, the
+dispatching, the workflow/adapter calls
+`validate_scoped_request_with_store(&run_store, &request)`, which loads
+the authoritative run record from `RunStore` itself
+(`RunStore::load_run(&request.run_id)`), builds the `RunScope`
+internally from that loaded record, and checks the record's project
+directly — no caller-supplied `RunRecord` or `RunScope` is ever
+accepted (`RunScope` has no public constructor; a forged record proves
+nothing because the helper never looks at one):
+`request.run_id` must equal the loaded record's `run_id` and
+`request.context.project_id` must equal the loaded record's
+`project_id`, the
 input project must equal the context project, every referenced pin must
 be in `allowed_refs`, and `request.skill` must appear in
 `allowed_skill_refs`, failing closed with `UnauthorizedContext` so
