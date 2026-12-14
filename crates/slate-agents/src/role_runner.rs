@@ -331,6 +331,7 @@ mod tests {
             StageStatus::Pending,
             RunLifecycle::Active,
             vec![skill.clone()],
+            "slate.run-policy/offline-v1".to_string(),
         );
         let store = FakeStore::default();
         *store.record.lock().unwrap() = Some(record);
@@ -501,6 +502,7 @@ mod tests {
             StageStatus::Pending,
             RunLifecycle::Active,
             vec![skill.clone()],
+            "slate.run-policy/offline-v1".to_string(),
         );
         let store = FakeStore::default();
         *store.record.lock().unwrap() = Some(record);

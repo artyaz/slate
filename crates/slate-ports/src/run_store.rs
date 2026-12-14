@@ -26,6 +26,7 @@ pub struct RunRecord {
     status: StageStatus,
     lifecycle: RunLifecycle,
     pinned_skill_refs: Vec<PinnedSkillRef>,
+    policy_ref: String,
 }
 impl RunRecord {
     #[allow(clippy::too_many_arguments)]
@@ -39,6 +40,7 @@ impl RunRecord {
         status: StageStatus,
         lifecycle: RunLifecycle,
         pinned_skill_refs: Vec<PinnedSkillRef>,
+        policy_ref: String,
     ) -> Self {
         Self {
             run_id,
@@ -50,6 +52,7 @@ impl RunRecord {
             status,
             lifecycle,
             pinned_skill_refs,
+            policy_ref,
         }
     }
     pub fn run_id(&self) -> &RunId {
@@ -78,6 +81,9 @@ impl RunRecord {
     }
     pub fn pinned_skill_refs(&self) -> &[PinnedSkillRef] {
         &self.pinned_skill_refs
+    }
+    pub fn policy_ref(&self) -> &str {
+        &self.policy_ref
     }
 }
 

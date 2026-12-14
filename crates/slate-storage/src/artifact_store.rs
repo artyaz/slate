@@ -221,9 +221,44 @@ impl LocalArtifactStore {
         Ok(path)
     }
 
+    fn grant_dest(&self, grant: &ArtifactGrant) -> (PathBuf, PathBuf) {
+        let proj_hex = to_hex(grant.project_id.as_str().as_bytes());
+        let dir = self.root().join("grants").join(&proj_hex);
+        let dest = dir.join(format!("{}.grant", grant.hash.as_str()));
+        (dir, dest)
+    }
+
+    /// Load and validate the durable grant file at `dest`.
+    fn load_grant_file(dest: &Path) -> Result<ArtifactGrant, ArtifactStoreError> {
+        let text = std::fs::read_to_string(dest).map_err(storage_err)?;
+        let line = text.trim_end_matches(['\n', '\r']);
+        if line.is_empty() {
+            return Err(storage_err("malformed grant file: empty"));
+        }
+        let grant = parse_grant_line(line)?;
+        let expected_name = format!("{}.grant", grant.hash.as_str());
+        let dir_hex = dest
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if dest.file_name().and_then(|n| n.to_str()) != Some(expected_name.as_str())
+            || dir_hex != to_hex(grant.project_id.as_str().as_bytes())
+        {
+            return Err(storage_err(
+                "malformed grant file: location does not match content",
+            ));
+        }
+        Ok(grant)
+    }
+
     fn record_grant(&self, grant: &ArtifactGrant) -> Result<(), ArtifactStoreError> {
         // Hold the lock across persistence, and persist+fsync BEFORE the
         // in-memory insert, so an I/O failure never leaves a volatile grant.
+        // Grants are immutable: publish is no-replace (hard link), and an
+        // existing durable grant is authoritative — a conflicting request
+        // (different run_id scope or producing_stage) is rejected and the
+        // durable grant is never overwritten or replaced in memory.
         let mut map = self
             .inner
             .grants
@@ -233,9 +268,6 @@ impl LocalArtifactStore {
             grant.project_id.as_str().to_string(),
             grant.hash.as_str().to_string(),
         );
-        if map.contains_key(&key) {
-            return Ok(());
-        }
         let enc = |s: &str| to_hex(s.as_bytes());
         let line = format!(
             "{}\t{}\t{}\t{}\n",
@@ -244,61 +276,116 @@ impl LocalArtifactStore {
             enc(grant.run_id.as_ref().map_or("", |r| r.as_str())),
             enc(grant.producing_stage.as_str())
         );
-        {
-            // Atomic per-grant file: unique exclusive temp -> write ->
-            // fsync -> rename. A crash before rename leaves only a
-            // `.tmp-*` leftover (ignored on open), never a torn grant.
-            let proj_hex = to_hex(grant.project_id.as_str().as_bytes());
-            let dir = self.root().join("grants").join(&proj_hex);
-            std::fs::create_dir_all(&dir).map_err(storage_err)?;
-            let dest = dir.join(format!("{}.grant", grant.hash.as_str()));
-            if dest.exists() {
-                map.insert(key, grant.clone());
-                return Ok(());
+        let (dir, dest) = self.grant_dest(grant);
+        // Reconcile with an existing durable/cached grant: identical reuse
+        // is Ok; any scope/stage conflict is an error and the authoritative
+        // existing grant stays cached.
+        let reconcile = |map: &mut HashMap<(String, String), ArtifactGrant>,
+                         existing: &ArtifactGrant|
+         -> Result<(), ArtifactStoreError> {
+            if existing == grant {
+                map.insert(key.clone(), existing.clone());
+                Ok(())
+            } else {
+                map.insert(key.clone(), existing.clone());
+                Err(ArtifactStoreError::Unauthorized {
+                    hash: grant.hash.clone(),
+                })
             }
-            let mut tmp_path = PathBuf::new();
-            let mut file_opt: Option<std::fs::File> = None;
-            for _ in 0..64 {
-                let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
-                let candidate = dir.join(format!(
-                    ".tmp-{}-{}-{seq}",
-                    grant.hash.as_str(),
-                    std::process::id()
-                ));
+        };
+        if dest.exists() {
+            let existing = Self::load_grant_file(&dest)?;
+            return reconcile(&mut map, &existing);
+        }
+        if let Some(existing) = map.get(&key).cloned() {
+            return reconcile(&mut map, &existing);
+        }
+        std::fs::create_dir_all(&dir).map_err(storage_err)?;
+        // Unique exclusive temp -> write -> fsync -> hard-link publish
+        // (no-replace). A crash before publish leaves only a `.tmp-*`
+        // leftover (ignored on open), never a torn grant.
+        let mut tmp_path = PathBuf::new();
+        let mut file_opt: Option<std::fs::File> = None;
+        for _ in 0..64 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+            let candidate = dir.join(format!(
+                ".tmp-{}-{}-{seq}",
+                grant.hash.as_str(),
+                std::process::id()
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    tmp_path = candidate;
+                    file_opt = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(storage_err(e)),
+            }
+        }
+        let mut file = match file_opt {
+            Some(f) => f,
+            None => return Err(storage_err("could not create unique grant temp file")),
+        };
+        if let Err(e) = file
+            .write_all(line.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(storage_err(e));
+        }
+        drop(file);
+        match std::fs::hard_link(&tmp_path, &dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                // Best-effort directory fsync so the publish is durable.
+                if let Ok(d) = std::fs::File::open(&dir) {
+                    let _ = d.sync_all();
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // A concurrent store published first: the durable grant
+                // wins. Load it and reconcile instead of overwriting.
+                let _ = std::fs::remove_file(&tmp_path);
+                let existing = Self::load_grant_file(&dest)?;
+                return reconcile(&mut map, &existing);
+            }
+            Err(e) => {
+                // Filesystem without hard links: create_new directly at
+                // dest (still no-replace), writing the same line.
+                let _ = std::fs::remove_file(&tmp_path);
                 match std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(&candidate)
+                    .open(&dest)
                 {
-                    Ok(f) => {
-                        tmp_path = candidate;
-                        file_opt = Some(f);
-                        break;
+                    Ok(mut dest_file) => {
+                        if let Err(e2) = dest_file
+                            .write_all(line.as_bytes())
+                            .and_then(|()| dest_file.sync_all())
+                        {
+                            drop(dest_file);
+                            let _ = std::fs::remove_file(&dest);
+                            return Err(storage_err(e2));
+                        }
+                        drop(dest_file);
+                        if let Ok(d) = std::fs::File::open(&dir) {
+                            let _ = d.sync_all();
+                        }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(storage_err(e)),
+                    Err(e2) if e2.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let existing = Self::load_grant_file(&dest)?;
+                        return reconcile(&mut map, &existing);
+                    }
+                    Err(e2) => {
+                        return Err(storage_err(format!("publishing grant failed: {e2}: {e}")));
+                    }
                 }
-            }
-            let mut file = match file_opt {
-                Some(f) => f,
-                None => return Err(storage_err("could not create unique grant temp file")),
-            };
-            if let Err(e) = file
-                .write_all(line.as_bytes())
-                .and_then(|()| file.sync_all())
-            {
-                drop(file);
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(storage_err(e));
-            }
-            drop(file);
-            if let Err(e) = std::fs::rename(&tmp_path, &dest) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(storage_err(e));
-            }
-            // Best-effort directory fsync so the rename itself is durable.
-            if let Ok(d) = std::fs::File::open(&dir) {
-                let _ = d.sync_all();
             }
         }
         map.insert(key, grant.clone());
@@ -799,6 +886,101 @@ mod tests {
             matches!(result, Err(ArtifactStoreError::SizeMismatch { .. })),
             "got: {result:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn second_store_conflicting_grant_rejects_and_preserves_durable() {
+        let dir = temp_dir("concurrent-grant");
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let run_a = RunId::new("run-a".to_string()).unwrap();
+        // Both stores opened before either writes: B's in-memory map is
+        // empty when A publishes, simulating a concurrent store.
+        let store_a = LocalArtifactStore::new(&dir).unwrap();
+        let store_b = LocalArtifactStore::new(&dir).unwrap();
+        let content = b"immutable grant".to_vec();
+        let first = store_a
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(run_a.clone()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        // Same content, same project, different run scope: conflict.
+        let conflict_run = store_b
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(RunId::new("run-b".to_string()).unwrap()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await;
+        assert!(
+            matches!(conflict_run, Err(ArtifactStoreError::Unauthorized { .. })),
+            "got: {conflict_run:?}"
+        );
+        // Same content and run, different producing stage: conflict.
+        let conflict_stage = store_b
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(run_a.clone()),
+                    producing_stage: StageId::new("other-stage".to_string()).unwrap(),
+                },
+            })
+            .await;
+        assert!(
+            matches!(conflict_stage, Err(ArtifactStoreError::Unauthorized { .. })),
+            "got: {conflict_stage:?}"
+        );
+        // Identical grant from the second store reuses the durable grant.
+        let identical = store_b
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(run_a.clone()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(identical.hash, first.hash);
+        // The original durable scope is preserved after reopening.
+        drop(store_a);
+        drop(store_b);
+        let reopened = LocalArtifactStore::new(&dir).unwrap();
+        let auth_a = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: Some(run_a),
+        };
+        let grant = reopened.grant(&first, &auth_a).await.unwrap();
+        assert_eq!(grant.producing_stage.as_str(), "smoke");
+        assert_eq!(grant.run_id.as_ref().unwrap().as_str(), "run-a");
+        assert_eq!(
+            reopened.read(&first, &auth_a).await.unwrap(),
+            b"immutable grant"
+        );
+        let auth_b = ReadAuthorization {
+            project_id: project,
+            run_id: Some(RunId::new("run-b".to_string()).unwrap()),
+        };
+        assert!(matches!(
+            reopened.read(&first, &auth_b).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

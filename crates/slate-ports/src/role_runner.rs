@@ -252,11 +252,26 @@ where
             Ok(grant)
                 if grant.hash == pin.hash
                     && &grant.project_id == run_scope.project_id()
+                    && grant.producing_stage == pin.producing_stage
                     && (grant.run_id.is_none()
                         || grant.run_id.as_ref() == Some(run_scope.run_id())) => {}
             _ => {
                 return Err(RoleRunnerError::UnauthorizedContext {
                     reason: "artifact ref lacks an authoritative project/run grant".into(),
+                });
+            }
+        }
+        // Grant scope alone does not prove the pin's metadata is honest:
+        // verify the blob and require the verified ref (hash, size, media
+        // type, producing stage) to match the requested pin exactly.
+        // Missing/corrupt blobs and forged metadata fail closed here,
+        // before dispatch.
+        match artifact_store.verify(pin).await {
+            Ok(verified)
+                if verified.artifact_ref == *pin && verified.size_bytes == pin.size_bytes => {}
+            _ => {
+                return Err(RoleRunnerError::UnauthorizedContext {
+                    reason: "artifact ref failed blob integrity verification".into(),
                 });
             }
         }
@@ -390,6 +405,7 @@ mod tests {
             StageStatus::Pending,
             RunLifecycle::Active,
             vec![skill.clone()],
+            "slate.run-policy/offline-v1".to_string(),
         );
         let premise_ref = ArtifactRef {
             hash: ContentHash::new("b".repeat(64)).unwrap(),
@@ -563,6 +579,19 @@ mod tests {
     #[derive(Clone)]
     struct FakeArtifacts {
         grant_run_id: Option<RunId>,
+        grant_stage: Option<StageId>,
+        verify_size: Option<u64>,
+        verify_fails: bool,
+    }
+    impl FakeArtifacts {
+        fn new(grant_run_id: Option<RunId>) -> Self {
+            Self {
+                grant_run_id,
+                grant_stage: None,
+                verify_size: None,
+                verify_fails: false,
+            }
+        }
     }
     #[allow(async_fn_in_trait)]
     impl ArtifactStore for FakeArtifacts {
@@ -572,9 +601,14 @@ mod tests {
             })
         }
         async fn verify(&self, a: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+            if self.verify_fails {
+                return Err(ArtifactStoreError::NotFound {
+                    hash: a.hash.clone(),
+                });
+            }
             Ok(VerifiedArtifact {
                 artifact_ref: a.clone(),
-                size_bytes: a.size_bytes,
+                size_bytes: self.verify_size.unwrap_or(a.size_bytes),
             })
         }
         async fn read(
@@ -593,7 +627,10 @@ mod tests {
                 project_id: auth.project_id.clone(),
                 hash: a.hash.clone(),
                 run_id: self.grant_run_id.clone(),
-                producing_stage: a.producing_stage.clone(),
+                producing_stage: self
+                    .grant_stage
+                    .clone()
+                    .unwrap_or_else(|| a.producing_stage.clone()),
             })
         }
     }
@@ -606,9 +643,7 @@ mod tests {
         let store = FakeRunStore {
             record: record.clone(),
         };
-        let artifacts = FakeArtifacts {
-            grant_run_id: Some(RunId::new("run-b".to_string()).unwrap()),
-        };
+        let artifacts = FakeArtifacts::new(Some(RunId::new("run-b".to_string()).unwrap()));
         let err = validate_scoped_request_with_store(&store, &artifacts, &request)
             .await
             .unwrap_err();
@@ -618,7 +653,7 @@ mod tests {
         );
         // Project-wide and same-run grants pass (positive controls).
         for grant_run_id in [None, Some(RunId::new("run-a".to_string()).unwrap())] {
-            let artifacts = FakeArtifacts { grant_run_id };
+            let artifacts = FakeArtifacts::new(grant_run_id);
             validate_scoped_request_with_store(&store, &artifacts, &request)
                 .await
                 .unwrap();
@@ -628,7 +663,7 @@ mod tests {
     #[tokio::test]
     async fn non_active_run_is_rejected_before_dispatch() {
         let (base, request) = request_for("short-a");
-        let artifacts = FakeArtifacts { grant_run_id: None };
+        let artifacts = FakeArtifacts::new(None);
         for lifecycle in [
             RunLifecycle::Cancelled,
             RunLifecycle::Succeeded,
@@ -645,6 +680,7 @@ mod tests {
                 base.status(),
                 lifecycle,
                 base.pinned_skill_refs().to_vec(),
+                base.policy_ref().to_string(),
             );
             let store = FakeRunStore { record };
             let err = validate_scoped_request_with_store(&store, &artifacts, &request)
@@ -655,5 +691,54 @@ mod tests {
                 "{lifecycle:?} got: {err:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn forged_size_or_stage_fails_despite_grants() {
+        let (record, request) = request_for("short-a");
+        let store = FakeRunStore {
+            record: record.clone(),
+        };
+        // Positive control: honest grant + verified blob passes.
+        validate_scoped_request_with_store(&store, &FakeArtifacts::new(None), &request)
+            .await
+            .unwrap();
+        // Forged size: the store's verified size disagrees with the pin's
+        // claimed size_bytes (grant still covers the hash).
+        let forged_size = FakeArtifacts {
+            verify_size: Some(999),
+            ..FakeArtifacts::new(None)
+        };
+        let err = validate_scoped_request_with_store(&store, &forged_size, &request)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+            "forged size got: {err:?}"
+        );
+        // Forged producing_stage: grant stage disagrees with the pin.
+        let forged_stage = FakeArtifacts {
+            grant_stage: Some(StageId::new("forged-stage".to_string()).unwrap()),
+            ..FakeArtifacts::new(None)
+        };
+        let err = validate_scoped_request_with_store(&store, &forged_stage, &request)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+            "forged stage got: {err:?}"
+        );
+        // Missing/corrupt blob: verify fails closed.
+        let missing = FakeArtifacts {
+            verify_fails: true,
+            ..FakeArtifacts::new(None)
+        };
+        let err = validate_scoped_request_with_store(&store, &missing, &request)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+            "missing blob got: {err:?}"
+        );
     }
 }

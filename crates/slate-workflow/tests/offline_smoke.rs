@@ -65,6 +65,7 @@ impl RunStore for FakeRunStore {
             StageStatus::Pending,
             RunLifecycle::Active,
             run.pinned_skill_refs.clone(),
+            run.policy_ref.clone(),
         );
         runs.insert(run.run_id.as_str().to_string(), record.clone());
         Ok(record)
@@ -108,6 +109,7 @@ impl RunStore for FakeRunStore {
             cur.status(),
             new_lifecycle,
             cur.pinned_skill_refs().to_vec(),
+            cur.policy_ref().to_string(),
         );
         runs.insert(run_id.as_str().to_string(), next.clone());
         Ok(next)
@@ -148,6 +150,7 @@ impl RunStore for FakeRunStore {
                 commit.checkpoint.status,
                 cur.lifecycle(),
                 cur.pinned_skill_refs().to_vec(),
+                cur.policy_ref().to_string(),
             ),
         );
         drop(runs);

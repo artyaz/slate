@@ -80,6 +80,65 @@ fn frame_seed(request: &RenderRequest, frame_index: u32) -> String {
     seed
 }
 
+fn ref_seed(seed: &mut String, artifact: &ArtifactRef) {
+    push_field(seed, artifact.hash.as_str());
+    push_field(seed, &artifact.size_bytes.to_string());
+    push_field(seed, &artifact.media_type);
+    push_field(seed, artifact.producing_stage.as_str());
+}
+
+/// Every mix-affecting input, deterministically serialized: every cue's
+/// clip identity, placement, and gain, plus timeline, fps, and speech flag.
+/// Changing any cue under the same request_key changes the mix hash.
+fn mix_seed(request: &MixRequest) -> String {
+    let mut seed = String::new();
+    push_field(&mut seed, request.request_key.as_str());
+    push_field(&mut seed, &request.cues.len().to_string());
+    for cue in &request.cues {
+        ref_seed(&mut seed, &cue.clip);
+        push_field(&mut seed, &cue.start_frame.to_string());
+        push_field(&mut seed, &cue.gain_milli.to_string());
+    }
+    push_field(&mut seed, &request.timeline.start().to_string());
+    push_field(&mut seed, &request.timeline.end().to_string());
+    push_field(&mut seed, &request.timeline.len().to_string());
+    push_field(&mut seed, &request.fps.value().to_string());
+    push_field(&mut seed, &request.has_speech.to_string());
+    seed
+}
+
+/// Every encode-affecting input, deterministically serialized: ordered
+/// frame identities, frame range, fps, audio mix, captions, dimensions,
+/// codecs, and run. Changing any of them under the same request_key
+/// changes the encoded artifact hash.
+fn encode_seed(request: &EncodeRequest) -> String {
+    let mut seed = String::new();
+    push_field(&mut seed, request.request_key.as_str());
+    push_field(&mut seed, request.run_id.as_str());
+    push_field(&mut seed, &request.frames.frame_range.start().to_string());
+    push_field(&mut seed, &request.frames.frame_range.end().to_string());
+    push_field(&mut seed, &request.frames.fps.value().to_string());
+    push_field(&mut seed, &request.frames.frames.len().to_string());
+    for frame in &request.frames.frames {
+        ref_seed(&mut seed, frame);
+    }
+    ref_seed(&mut seed, &request.audio_mix);
+    match &request.captions {
+        Some(captions) => {
+            push_field(&mut seed, "captions");
+            ref_seed(&mut seed, captions);
+        }
+        None => push_field(&mut seed, "no-captions"),
+    }
+    push_field(&mut seed, &request.profile.width.to_string());
+    push_field(&mut seed, &request.profile.height.to_string());
+    push_field(&mut seed, &request.profile.fps.value().to_string());
+    push_field(&mut seed, &request.profile.video_codec);
+    push_field(&mut seed, &request.profile.audio_codec);
+    push_field(&mut seed, &request.timeout_secs.to_string());
+    seed
+}
+
 /// Every synthesis-affecting input, deterministically serialized.
 fn speech_seed(request: &SpeechRequest) -> String {
     let mut seed = String::new();
@@ -254,7 +313,7 @@ impl SoundEngine for OfflineMediaAdapters {
         // including for intentionally silent characters (ambient/foley).
         Ok(AudioMix {
             request_key: request.request_key.clone(),
-            artifact_ref: fake_ref("offline-mix", request.request_key.as_str()),
+            artifact_ref: fake_ref("offline-mix", &mix_seed(&request)),
             duration_frames: request.timeline.len(),
             has_audio_track: true,
         })
@@ -280,7 +339,7 @@ impl VideoEncoder for OfflineMediaAdapters {
         }
         Ok(EncodedFilm {
             request_key: request.request_key.clone(),
-            artifact_ref: fake_ref("offline-encode", request.request_key.as_str()),
+            artifact_ref: fake_ref("offline-encode", &encode_seed(&request)),
             decoded: DecodedMetadata {
                 duration_frames: expected,
                 frame_count: expected,
@@ -590,5 +649,120 @@ mod tests {
         last.line_text = "line 4".to_string();
         assert!(adapters.synthesize_speech(last).await.unwrap().from_cache);
         assert_eq!(adapters.speech_cache_len(), 3);
+    }
+
+    fn clip_ref(letter: &str) -> ArtifactRef {
+        ArtifactRef {
+            hash: ContentHash::new(letter.repeat(64)).unwrap(),
+            size_bytes: 10,
+            media_type: "audio/wav".to_string(),
+            producing_stage: StageId::new("offline-sound".to_string()).unwrap(),
+        }
+    }
+
+    fn mix_request() -> MixRequest {
+        MixRequest {
+            request_key: RequestKey::new("k-mix".to_string()).unwrap(),
+            cues: vec![CuePlacement {
+                clip: clip_ref("c"),
+                start_frame: 24,
+                gain_milli: 800,
+            }],
+            timeline: FrameRange::new(0, 360).unwrap(),
+            fps: Fps::new(24).unwrap(),
+            has_speech: true,
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    fn encode_request() -> EncodeRequest {
+        EncodeRequest {
+            request_key: RequestKey::new("k-enc".to_string()).unwrap(),
+            run_id: RunId::new("run-m".to_string()).unwrap(),
+            frames: TimelineFrames {
+                frame_range: FrameRange::new(0, 2).unwrap(),
+                fps: Fps::new(24).unwrap(),
+                frames: vec![clip_ref("a"), clip_ref("b")],
+            },
+            audio_mix: clip_ref("1"),
+            captions: None,
+            profile: OutputProfile {
+                width: 540,
+                height: 960,
+                fps: Fps::new(24).unwrap(),
+                video_codec: "libx264".to_string(),
+                audio_codec: "aac".to_string(),
+            },
+            timeout_secs: 60,
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn mix_hash_depends_on_all_inputs_under_same_request_key() {
+        let adapters = OfflineMediaAdapters::new();
+        let base = adapters.mix(mix_request()).await.unwrap().artifact_ref.hash;
+        let again = adapters.mix(mix_request()).await.unwrap().artifact_ref.hash;
+        assert_eq!(base, again, "identical mix inputs are deterministic");
+        let mut gained = mix_request();
+        gained.cues[0].gain_milli = 400;
+        assert_ne!(
+            base,
+            adapters.mix(gained).await.unwrap().artifact_ref.hash,
+            "gain change must change mix hash"
+        );
+        let mut placed = mix_request();
+        placed.cues[0].start_frame = 48;
+        assert_ne!(
+            base,
+            adapters.mix(placed).await.unwrap().artifact_ref.hash,
+            "placement change must change mix hash"
+        );
+        let mut swapped = mix_request();
+        swapped.cues[0].clip = clip_ref("d");
+        assert_ne!(
+            base,
+            adapters.mix(swapped).await.unwrap().artifact_ref.hash,
+            "clip change must change mix hash"
+        );
+    }
+
+    #[tokio::test]
+    async fn encode_hash_depends_on_all_inputs_under_same_request_key() {
+        let adapters = OfflineMediaAdapters::new();
+        let base = adapters
+            .encode(encode_request())
+            .await
+            .unwrap()
+            .artifact_ref
+            .hash;
+        let again = adapters
+            .encode(encode_request())
+            .await
+            .unwrap()
+            .artifact_ref
+            .hash;
+        assert_eq!(base, again, "identical encode inputs are deterministic");
+        let mut reframed = encode_request();
+        reframed.frames.frames[0] = clip_ref("3");
+        assert_ne!(
+            base,
+            adapters.encode(reframed).await.unwrap().artifact_ref.hash,
+            "frame change must change encode hash"
+        );
+        let mut remixed = encode_request();
+        remixed.audio_mix = clip_ref("4");
+        assert_ne!(
+            base,
+            adapters.encode(remixed).await.unwrap().artifact_ref.hash,
+            "audio mix change must change encode hash"
+        );
+        let mut captioned = encode_request();
+        captioned.captions = Some(clip_ref("2"));
+        assert_ne!(
+            base,
+            adapters.encode(captioned).await.unwrap().artifact_ref.hash,
+            "caption change must change encode hash"
+        );
     }
 }

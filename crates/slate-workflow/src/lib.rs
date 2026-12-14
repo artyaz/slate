@@ -177,6 +177,10 @@ async fn fail_attempt<S: RunStore>(
     code: &str,
     settlement: SpendSettlement,
 ) -> Result<(), WorkflowError> {
+    // Settle/release BEFORE terminalizing the attempt: if settlement
+    // fails, the attempt is not marked Failed while its spend reservation
+    // is stranded in Reserved — it stays recoverable for settlement.
+    store.settle_spend(reservation_id, settlement).await?;
     store
         .update_attempt(
             lease,
@@ -186,7 +190,6 @@ async fn fail_attempt<S: RunStore>(
             },
         )
         .await?;
-    store.settle_spend(reservation_id, settlement).await?;
     Ok(())
 }
 
@@ -256,6 +259,7 @@ where
                 || existing.short_revision() != Revision::new(1)
                 || existing.pinned_directory_revision() != Revision::new(1)
                 || existing.pinned_skill_refs() != [request.skill.clone()]
+                || existing.policy_ref() != "slate.run-policy/offline-v1"
             {
                 return Err(WorkflowError::Message(format!(
                     "existing run {} does not match the requested project, short, or pinned revisions",
@@ -714,5 +718,222 @@ mod tests {
             "beat-03-payoff".to_string(),
         ];
         assert!(validate_smoke_output(&bad, 360).is_err());
+    }
+
+    #[derive(Default)]
+    struct FailAttemptState {
+        calls: Vec<&'static str>,
+        attempt_failed: bool,
+        reservation_settled: bool,
+    }
+    struct FailAttemptStore {
+        settle_fails: bool,
+        state: std::sync::Arc<std::sync::Mutex<FailAttemptState>>,
+    }
+    #[allow(clippy::result_large_err)]
+    fn stub<T>(why: &str) -> Result<T, RunStoreError> {
+        Err(RunStoreError::StorageFailed {
+            reason: why.to_string(),
+        })
+    }
+    #[allow(async_fn_in_trait)]
+    impl RunStore for FailAttemptStore {
+        async fn create_run(&self, _r: NewRun) -> Result<RunRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_run(&self, _r: &RunId) -> Result<RunRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn transition_run_lifecycle(
+            &self,
+            _r: &RunId,
+            _e: Revision,
+            _n: RunLifecycle,
+        ) -> Result<RunRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn commit_checkpoint(
+            &self,
+            _c: CheckpointCommit,
+        ) -> Result<CommittedCheckpoint, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_checkpoint(
+            &self,
+            _r: &RunId,
+            _s: &StageId,
+            _u: &SubjectKey,
+        ) -> Result<Option<Checkpoint>, RunStoreError> {
+            Ok(None)
+        }
+        async fn try_claim_dispatch(
+            &self,
+            _o: &RequestOwnership,
+            _k: &RequestKey,
+            _a: AttemptId,
+            _w: WorkerId,
+            _t: u64,
+        ) -> Result<DispatchClaim, RunStoreError> {
+            stub("unused")
+        }
+        async fn record_attempt(
+            &self,
+            _l: &DispatchLease,
+            _a: AttemptRecord,
+        ) -> Result<AttemptRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn mark_dispatched(&self, _l: &DispatchLease) -> Result<(), RunStoreError> {
+            stub("unused")
+        }
+        async fn release_undispatched_claim(
+            &self,
+            _l: &DispatchLease,
+        ) -> Result<(), RunStoreError> {
+            stub("unused")
+        }
+        async fn update_attempt(
+            &self,
+            lease: &DispatchLease,
+            outcome: AttemptOutcome,
+        ) -> Result<AttemptRecord, RunStoreError> {
+            {
+                let mut st = self.state.lock().unwrap();
+                st.calls.push("update_attempt");
+                if matches!(outcome, AttemptOutcome::Failed { .. }) {
+                    st.attempt_failed = true;
+                }
+            }
+            Ok(AttemptRecord {
+                attempt_id: lease.attempt_id.clone(),
+                request_key: lease.request_key.clone(),
+                run_id: lease.ownership.run_id.clone(),
+                stage: lease.ownership.stage.clone(),
+                subject: lease.ownership.subject.clone(),
+                input_revision: lease.ownership.input_revision,
+                provider_job_id: None,
+                output_artifacts: vec![],
+                state: AttemptState::Failed,
+            })
+        }
+        async fn reconcile_unknown_attempt(
+            &self,
+            _k: &RequestKey,
+            _a: &AttemptId,
+            _r: ReconciliationResolution,
+        ) -> Result<ReconciliationRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn list_attempts(
+            &self,
+            _r: &RunId,
+            _k: &RequestKey,
+        ) -> Result<Vec<AttemptRecord>, RunStoreError> {
+            Ok(vec![])
+        }
+        async fn reserve_spend(
+            &self,
+            _l: &DispatchLease,
+            _r: NewSpendReservation,
+        ) -> Result<SpendReservation, RunStoreError> {
+            stub("unused")
+        }
+        async fn settle_spend(
+            &self,
+            reservation_id: &str,
+            _s: SpendSettlement,
+        ) -> Result<SpendReservation, RunStoreError> {
+            self.state.lock().unwrap().calls.push("settle_spend");
+            if self.settle_fails {
+                return Err(RunStoreError::StorageFailed {
+                    reason: "settle boom".to_string(),
+                });
+            }
+            self.state.lock().unwrap().reservation_settled = true;
+            Ok(SpendReservation {
+                reservation_id: reservation_id.to_string(),
+                request_key: RequestKey::new("k1".to_string()).unwrap(),
+                attempt_id: AttemptId::new("att-1".to_string()).unwrap(),
+                run_id: RunId::new("run-1".to_string()).unwrap(),
+                stage: StageId::new("smoke".to_string()).unwrap(),
+                subject: SubjectKey::new("subj".to_string()).unwrap(),
+                max_cost: CostEstimate {
+                    amount_minor: MinorUnits::new(0),
+                    currency: "USD".to_string(),
+                },
+                state: ReservationState::Released,
+            })
+        }
+        async fn load_reservation(
+            &self,
+            _a: &AttemptId,
+        ) -> Result<Option<SpendReservation>, RunStoreError> {
+            Ok(None)
+        }
+    }
+
+    fn fail_attempt_lease() -> DispatchLease {
+        DispatchLease {
+            request_key: RequestKey::new("k1".to_string()).unwrap(),
+            ownership: RequestOwnership {
+                run_id: RunId::new("run-1".to_string()).unwrap(),
+                stage: StageId::new("smoke".to_string()).unwrap(),
+                subject: SubjectKey::new("subj".to_string()).unwrap(),
+                input_revision: Revision::new(1),
+            },
+            attempt_id: AttemptId::new("att-1".to_string()).unwrap(),
+            lease_token: LeaseToken::new(1),
+            owner: WorkerId::new("w1".to_string()).unwrap(),
+            lease_expires_at: 9_999_999_999,
+            phase: ClaimPhase::Dispatched,
+        }
+    }
+
+    #[tokio::test]
+    async fn fail_attempt_settles_before_terminalizing_attempt() {
+        // Settlement failure: attempt must NOT be terminalized.
+        let state = std::sync::Arc::new(std::sync::Mutex::new(FailAttemptState::default()));
+        let store = FailAttemptStore {
+            settle_fails: true,
+            state: state.clone(),
+        };
+        let err = fail_attempt(
+            &store,
+            &fail_attempt_lease(),
+            "res-1",
+            "BOOM",
+            SpendSettlement::Released,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, WorkflowError::RunStore(_)), "got: {err:?}");
+        {
+            let st = state.lock().unwrap();
+            assert_eq!(st.calls, ["settle_spend"]);
+            assert!(
+                !st.attempt_failed,
+                "attempt terminalized despite settle failure"
+            );
+            assert!(!st.reservation_settled);
+        }
+        // Settlement success: settle first, then terminalize.
+        let state = std::sync::Arc::new(std::sync::Mutex::new(FailAttemptState::default()));
+        let store = FailAttemptStore {
+            settle_fails: false,
+            state: state.clone(),
+        };
+        fail_attempt(
+            &store,
+            &fail_attempt_lease(),
+            "res-1",
+            "BOOM",
+            SpendSettlement::Released,
+        )
+        .await
+        .unwrap();
+        let st = state.lock().unwrap();
+        assert_eq!(st.calls, ["settle_spend", "update_attempt"]);
+        assert!(st.attempt_failed);
+        assert!(st.reservation_settled);
     }
 }

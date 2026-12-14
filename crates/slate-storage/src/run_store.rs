@@ -258,8 +258,8 @@ impl LocalRunStore {
         let mut stmt = conn
             .prepare(
                 "SELECT run_id, project_id, short_id, short_revision, \
-                 pinned_directory_revision, revision, status, lifecycle, pinned_skill_refs \
-                 FROM runs WHERE run_id = ?1",
+                 pinned_directory_revision, revision, status, lifecycle, pinned_skill_refs, \
+                 policy_ref FROM runs WHERE run_id = ?1",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -274,6 +274,7 @@ impl LocalRunStore {
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
                 ))
             })
             .map_err(|e| match e {
@@ -293,6 +294,7 @@ impl LocalRunStore {
             status_from(&row.6),
             lifecycle_from(&row.7),
             decode_skills(&row.8)?,
+            row.9,
         ))
     }
 
@@ -405,7 +407,7 @@ impl RunStore for LocalRunStore {
                     rev_to_i64(run.short_revision)?,
                     rev_to_i64(run.pinned_directory_revision)?,
                     encode_skills(&run.pinned_skill_refs),
-                    run.policy_ref,
+                    run.policy_ref.clone(),
                 ],
             )
             .map_err(|e| match e {
@@ -429,6 +431,7 @@ impl RunStore for LocalRunStore {
             StageStatus::Pending,
             RunLifecycle::Active,
             run.pinned_skill_refs.clone(),
+            run.policy_ref.clone(),
         ))
     }
 
@@ -487,6 +490,7 @@ impl RunStore for LocalRunStore {
             current.status(),
             new_lifecycle,
             current.pinned_skill_refs().to_vec(),
+            current.policy_ref().to_string(),
         ))
     }
 
@@ -760,6 +764,26 @@ impl RunStore for LocalRunStore {
             return Err(RunStoreError::ClaimConflict {
                 request_key: lease.request_key.clone(),
                 reason: "claim already dispatched".to_string(),
+            });
+        }
+        // Dispatch requires the recorded intent: a matching AttemptRecord
+        // must already exist in IntentRecorded state. Without it the claim
+        // stays Preparing (no dispatch, no attempt mutation).
+        let intent_recorded = inner
+            .attempts
+            .get(lease.attempt_id.as_str())
+            .is_some_and(|a| {
+                a.request_key == lease.request_key
+                    && a.run_id == lease.ownership.run_id
+                    && a.stage == lease.ownership.stage
+                    && a.subject == lease.ownership.subject
+                    && a.input_revision == lease.ownership.input_revision
+                    && a.state == AttemptState::IntentRecorded
+            });
+        if !intent_recorded {
+            return Err(RunStoreError::ClaimConflict {
+                request_key: lease.request_key.clone(),
+                reason: "mark_dispatched requires a recorded IntentRecorded attempt".to_string(),
             });
         }
         let reserved = inner.reservations.values().any(|r| {
@@ -1626,6 +1650,114 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(again, DispatchClaim::AlreadyInFlight { .. }));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn mark_dispatched_without_recorded_attempt_fails_and_stays_preparing() {
+        let path = temp_db("no-intent");
+        let store = LocalRunStore::open(&path).unwrap();
+        let run = store.create_run(new_run()).await.unwrap();
+        let ownership = RequestOwnership {
+            run_id: run.run_id().clone(),
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+        };
+        let key = RequestKey::new("key-nointent".to_string()).unwrap();
+        let claim = store
+            .try_claim_dispatch(
+                &ownership,
+                &key,
+                AttemptId::new("att-nointent".to_string()).unwrap(),
+                WorkerId::new("w1".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        let lease = match claim {
+            DispatchClaim::Acquired(l) => l,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+        // Reserve spend so the missing attempt is the only blocker.
+        store
+            .reserve_spend(
+                &lease,
+                NewSpendReservation {
+                    reservation_id: "res-nointent".to_string(),
+                    currency: "USD".to_string(),
+                    amount_minor: MinorUnits::new(0),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.mark_dispatched(&lease).await,
+            Err(RunStoreError::ClaimConflict { .. })
+        ));
+        // No attempt was recorded or mutated, and the claim is still
+        // Preparing: a competing claim sees it in flight (not dispatched
+        // or completed), and the lease can still be released undispatched.
+        assert!(store
+            .list_attempts(&ownership.run_id, &key)
+            .await
+            .unwrap()
+            .is_empty());
+        let again = store
+            .try_claim_dispatch(
+                &ownership,
+                &key,
+                AttemptId::new("att-nointent-2".to_string()).unwrap(),
+                WorkerId::new("w2".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(again, DispatchClaim::AlreadyInFlight { .. }));
+        // Recording the intent unblocks dispatch (positive control).
+        store
+            .record_attempt(
+                &lease,
+                AttemptRecord {
+                    attempt_id: lease.attempt_id.clone(),
+                    request_key: key.clone(),
+                    run_id: ownership.run_id.clone(),
+                    stage: ownership.stage.clone(),
+                    subject: ownership.subject.clone(),
+                    input_revision: ownership.input_revision,
+                    provider_job_id: None,
+                    output_artifacts: vec![],
+                    state: AttemptState::IntentRecorded,
+                },
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&lease).await.unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn policy_ref_survives_reopen() {
+        let path = temp_db("policyref");
+        let mut run = new_run();
+        run.policy_ref = "policy/custom-v99".to_string();
+        let store = LocalRunStore::open(&path).unwrap();
+        let created = store.create_run(run).await.unwrap();
+        assert_eq!(created.policy_ref(), "policy/custom-v99");
+        drop(store);
+        let reopened = LocalRunStore::open(&path).unwrap();
+        let loaded = reopened.load_run(created.run_id()).await.unwrap();
+        assert_eq!(loaded.policy_ref(), "policy/custom-v99");
+        // Lifecycle transitions preserve the stored policy_ref.
+        let transitioned = reopened
+            .transition_run_lifecycle(
+                loaded.run_id(),
+                loaded.revision(),
+                RunLifecycle::ResumableStop,
+            )
+            .await
+            .unwrap();
+        assert_eq!(transitioned.policy_ref(), "policy/custom-v99");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
