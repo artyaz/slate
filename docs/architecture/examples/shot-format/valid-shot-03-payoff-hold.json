@@ -1,0 +1,659 @@
+{
+  "schema": "slate.shot.v1",
+  "schemaVersion": 1,
+  "title": "The Last Drop shot 3: five petals bloom 0 to 75 degrees, final hold from frame 336",
+  "shotId": "shot:3",
+  "shortRef": "short:last-drop@1",
+  "projectRef": "proj:last-drop-world@1",
+  "setRef": "set:workshop-chute@1",
+  "fps": 24,
+  "frameInterval": {
+    "startFrame": 240,
+    "endFrame": 360
+  },
+  "resolution": {
+    "widthPx": 1080,
+    "heightPx": 1920
+  },
+  "coordinateSystem": {
+    "handedness": "right-handed",
+    "upAxis": "z",
+    "forwardAxis": "y",
+    "rightAxis": "x",
+    "units": "meters"
+  },
+  "assetManifest": [
+    {
+      "ref": "basin@1",
+      "revision": 1
+    },
+    {
+      "ref": "bead@3",
+      "revision": 3
+    },
+    {
+      "ref": "flower@1",
+      "revision": 1
+    }
+  ],
+  "materials": [
+    {
+      "materialId": "mat:bench-gray",
+      "type": "principled-pbr",
+      "baseColorHex": "#6E737B",
+      "roughness": 0.9,
+      "metallic": 0.1
+    },
+    {
+      "materialId": "mat:basin-gray",
+      "type": "principled-pbr",
+      "baseColorHex": "#6E737B",
+      "roughness": 0.8,
+      "metallic": 0.25
+    },
+    {
+      "materialId": "mat:stem-gray",
+      "type": "principled-pbr",
+      "baseColorHex": "#6E737B",
+      "roughness": 0.7,
+      "metallic": 0.35
+    },
+    {
+      "materialId": "mat:amber",
+      "type": "principled-pbr",
+      "baseColorHex": "#E89B2D",
+      "roughness": 0.45,
+      "metallic": 0.3
+    },
+    {
+      "materialId": "mat:cobalt",
+      "type": "principled-pbr",
+      "baseColorHex": "#1E56D9",
+      "roughness": 0.25,
+      "metallic": 0.1
+    }
+  ],
+  "nodes": [
+    {
+      "nodeId": "node:bench",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          2.6,
+          1.2,
+          0.08
+        ]
+      },
+      "materialRef": "mat:bench-gray",
+      "transform": {
+        "location": [
+          0.1,
+          0,
+          -0.87
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin",
+      "assetRef": "basin@1",
+      "transform": {
+        "location": [
+          0.62,
+          0,
+          -0.62
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-floor",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.64,
+          0.48,
+          0.04
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0,
+          0,
+          -0.09
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-front",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.72,
+          0.04,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0,
+          -0.26,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-back",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.72,
+          0.04,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0,
+          0.26,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-left",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.04,
+          0.48,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          -0.34,
+          0,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-right",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.04,
+          0.48,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0.34,
+          0,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:bead",
+      "assetRef": "bead@3",
+      "geometry": {
+        "shape": "sphere",
+        "radius": 0.13
+      },
+      "materialRef": "mat:cobalt",
+      "transform": {
+        "location": [
+          0.62,
+          0,
+          -0.56
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower",
+      "assetRef": "flower@1",
+      "transform": {
+        "location": [
+          0.95,
+          0,
+          -0.83
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower-stem",
+      "assetRef": "flower@1",
+      "geometry": {
+        "shape": "cylinder",
+        "radius": 0.04,
+        "depth": 0.85
+      },
+      "materialRef": "mat:stem-gray",
+      "parentNodeId": "node:flower",
+      "transform": {
+        "location": [
+          0,
+          0,
+          0.425
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower-hub",
+      "assetRef": "flower@1",
+      "geometry": {
+        "shape": "sphere",
+        "radius": 0.09
+      },
+      "materialRef": "mat:stem-gray",
+      "parentNodeId": "node:flower",
+      "transform": {
+        "location": [
+          0,
+          -0.05,
+          0.89
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower-petal-1",
+      "assetRef": "flower@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.34,
+          0.03,
+          0.18
+        ]
+      },
+      "materialRef": "mat:amber",
+      "parentNodeId": "node:flower-hub",
+      "transform": {
+        "location": [
+          0.0,
+          0,
+          0.26
+        ],
+        "rotationEulerDeg": [
+          0,
+          -90,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower-petal-2",
+      "assetRef": "flower@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.34,
+          0.03,
+          0.18
+        ]
+      },
+      "materialRef": "mat:amber",
+      "parentNodeId": "node:flower-hub",
+      "transform": {
+        "location": [
+          -0.247275,
+          0,
+          0.080344
+        ],
+        "rotationEulerDeg": [
+          0,
+          -162,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower-petal-3",
+      "assetRef": "flower@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.34,
+          0.03,
+          0.18
+        ]
+      },
+      "materialRef": "mat:amber",
+      "parentNodeId": "node:flower-hub",
+      "transform": {
+        "location": [
+          -0.152824,
+          0,
+          -0.210344
+        ],
+        "rotationEulerDeg": [
+          0,
+          -234,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower-petal-4",
+      "assetRef": "flower@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.34,
+          0.03,
+          0.18
+        ]
+      },
+      "materialRef": "mat:amber",
+      "parentNodeId": "node:flower-hub",
+      "transform": {
+        "location": [
+          0.152824,
+          0,
+          -0.210344
+        ],
+        "rotationEulerDeg": [
+          0,
+          -306,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:flower-petal-5",
+      "assetRef": "flower@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.34,
+          0.03,
+          0.18
+        ]
+      },
+      "materialRef": "mat:amber",
+      "parentNodeId": "node:flower-hub",
+      "transform": {
+        "location": [
+          0.247275,
+          0,
+          0.080344
+        ],
+        "rotationEulerDeg": [
+          0,
+          -18,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    }
+  ],
+  "lights": [
+    {
+      "lightId": "light:key",
+      "type": "point",
+      "location": [
+        1.6,
+        -2.4,
+        2.2
+      ],
+      "colorHex": "#FFFFFF",
+      "energy": 3.0,
+      "castShadow": true
+    },
+    {
+      "lightId": "light:fill",
+      "type": "point",
+      "location": [
+        -2.0,
+        -2.0,
+        0.8
+      ],
+      "colorHex": "#DCE6F5",
+      "energy": 0.8,
+      "castShadow": false
+    },
+    {
+      "lightId": "light:rim",
+      "type": "point",
+      "location": [
+        -0.6,
+        1.8,
+        1.8
+      ],
+      "colorHex": "#FFD9A0",
+      "energy": 1.2,
+      "castShadow": false
+    }
+  ],
+  "camera": {
+    "cameraId": "camera:shot",
+    "rigRef": "camera:vertical-9x16@1",
+    "location": [
+      0.55,
+      -2.6,
+      -0.1
+    ],
+    "target": [
+      0.95,
+      0,
+      0.06
+    ],
+    "lensMm": 35,
+    "sensorWidthMm": 36,
+    "clipStart": 0.1,
+    "clipEnd": 100,
+    "movement": "locked-off"
+  },
+  "animation": {
+    "channels": [
+      {
+        "nodeId": "node:bead",
+        "property": "location",
+        "interpolation": "constant",
+        "keyframes": [
+          {
+            "frame": 240,
+            "value": [
+              0.62,
+              0,
+              -0.56
+            ]
+          },
+          {
+            "frame": 359,
+            "value": [
+              0.62,
+              0,
+              -0.56
+            ]
+          }
+        ]
+      },
+      {
+        "nodeId": "node:flower-hub",
+        "property": "petalOpeningAngleDeg",
+        "interpolation": "linear",
+        "keyframes": [
+          {
+            "frame": 240,
+            "value": 0
+          },
+          {
+            "frame": 264,
+            "value": 19
+          },
+          {
+            "frame": 288,
+            "value": 38
+          },
+          {
+            "frame": 312,
+            "value": 56
+          },
+          {
+            "frame": 335,
+            "value": 74
+          },
+          {
+            "frame": 336,
+            "value": 75
+          },
+          {
+            "frame": 359,
+            "value": 75
+          }
+        ]
+      }
+    ]
+  }
+}

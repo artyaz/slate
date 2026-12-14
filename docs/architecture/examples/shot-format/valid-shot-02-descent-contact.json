@@ -1,0 +1,534 @@
+{
+  "schema": "slate.shot.v1",
+  "schemaVersion": 1,
+  "title": "The Last Drop shot 2: bead rolls left to right into the basin, contact at frame 228",
+  "shotId": "shot:2",
+  "shortRef": "short:last-drop@1",
+  "projectRef": "proj:last-drop-world@1",
+  "setRef": "set:workshop-chute@1",
+  "fps": 24,
+  "frameInterval": {
+    "startFrame": 120,
+    "endFrame": 240
+  },
+  "resolution": {
+    "widthPx": 1080,
+    "heightPx": 1920
+  },
+  "coordinateSystem": {
+    "handedness": "right-handed",
+    "upAxis": "z",
+    "forwardAxis": "y",
+    "rightAxis": "x",
+    "units": "meters"
+  },
+  "assetManifest": [
+    {
+      "ref": "chute@2",
+      "revision": 2
+    },
+    {
+      "ref": "basin@1",
+      "revision": 1
+    },
+    {
+      "ref": "bead@3",
+      "revision": 3
+    }
+  ],
+  "materials": [
+    {
+      "materialId": "mat:bench-gray",
+      "type": "principled-pbr",
+      "baseColorHex": "#6E737B",
+      "roughness": 0.9,
+      "metallic": 0.1
+    },
+    {
+      "materialId": "mat:matte-gray",
+      "type": "principled-pbr",
+      "baseColorHex": "#6E737B",
+      "roughness": 0.85,
+      "metallic": 0.2
+    },
+    {
+      "materialId": "mat:basin-gray",
+      "type": "principled-pbr",
+      "baseColorHex": "#6E737B",
+      "roughness": 0.8,
+      "metallic": 0.25
+    },
+    {
+      "materialId": "mat:cobalt",
+      "type": "principled-pbr",
+      "baseColorHex": "#1E56D9",
+      "roughness": 0.25,
+      "metallic": 0.1
+    }
+  ],
+  "nodes": [
+    {
+      "nodeId": "node:bench",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          2.6,
+          1.2,
+          0.08
+        ]
+      },
+      "materialRef": "mat:bench-gray",
+      "transform": {
+        "location": [
+          0.1,
+          0,
+          -0.87
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:chute",
+      "assetRef": "chute@2",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          1.6,
+          0.5,
+          0.08
+        ]
+      },
+      "materialRef": "mat:matte-gray",
+      "transform": {
+        "location": [
+          -0.3,
+          0,
+          0.1
+        ],
+        "rotationEulerDeg": [
+          0,
+          18,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:chute-rail-left",
+      "assetRef": "chute@2",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          1.6,
+          0.04,
+          0.06
+        ]
+      },
+      "materialRef": "mat:matte-gray",
+      "parentNodeId": "node:chute",
+      "transform": {
+        "location": [
+          0,
+          0.23,
+          0.07
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:chute-rail-right",
+      "assetRef": "chute@2",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          1.6,
+          0.04,
+          0.06
+        ]
+      },
+      "materialRef": "mat:matte-gray",
+      "parentNodeId": "node:chute",
+      "transform": {
+        "location": [
+          0,
+          -0.23,
+          0.07
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin",
+      "assetRef": "basin@1",
+      "transform": {
+        "location": [
+          0.62,
+          0,
+          -0.62
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-floor",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.64,
+          0.48,
+          0.04
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0,
+          0,
+          -0.09
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-front",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.72,
+          0.04,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0,
+          -0.26,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-back",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.72,
+          0.04,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0,
+          0.26,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-left",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.04,
+          0.48,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          -0.34,
+          0,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:basin-wall-right",
+      "assetRef": "basin@1",
+      "geometry": {
+        "shape": "box",
+        "size": [
+          0.04,
+          0.48,
+          0.42
+        ]
+      },
+      "materialRef": "mat:basin-gray",
+      "parentNodeId": "node:basin",
+      "transform": {
+        "location": [
+          0.34,
+          0,
+          0
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "nodeId": "node:bead",
+      "assetRef": "bead@3",
+      "geometry": {
+        "shape": "sphere",
+        "radius": 0.13
+      },
+      "materialRef": "mat:cobalt",
+      "transform": {
+        "location": [
+          -0.82,
+          0,
+          0.62
+        ],
+        "rotationEulerDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    }
+  ],
+  "lights": [
+    {
+      "lightId": "light:key",
+      "type": "point",
+      "location": [
+        1.6,
+        -2.4,
+        2.2
+      ],
+      "colorHex": "#FFFFFF",
+      "energy": 3.0,
+      "castShadow": true
+    },
+    {
+      "lightId": "light:fill",
+      "type": "point",
+      "location": [
+        -2.0,
+        -2.0,
+        0.8
+      ],
+      "colorHex": "#DCE6F5",
+      "energy": 0.8,
+      "castShadow": false
+    },
+    {
+      "lightId": "light:rim",
+      "type": "point",
+      "location": [
+        -0.6,
+        1.8,
+        1.8
+      ],
+      "colorHex": "#FFD9A0",
+      "energy": 1.2,
+      "castShadow": false
+    }
+  ],
+  "camera": {
+    "cameraId": "camera:shot",
+    "rigRef": "camera:vertical-9x16@1",
+    "location": [
+      -0.15,
+      -3.0,
+      0.15
+    ],
+    "target": [
+      0.0,
+      0,
+      0.0
+    ],
+    "lensMm": 35,
+    "sensorWidthMm": 36,
+    "clipStart": 0.1,
+    "clipEnd": 100,
+    "movement": "locked-off"
+  },
+  "animation": {
+    "channels": [
+      {
+        "nodeId": "node:bead",
+        "property": "location",
+        "interpolation": "linear",
+        "keyframes": [
+          {
+            "frame": 120,
+            "value": [
+              -0.82,
+              -0.0,
+              0.62
+            ]
+          },
+          {
+            "frame": 144,
+            "value": [
+              -0.66,
+              -0.0,
+              0.56
+            ]
+          },
+          {
+            "frame": 168,
+            "value": [
+              -0.46,
+              -0.0,
+              0.48
+            ]
+          },
+          {
+            "frame": 192,
+            "value": [
+              -0.22,
+              -0.0,
+              0.38
+            ]
+          },
+          {
+            "frame": 216,
+            "value": [
+              0.08,
+              -0.0,
+              0.24
+            ]
+          },
+          {
+            "frame": 222,
+            "value": [
+              0.35,
+              -0.0,
+              -0.05
+            ]
+          },
+          {
+            "frame": 227,
+            "value": [
+              0.55,
+              -0.0,
+              -0.42
+            ]
+          },
+          {
+            "frame": 228,
+            "value": [
+              0.62,
+              -0.0,
+              -0.56
+            ]
+          },
+          {
+            "frame": 239,
+            "value": [
+              0.62,
+              -0.0,
+              -0.56
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
