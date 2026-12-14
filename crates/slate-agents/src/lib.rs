@@ -7,6 +7,7 @@
 #![deny(warnings)]
 
 pub mod adk_runner;
+pub mod context_provider;
 pub mod policy;
 pub mod role_runner;
 pub mod skill_loader;
@@ -15,6 +16,12 @@ pub mod versioned_registry;
 pub use adk_runner::{
     AdkRoleRunner, ConfiguredProviderConfig, RecordedLlm, RecordedTurn, RoleOutputValidator,
     TokenPricing, DEFAULT_MAX_REPAIR_ATTEMPTS, MAX_REPAIR_ATTEMPTS_CAP,
+};
+pub use context_provider::{
+    allowed_kinds, build_scoped_context, estimate_tokens, ContextBudget, ContextBuildOutcome,
+    ContextCatalog, ContextCatalogError, ContextFact, ContextReductionDirective,
+    ContextReductionReason, ContextRequest, ContextRequirement, FactKind, ProductionRoleKind,
+    RoleContextProvider, ScopedContextBundle, DEFAULT_MAX_CONTEXT_TOKENS,
 };
 pub use policy::{check_tool_policy, enforce_default_deny};
 pub use role_runner::OfflineRecordedRoleRunner;
