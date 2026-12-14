@@ -1,0 +1,134 @@
+{
+  "$schema": "./dev-routes.v1.schema.json",
+  "configId": "slate.dev-model-routes",
+  "version": 1,
+  "scope": "development",
+  "separation": {
+    "productionCoupling": "forbidden",
+    "forbiddenConsumers": [
+      "RunPolicy",
+      "RoleRunner"
+    ]
+  },
+  "routes": {
+    "orchestrator": {
+      "label": "Neon",
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "credentialRef": "env:ANTIGRAVITY_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "fallbacks": []
+    },
+    "skill_author": {
+      "label": "GPT Astra",
+      "providerInstanceId": "codex",
+      "model": "gpt-6.3-astra",
+      "reasoningEffort": "high",
+      "credentialRef": "env:CODEX_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "fallbacks": []
+    },
+    "implementer": {
+      "label": "Muse Ember",
+      "providerInstanceId": "muse",
+      "model": "muse-ember-1.1",
+      "reasoningEffort": "high",
+      "credentialRef": "env:MUSE_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "fallbacks": []
+    },
+    "architect": {
+      "label": "Muse Ember",
+      "providerInstanceId": "muse",
+      "model": "muse-ember-1.1",
+      "reasoningEffort": "high",
+      "credentialRef": "env:MUSE_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "fallbacks": []
+    },
+    "tester": {
+      "label": "Muse Ember",
+      "providerInstanceId": "muse",
+      "model": "muse-ember-1.1",
+      "reasoningEffort": "high",
+      "credentialRef": "env:MUSE_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "fallbacks": []
+    },
+    "researcher": {
+      "label": "Muse Ember",
+      "providerInstanceId": "muse",
+      "model": "muse-ember-1.1",
+      "reasoningEffort": "high",
+      "credentialRef": "env:MUSE_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "fallbacks": []
+    },
+    "integrator": {
+      "label": "Muse Ember",
+      "providerInstanceId": "muse",
+      "model": "muse-ember-1.1",
+      "reasoningEffort": "high",
+      "credentialRef": "env:MUSE_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "fallbacks": []
+    },
+    "reviewer": {
+      "label": "Neon (independent reviewer)",
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "credentialRef": "env:ANTIGRAVITY_API_KEY",
+      "capabilities": [
+        "tool-use",
+        "structured-output"
+      ],
+      "independence": "distinct-route",
+      "mustDifferFromAuthorRoute": true,
+      "fallbacks": [
+        {
+          "label": "GPT Astra",
+          "providerInstanceId": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoningEffort": "high",
+          "credentialRef": "env:CODEX_API_KEY",
+          "capabilities": [
+            "tool-use",
+            "structured-output"
+          ]
+        },
+        {
+          "label": "Muse Ember",
+          "providerInstanceId": "muse",
+          "model": "muse-ember-1.1",
+          "reasoningEffort": "high",
+          "credentialRef": "env:MUSE_API_KEY",
+          "capabilities": [
+            "tool-use",
+            "structured-output"
+          ]
+        }
+      ]
+    }
+  }
+}
