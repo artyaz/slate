@@ -10,7 +10,7 @@ use slate_app::dev_review::{
     ChangedFile, CiResult, CiStatus, CompletedWork, IntegrationEvidence, ReviewError,
     ReviewIndependence, ReviewOutcome, ReviewPolicy, ReviewRequest, ReviewSession,
     ReviewSessionState, ReviewVerdict, ReviewerContext, RevisionCategory, SkillEvaluationArtifact,
-    SkillEvaluationStatus, WorkerContext, MAX_PATCH_SUMMARY_BYTES,
+    SkillEvaluationStatus, WorkerContext, MAX_PATCH_SUMMARY_BYTES, MAX_PATH_BYTES,
 };
 use slate_app::dev_worktree::{DevModelRoute, DevRole, DevWorkPacket};
 use slate_domain::{ContentHash, PinnedSkillRef, ProjectId};
@@ -893,4 +893,236 @@ fn completing_unapproved_work_is_rejected_even_with_evidence() {
         matches!(err, ReviewError::NotApprovedPendingIntegration { .. }),
         "{err:?}"
     );
+}
+
+fn comparison_evidence(skill_id: &str) -> (SkillComparisonReport, EvaluationVerdict) {
+    let baseline_pin = PinnedSkillRef {
+        skill_id: skill_id.to_string(),
+        version: "1.0.0".to_string(),
+        content_hash: ContentHash::new("b".repeat(64)).expect("hash"),
+    };
+    let candidate_pin = PinnedSkillRef {
+        skill_id: skill_id.to_string(),
+        version: "1.1.0".to_string(),
+        content_hash: ContentHash::new("a".repeat(64)).expect("hash"),
+    };
+    let metrics = SkillEvalMetrics {
+        examples_compared: 3,
+        schema_valid_count: 3,
+        schema_pass_rate: 1.0,
+        mean_quality_score: 0.9,
+        total_cost_minor: 0,
+        total_tool_calls: 0,
+        total_unauthorized_tool_attempts: 0,
+    };
+    let report = SkillComparisonReport {
+        project_id: ProjectId::new("proj-1".to_string()).expect("project"),
+        proposal_id: ProposalId::new("proposal-1").expect("proposal"),
+        skill_id: skill_id.to_string(),
+        baseline_pin: baseline_pin.clone(),
+        candidate_pin: candidate_pin.clone(),
+        baseline_metrics: metrics.clone(),
+        candidate_metrics: metrics,
+        quality_delta: 0.1,
+        comparisons: Vec::new(),
+        invalid_trials: 0,
+    };
+    let verdict = EvaluationVerdict::Promoted {
+        promoted_version: "1.1.0".to_string(),
+        promoted_pin: candidate_pin,
+        previous_pin: baseline_pin,
+        audit_record_index: 2,
+    };
+    (report, verdict)
+}
+
+fn pitch_critic_request() -> ReviewRequest {
+    let mut request = clean_request();
+    request.packet = packet_with(&["skills/"], DevRole::Implementation);
+    request.changed_files = vec![ChangedFile::modified("skills/pitch-critic/skill.json")];
+    request.patch_summary = "update the pitch-critic skill package".to_string();
+    request
+}
+
+#[test]
+fn relabeled_skill_evaluation_cannot_approve_different_skill() {
+    for (skill_id, package_path) in [
+        ("other-skill", "skills/pitch-critic"),
+        ("bar", "skills/pitch-critic/SKILL.md"),
+        ("slate.other-skill", "skills/pitch-critic/skill.json"),
+    ] {
+        let artifact = SkillEvaluationArtifact::passed(
+            skill_id,
+            package_path,
+            HEAD_SHA,
+            "evidence/skill-eval-other",
+            3,
+        );
+        let err = artifact
+            .validate()
+            .expect_err("relabeled skill evaluation must fail validation");
+        assert!(matches!(err, ReviewError::InvalidInput { .. }), "{err:?}");
+
+        let mut request = pitch_critic_request();
+        request.skill_evaluations = vec![artifact];
+        let outcome = evaluate(&request);
+        assert_eq!(
+            outcome.verdict,
+            ReviewVerdict::RevisionRequired,
+            "skill_id {skill_id:?} relabeled onto {package_path:?} must not approve"
+        );
+        assert!(has_directive(
+            &outcome,
+            RevisionCategory::FailedSkillEvaluation,
+            "skills/pitch-critic"
+        ));
+        let directive = outcome
+            .directives
+            .iter()
+            .find(|d| d.target == "skills/pitch-critic")
+            .expect("directive names the touched skill root");
+        assert!(
+            directive.rationale.contains("does not match"),
+            "rationale must name the skill-id mismatch: {}",
+            directive.rationale
+        );
+    }
+}
+
+#[test]
+fn relabeled_comparison_report_cannot_approve_different_skill() {
+    let (report, verdict) = comparison_evidence("other-skill");
+    let artifact = SkillEvaluationArtifact::from_comparison_report(
+        &report,
+        &verdict,
+        "skills/pitch-critic",
+        HEAD_SHA,
+        "evidence/skill-eval-other",
+    );
+    assert_eq!(
+        artifact.status,
+        SkillEvaluationStatus::Failed,
+        "a report for other-skill relabeled onto skills/pitch-critic must fail closed"
+    );
+    assert!(
+        artifact.validate().is_err(),
+        "relabeled comparison-report artifact must not validate"
+    );
+
+    let mut request = pitch_critic_request();
+    request.skill_evaluations = vec![artifact];
+    let outcome = evaluate(&request);
+    assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
+}
+
+#[test]
+fn bare_skill_id_matching_package_directory_approves() {
+    let mut request = pitch_critic_request();
+    request.skill_evaluations = vec![SkillEvaluationArtifact::passed(
+        "pitch-critic",
+        "skills/pitch-critic",
+        HEAD_SHA,
+        "evidence/skill-eval-pitch-critic",
+        3,
+    )];
+    let outcome = evaluate(&request);
+    assert_eq!(
+        outcome.verdict,
+        ReviewVerdict::ApprovedPendingIntegration,
+        "{:?}",
+        outcome.directives
+    );
+}
+
+#[test]
+fn writers_room_subskill_evaluation_approves_only_its_subskill() {
+    let mut request = clean_request();
+    request.packet = packet_with(&["skills/"], DevRole::Implementation);
+    request.changed_files = vec![ChangedFile::modified(
+        "skills/writers-room/narrative-pitch/skill.json",
+    )];
+    request.patch_summary = "update the narrative writer skill".to_string();
+    request.skill_evaluations = vec![SkillEvaluationArtifact::passed(
+        "slate.writer-narrative",
+        "skills/writers-room/narrative-pitch/skill.json",
+        HEAD_SHA,
+        "evidence/skill-eval-writer-narrative",
+        3,
+    )];
+    let outcome = evaluate(&request);
+    assert_eq!(
+        outcome.verdict,
+        ReviewVerdict::ApprovedPendingIntegration,
+        "{:?}",
+        outcome.directives
+    );
+
+    request.skill_evaluations = vec![SkillEvaluationArtifact::passed(
+        "slate.writer-visual",
+        "skills/writers-room/visual-pitch/skill.json",
+        HEAD_SHA,
+        "evidence/skill-eval-writer-visual",
+        3,
+    )];
+    let outcome = evaluate(&request);
+    assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
+    assert!(has_directive(
+        &outcome,
+        RevisionCategory::SkillEvaluationMismatch,
+        "skills/writers-room"
+    ));
+}
+
+#[test]
+fn pathological_double_star_glob_returns_quickly() {
+    let deep_path = format!("docs/{}/file.md", vec!["a"; 24].join("/"));
+
+    let mut request = clean_request();
+    let miss_pattern = format!("docs/{}/zzz-nomatch.txt", ["**"; 12].join("/"));
+    request.packet = packet_with(&[miss_pattern.as_str()], DevRole::Testing);
+    request.changed_files = vec![ChangedFile::modified(deep_path.clone())];
+    let started = std::time::Instant::now();
+    let outcome = evaluate(&request);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "many-** glob against a deep non-matching path must return instantly"
+    );
+    assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
+    assert_eq!(outcome.violating_paths, vec![deep_path.clone()]);
+
+    let hit_pattern = format!("docs/{}/file.md", ["**"; 12].join("/"));
+    request.packet = packet_with(&[hit_pattern.as_str()], DevRole::Testing);
+    let outcome = evaluate(&request);
+    assert_eq!(
+        outcome.verdict,
+        ReviewVerdict::ApprovedPendingIntegration,
+        "{:?}",
+        outcome.directives
+    );
+}
+
+#[test]
+fn oversized_package_path_with_trailing_slashes_is_rejected() {
+    let package_path = format!("skills/foo/{}", "/".repeat(MAX_PATH_BYTES));
+    assert!(package_path.len() > MAX_PATH_BYTES);
+    let artifact = SkillEvaluationArtifact::passed(
+        "slate.foo",
+        package_path.clone(),
+        HEAD_SHA,
+        "evidence/skill-eval-foo",
+        3,
+    );
+    let err = artifact
+        .validate()
+        .expect_err("raw oversized package_path must fail validation");
+    assert!(matches!(err, ReviewError::OversizedInput { .. }), "{err:?}");
+
+    let mut request = clean_request();
+    request.packet = packet_with(&["skills/"], DevRole::Implementation);
+    request.changed_files = vec![ChangedFile::modified("skills/foo/skill.json")];
+    request.patch_summary = "update the foo skill package".to_string();
+    request.skill_evaluations = vec![artifact];
+    let err = slate_app::dev_review::evaluate_review(&ReviewPolicy::default(), &request)
+        .expect_err("raw oversized package_path must be a typed error");
+    assert!(matches!(err, ReviewError::OversizedInput { .. }), "{err:?}");
 }

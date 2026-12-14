@@ -15,7 +15,12 @@
 //! - Skills: a diff touching `skills/<name>/...`, or a skill-authoring
 //!   packet (`DevRole::SkillAuthor`), needs a passing evaluation
 //!   artifact for every touched skill root, evaluated at the reviewed
-//!   head. Artifacts convert from `slate-agents` evaluation evidence
+//!   head. The artifact's `skill_id` must name the package at its
+//!   `package_path` (normalized against the `skills/<name>` directory
+//!   or a canonical sub-skill manifest such as
+//!   `skills/writers-room/narrative-pitch/skill.json`), so one
+//!   skill's evaluation cannot be relabeled to approve a different
+//!   skill. Artifacts convert from `slate-agents` evaluation evidence
 //!   via [`SkillEvaluationArtifact::from_comparison_report`].
 //! - CI: supplied CI results must be for the reviewed head and pass;
 //!   missing, skipped, pending, cancelled, failed, or stale-head
@@ -215,6 +220,9 @@ fn validate_repo_path(raw: &str) -> Result<String, String> {
 /// Like [`validate_repo_path`] but a directory path (trailing slash)
 /// is accepted and stripped; used for skill package paths.
 fn validate_repo_dir_or_file(raw: &str) -> Result<String, String> {
+    if raw.len() > MAX_PATH_BYTES {
+        return Err(format!("path exceeds {MAX_PATH_BYTES} bytes"));
+    }
     let stripped = raw.trim_end_matches('/');
     if stripped.is_empty() {
         return Err("path must not be empty".to_string());
@@ -303,26 +311,38 @@ fn wildcard_segment_match(pattern: &[char], text: &[char]) -> bool {
 }
 
 fn glob_matches(pattern: &[String], path: &[String]) -> bool {
-    fn go(pattern: &[String], pi: usize, path: &[String], si: usize) -> bool {
-        if pi == pattern.len() {
-            return si == path.len();
+    let pat_len = pattern.len();
+    let path_len = path.len();
+    let pat_chars: Vec<Vec<char>> = pattern.iter().map(|s| s.chars().collect()).collect();
+    let path_chars: Vec<Vec<char>> = path.iter().map(|s| s.chars().collect()).collect();
+    let mut segment_ok = vec![vec![false; path_len]; pat_len];
+    for (i, segment) in pattern.iter().enumerate() {
+        if segment == "**" {
+            continue;
         }
-        if pattern[pi] == "**" {
-            for skip in si..=path.len() {
-                if go(pattern, pi + 1, path, skip) {
-                    return true;
-                }
-            }
-            return false;
+        for (j, text) in path_chars.iter().enumerate() {
+            segment_ok[i][j] = wildcard_segment_match(&pat_chars[i], text);
         }
-        if si >= path.len() {
-            return false;
-        }
-        let pat: Vec<char> = pattern[pi].chars().collect();
-        let text: Vec<char> = path[si].chars().collect();
-        wildcard_segment_match(&pat, &text) && go(pattern, pi + 1, path, si + 1)
     }
-    go(pattern, 0, path, 0)
+    let mut dp_next = vec![false; path_len + 1];
+    dp_next[path_len] = true;
+    for i in (0..pat_len).rev() {
+        let mut dp_cur = vec![false; path_len + 1];
+        if pattern[i] == "**" {
+            let mut reachable = dp_next[path_len];
+            dp_cur[path_len] = reachable;
+            for j in (0..path_len).rev() {
+                reachable = dp_next[j] || reachable;
+                dp_cur[j] = reachable;
+            }
+        } else {
+            for j in 0..path_len {
+                dp_cur[j] = segment_ok[i][j] && dp_next[j + 1];
+            }
+        }
+        dp_next = dp_cur;
+    }
+    dp_next[0]
 }
 
 fn path_matches_allowed(path: &str, patterns: &[AllowedPattern]) -> bool {
@@ -350,6 +370,122 @@ fn skill_root_for_path(path: &str) -> Option<String> {
         Some(name) if !name.is_empty() => Some(format!("skills/{name}")),
         _ => None,
     }
+}
+
+/// Subdirectories of a skill package that are not themselves skills.
+const NON_SKILL_PACKAGE_SUBDIRS: &[&str] = &["evaluations", "examples", "fixtures"];
+
+fn canonical_skill_token(value: &str) -> String {
+    value.to_ascii_lowercase().replace(['_', '.'], "-")
+}
+
+/// Normalize a skill id for binding against a package path: drop any
+/// vendor prefix before the first dot (`slate.creative-director`
+/// becomes `creative-director`) and any leading path components.
+fn normalized_skill_id(skill_id: &str) -> String {
+    let last = skill_id.trim().rsplit('/').next().unwrap_or("");
+    let without_vendor = match last.split_once('.') {
+        Some((_, rest)) if !rest.is_empty() => rest,
+        _ => last,
+    };
+    canonical_skill_token(without_vendor)
+}
+
+/// Directory segments under `skills/` for a normalized package path,
+/// dropping a trailing file segment (`skill.json`, `SKILL.md`, ...).
+fn package_dir_segments(normalized_package_path: &str) -> Vec<String> {
+    let mut segments: Vec<String> = normalized_package_path
+        .split('/')
+        .skip(1)
+        .map(ToString::to_string)
+        .collect();
+    if matches!(segments.last(), Some(last) if last.contains('.')) {
+        segments.pop();
+    }
+    segments
+}
+
+/// Canonical skill id for a nested sub-skill whose package id differs
+/// from its directory name, from the repo's own `skill.json` files
+/// (`skills/writers-room/narrative-pitch/skill.json` declares
+/// `slate.writer-narrative`, and likewise for the visual and
+/// experimental strategies).
+fn canonical_subskill_alias(root: &str, subdir: &str) -> Option<&'static str> {
+    match (root, subdir) {
+        ("writers-room", "narrative-pitch") => Some("writer-narrative"),
+        ("writers-room", "visual-pitch") => Some("writer-visual"),
+        ("writers-room", "experimental-pitch") => Some("writer-experimental"),
+        _ => None,
+    }
+}
+
+/// Whether `skill_id` names the skill package at
+/// `normalized_package_path`. The normalized id must match the
+/// `skills/<root>` directory (or, for `skills/<pkg>/<subskill>/...`,
+/// the sub-skill directory, the joined `<pkg>-<subskill>` path, or
+/// the canonical id declared by that sub-skill's manifest) rather
+/// than an unrelated skill name, so an evaluation for one skill
+/// cannot be relabeled to approve a different skill.
+fn skill_id_matches_package_path(skill_id: &str, normalized_package_path: &str) -> bool {
+    let id = normalized_skill_id(skill_id);
+    if id.is_empty() {
+        return false;
+    }
+    let dirs = package_dir_segments(normalized_package_path);
+    let Some(root) = dirs.first() else {
+        return false;
+    };
+    let root = canonical_skill_token(root);
+    if root.is_empty() {
+        return false;
+    }
+    let mut expected: BTreeSet<String> = BTreeSet::new();
+    expected.insert(root.clone());
+    if dirs.len() >= 2 && !NON_SKILL_PACKAGE_SUBDIRS.contains(&dirs[1].as_str()) {
+        let subdir = canonical_skill_token(&dirs[1]);
+        expected.insert(subdir.clone());
+        expected.insert(format!("{root}-{subdir}"));
+        if let Some(alias) = canonical_subskill_alias(&root, &subdir) {
+            expected.insert(alias.to_string());
+        }
+    }
+    expected.contains(&id)
+}
+
+/// Binding key of a normalized skill path: `<root>`, or
+/// `<root>/<subskill>` when the path lies under a specific nested
+/// skill package (`skills/writers-room/narrative-pitch/...`).
+fn skill_package_key(normalized_path: &str) -> Option<String> {
+    let dirs = package_dir_segments(normalized_path);
+    let root = dirs.first()?;
+    if root.is_empty() {
+        return None;
+    }
+    if dirs.len() >= 2 && !NON_SKILL_PACKAGE_SUBDIRS.contains(&dirs[1].as_str()) {
+        Some(format!("{root}/{}", dirs[1]))
+    } else {
+        Some(root.clone())
+    }
+}
+
+/// Whether an artifact covering one sub-skill of a multi-skill
+/// package also covers `touched_path`. An artifact bound to a
+/// specific sub-skill covers only that sub-skill; an artifact bound
+/// to the package root covers every touched path under that root.
+fn artifact_covers_touched_path(artifact: &SkillEvaluationArtifact, touched_path: &str) -> bool {
+    let Ok(package) = validate_repo_dir_or_file(&artifact.package_path) else {
+        return false;
+    };
+    let (Some(artifact_key), Some(touched_key)) =
+        (skill_package_key(&package), skill_package_key(touched_path))
+    else {
+        return false;
+    };
+    if artifact_key == touched_key {
+        return true;
+    }
+    let touched_root = touched_key.split('/').next().unwrap_or("");
+    artifact_key == touched_root
 }
 
 /// The implementing worker's identity, session, and exact model route.
@@ -785,7 +921,11 @@ impl SkillEvaluationArtifact {
 
     /// Build an artifact from `slate-agents` promotion-gate evidence
     /// (SLA-85). A `Promoted` verdict whose pin differs from the
-    /// report's candidate pin fails closed as `Failed`.
+    /// report's candidate pin fails closed as `Failed`. A report
+    /// whose `skill_id` (or candidate pin) does not name the skill
+    /// package at `package_path` also fails closed as `Failed`, so
+    /// an evaluation for one skill cannot be relabeled to approve a
+    /// different skill's package.
     pub fn from_comparison_report(
         report: &SkillComparisonReport,
         verdict: &EvaluationVerdict,
@@ -793,20 +933,30 @@ impl SkillEvaluationArtifact {
         head_sha: impl Into<String>,
         artifact_ref: impl Into<String>,
     ) -> Self {
-        let status = match verdict {
-            EvaluationVerdict::Promoted { promoted_pin, .. } => {
-                if *promoted_pin == report.candidate_pin {
-                    SkillEvaluationStatus::Promoted
-                } else {
-                    SkillEvaluationStatus::Failed
+        let package_path: String = package_path.into();
+        let binding_ok = validate_repo_dir_or_file(&package_path)
+            .is_ok_and(|package| skill_id_matches_package_path(&report.skill_id, &package))
+            && normalized_skill_id(&report.candidate_pin.skill_id)
+                == normalized_skill_id(&report.skill_id)
+            && !normalized_skill_id(&report.skill_id).is_empty();
+        let status = if !binding_ok {
+            SkillEvaluationStatus::Failed
+        } else {
+            match verdict {
+                EvaluationVerdict::Promoted { promoted_pin, .. } => {
+                    if *promoted_pin == report.candidate_pin {
+                        SkillEvaluationStatus::Promoted
+                    } else {
+                        SkillEvaluationStatus::Failed
+                    }
                 }
+                EvaluationVerdict::Rejected { .. } => SkillEvaluationStatus::Failed,
+                EvaluationVerdict::Inconclusive { .. } => SkillEvaluationStatus::Inconclusive,
             }
-            EvaluationVerdict::Rejected { .. } => SkillEvaluationStatus::Failed,
-            EvaluationVerdict::Inconclusive { .. } => SkillEvaluationStatus::Inconclusive,
         };
         Self {
             skill_id: report.skill_id.clone(),
-            package_path: package_path.into(),
+            package_path,
             head_sha: head_sha.into(),
             status,
             artifact_ref: artifact_ref.into(),
@@ -826,11 +976,27 @@ impl SkillEvaluationArtifact {
         if !identity_ok(&self.skill_id) {
             return Err(invalid("skill_id must be a single-line identifier"));
         }
+        if self.package_path.len() > MAX_PATH_BYTES {
+            return Err(ReviewError::OversizedInput {
+                reason: format!(
+                    "skill package_path is {} bytes, over the {MAX_PATH_BYTES} byte bound",
+                    self.package_path.len()
+                ),
+            });
+        }
         let package = validate_repo_dir_or_file(&self.package_path)
             .map_err(|r| invalid(format!("skill package_path is invalid: {r}")))?;
         if skill_root_for_path(&package).is_none() {
             return Err(invalid(format!(
                 "skill package_path {package:?} must lie under skills/<name>/"
+            )));
+        }
+        if !skill_id_matches_package_path(&self.skill_id, &package) {
+            return Err(invalid(format!(
+                "skill_id {:?} does not match skill package_path {:?}: the normalized \
+                 skill_id must name the skills/<name> package (or its canonical \
+                 sub-skill) directory",
+                self.skill_id, self.package_path
             )));
         }
         normalize_sha40("skill evaluation head_sha", &self.head_sha)?;
@@ -886,8 +1052,17 @@ fn artifact_failure_reasons(artifact: &SkillEvaluationArtifact, head_sha: &str) 
     {
         reasons.push("evaluation content_hash is malformed".to_string());
     }
-    if artifact.skill_id.trim().is_empty() {
-        reasons.push("evaluation skill_id is empty".to_string());
+    if !identity_ok(&artifact.skill_id) {
+        reasons.push("evaluation skill_id is empty or not a single-line identifier".to_string());
+    } else {
+        let binding_ok = validate_repo_dir_or_file(&artifact.package_path)
+            .is_ok_and(|package| skill_id_matches_package_path(&artifact.skill_id, &package));
+        if !binding_ok {
+            reasons.push(format!(
+                "evaluation skill_id {:?} does not match skill package path {:?}",
+                artifact.skill_id, artifact.package_path
+            ));
+        }
     }
     reasons
 }
@@ -1285,6 +1460,17 @@ fn prepare_request(request: &ReviewRequest) -> ReviewResult<PreparedRequest> {
             ),
         });
     }
+    for artifact in &request.skill_evaluations {
+        if artifact.package_path.len() > MAX_PATH_BYTES {
+            return Err(ReviewError::OversizedInput {
+                reason: format!(
+                    "skill evaluation package_path is {} bytes, over the {MAX_PATH_BYTES} \
+                     byte bound",
+                    artifact.package_path.len()
+                ),
+            });
+        }
+    }
     Ok(PreparedRequest { head_sha, allowed })
 }
 
@@ -1517,7 +1703,44 @@ pub fn evaluate_review(
                     }
                     continue;
                 }
+                let touched_under_root: Vec<&String> = normalized
+                    .iter()
+                    .filter(|p| skill_root_for_path(p).as_deref() == Some(root.as_str()))
+                    .collect();
+                let is_covering_pass = |a: &&SkillEvaluationArtifact| {
+                    artifact_is_passing(a, &head_sha)
+                        && touched_under_root
+                            .iter()
+                            .all(|touched| artifact_covers_touched_path(a, touched))
+                };
+                if candidates.iter().any(is_covering_pass) {
+                    continue;
+                }
                 if candidates.iter().any(|a| artifact_is_passing(a, &head_sha)) {
+                    let covered_packages: Vec<String> = candidates
+                        .iter()
+                        .filter(|a| artifact_is_passing(a, &head_sha))
+                        .map(|a| a.package_path.clone())
+                        .collect();
+                    directives.push(directive(
+                        RevisionCategory::SkillEvaluationMismatch,
+                        root.clone(),
+                        format!(
+                            "diff touches skill package(s) [{}] under {root} but the passing \
+                             evaluation artifact(s) reference [{}], which do not cover the \
+                             touched sub-skill package(s)",
+                            touched_under_root
+                                .iter()
+                                .map(|p| p.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            covered_packages.join(", ")
+                        ),
+                        format!(
+                            "attach the passing evaluation artifact for the touched \
+                             sub-skill package under {root} evaluated at head {head_sha}"
+                        ),
+                    ));
                     continue;
                 }
                 let first = candidates[0];
