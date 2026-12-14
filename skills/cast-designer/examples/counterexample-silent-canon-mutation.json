@@ -23,7 +23,7 @@
         "{\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener with broad hat and loose curl.\",\"palette\":[\"moss green #54735B\"],\"proportions\":\"Head is one quarter of standing height.\",\"physicalTraits\":[\"Left cheek dimple\"],\"behavioralTraits\":[\"Pauses to inspect small changes\"],\"tone\":\"Warm, grounded alto.\",\"cadence\":\"Measured phrases.\",\"deliveryBoundaries\":\"No shouting.\"}"
       ]
     },
-    "newSecondaryBrief": "Introduce a local laboratory assistant, but incorrectly declare project canon scope."
+    "newCharactersBriefs": ["Introduce a local laboratory assistant, but incorrectly declare project canon scope."]
   },
   "output": {
     "canonUsed": [
@@ -39,29 +39,11 @@
       "frameRange": "[0,24)"
     },
     "characters": {
-      "newSecondary": {
-        "stableId": "char:lab-assistant@1",
-        "scope": "project_canon",
-        "role": "supporting",
-        "name": "Lab assistant",
-        "silhouette": "Tall narrow coat, centered in frame.",
-        "palette": [
-          "white #FFFFFF"
-        ],
-        "proportions": "Head is one fifth of height.",
-        "physicalTraits": [
-          "Round glasses"
-        ],
-        "behavioralTraits": [
-          "Points at a vial"
-        ],
-        "speakerId": "speaker:lab-assistant",
-        "voiceRef": "voice:lab-assistant@1",
-        "tone": "Calm tenor.",
-        "cadence": "Even pace.",
-        "deliveryBoundaries": "No shouting.",
-        "non_speaking": "false"
-      },
+      "newCharacterRefs": ["char:lab-assistant@1"],
+      "newVoiceRefs": ["voice:lab-assistant@1"],
+      "newCastEntries": [
+        "{\"stableId\":\"char:lab-assistant@1\",\"scope\":\"project_canon\",\"role\":\"supporting\",\"name\":\"Lab assistant\",\"silhouette\":\"Tall narrow coat, centered in frame.\",\"palette\":[\"white #FFFFFF\"],\"proportions\":\"Head is one fifth of height.\",\"physicalTraits\":[\"Round glasses\"],\"behavioralTraits\":[\"Points at a vial\"],\"speakerId\":\"speaker:lab-assistant\",\"voiceRef\":\"voice:lab-assistant@1\",\"tone\":\"Calm tenor.\",\"cadence\":\"Even pace.\",\"deliveryBoundaries\":\"No shouting.\",\"voiceMode\":\"speaking\"}"
+      ],
       "returningCharacterRefs": [
         "char:mara@3"
       ],
@@ -69,7 +51,7 @@
         "voice:mara@2"
       ],
       "returningCastEntries": [
-        "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Tall angular lab-coat silhouette with no broad hat.\",\"palette\":[\"white #FFFFFF\",\"neon green #38FF00\"],\"proportions\":\"Head is one sixth of standing height.\",\"physicalTraits\":[\"No dimple\"],\"behavioralTraits\":[\"Shouts every line\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Shrill and impatient.\",\"cadence\":\"Rapid clipped phrases.\",\"deliveryBoundaries\":\"Shouting is the default.\",\"non_speaking\":\"false\"}"
+        "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Tall angular lab-coat silhouette with no broad hat.\",\"palette\":[\"white #FFFFFF\",\"neon green #38FF00\"],\"proportions\":\"Head is one sixth of standing height.\",\"physicalTraits\":[\"No dimple\"],\"behavioralTraits\":[\"Shouts every line\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Shrill and impatient.\",\"cadence\":\"Rapid clipped phrases.\",\"deliveryBoundaries\":\"Shouting is the default.\",\"voiceMode\":\"speaking\"}"
       ]
     },
     "costumeOverride": {

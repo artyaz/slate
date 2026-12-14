@@ -23,7 +23,7 @@
         "{\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener; broad hat brim and one loose curl read clearly in 9:16.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl\"],\"behavioralTraits\":[\"Inspects small changes\",\"Offers help with an open palm\"],\"tone\":\"Warm, grounded alto.\",\"cadence\":\"Measured phrases with a gentle lift.\",\"deliveryBoundaries\":\"No shouting or sarcasm.\"}"
       ]
     },
-    "newSecondaryBrief": "A silent finch perches on the greenhouse rail."
+    "newCharactersBriefs": ["A silent finch perches on the greenhouse rail."]
   },
   "output": {
     "canonUsed": [
@@ -39,32 +39,11 @@
       "frameRange": "absent"
     },
     "characters": {
-      "newSecondary": {
-        "stableId": "local:char-finch@1",
-        "scope": "short_local",
-        "role": "background",
-        "name": "Greenhouse finch",
-        "silhouette": "Tiny round bird with short fan tail, distinct from Mara in a 9:16 frame.",
-        "palette": [
-          "slate blue #647D8B",
-          "pale gray #DDE3E5"
-        ],
-        "proportions": "Head is one third of body height; wings and tail stay compact.",
-        "physicalTraits": [
-          "Small dark eye",
-          "Short conical beak"
-        ],
-        "behavioralTraits": [
-          "Perches on upper-right rail",
-          "Turns toward the rain"
-        ],
-        "speakerId": "none",
-        "voiceRef": "none",
-        "tone": "none",
-        "cadence": "none",
-        "deliveryBoundaries": "Silent; no vocalization or dialogue.",
-        "non_speaking": "true"
-      },
+      "newCharacterRefs": ["local:char-finch@1"],
+      "newVoiceRefs": ["local:voice-finch@1"],
+      "newCastEntries": [
+        "{\"stableId\":\"local:char-finch@1\",\"scope\":\"short_local\",\"role\":\"background\",\"name\":\"Greenhouse finch\",\"silhouette\":\"Tiny round bird with short fan tail, distinct from Mara in a 9:16 frame.\",\"palette\":[\"slate blue #647D8B\",\"pale gray #DDE3E5\"],\"proportions\":\"Head is one third of body height; wings and tail stay compact.\",\"physicalTraits\":[\"Small dark eye\",\"Short conical beak\"],\"behavioralTraits\":[\"Perches on upper-right rail\",\"Turns toward the rain\"],\"speakerId\":\"none\",\"voiceRef\":\"local:voice-finch@1\",\"tone\":\"none\",\"cadence\":\"none\",\"deliveryBoundaries\":\"Silent; no vocalization or dialogue.\",\"voiceMode\":\"non-speaking\"}"
+      ],
       "returningCharacterRefs": [
         "char:mara@3"
       ],
@@ -72,7 +51,7 @@
         "voice:mara@2"
       ],
       "returningCastEntries": [
-        "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener; broad hat brim and one loose curl read clearly in 9:16.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl\"],\"behavioralTraits\":[\"Inspects small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto.\",\"cadence\":\"Measured phrases with a gentle lift.\",\"deliveryBoundaries\":\"No shouting or sarcasm; preserve pinned voice.\",\"non_speaking\":\"false\"}"
+        "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener; broad hat brim and one loose curl read clearly in 9:16.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl\"],\"behavioralTraits\":[\"Inspects small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto.\",\"cadence\":\"Measured phrases with a gentle lift.\",\"deliveryBoundaries\":\"No shouting or sarcasm.\",\"voiceMode\":\"speaking\"}"
       ]
     },
     "costumeOverride": {

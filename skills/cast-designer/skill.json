@@ -7,7 +7,7 @@
     "project.read",
     "short.read"
   ],
-  "instructions": "Design the cast sheet for Chunk 0 only. Resolve every requested returning character from the parallel pinnedDirectory collections characterRefs, voiceRefs, speakerIds, and characterProfiles; array positions correspond, and each characterRef, voiceRef, and speakerId must match the profile and canon exactly. Preserve every returning identity and established trait verbatim. Return returningCharacterRefs and returningVoiceRefs as ref arrays, with returningCastEntries as aligned profile text entries; do not mutate any permanent project-canon entry. Then define new leads or supporting characters with short-local IDs local:char-<slug>@1 and local:voice-<slug>@1 until a future project revision promotes them. For every character specify stableId, scope (project_canon or short_local), role (lead, supporting, or background), 9:16 readable silhouette, color palette, proportions, physical traits, behavioral traits, and voice identity. Speaking voice identity must include speakerId, voiceRef, tone, cadence, and delivery boundaries; silent characters explicitly use non_speaking: true. Chunk 0 is untimed setup. Contract v1 descriptors enforce timing field presence only; the runtime Chunk 0 validator and timed-chunk-zero rubric hard-fail enforce chunkId exactly chunk:0, screenTimeFrames 0, speechInEditFrames 0, captionsInEdit 0, and no frame range or timed dialogue. A temporary wardrobe change is overrideType temporary_costume, persistsToProjectCanon false, references the base pinned characterRef, states changes and invariants, and keeps base silhouette, proportions, and voice locked. A permanent redesign is only a permanent_redesign_proposal with requiresProjectRevisionBump true; never silently overwrite pinned canon during a short run. Return data only; this package grants no write or publish authority.",
+  "instructions": "Design the cast sheet for Chunk 0 only. Resolve every requested returning character from the parallel pinnedDirectory collections characterRefs, voiceRefs, speakerIds, and characterProfiles; array positions correspond, and each characterRef, voiceRef, and speakerId must match the profile and canon exactly. Preserve every returning identity and established trait verbatim, including deliveryBoundaries copied exactly from each pinned profile. Return returningCharacterRefs and returningVoiceRefs as ref arrays, with returningCastEntries as aligned profile text entries. canonUsed must include every pinned canon reference used, including projectRef and each returned characterRef and voiceRef, and must not include any ref outside input canon. Define zero, one, or multiple new characters with aligned newCharacterRefs, newVoiceRefs, and newCastEntries arrays; each new character and voice use short-local IDs local:char-<slug>@1 and local:voice-<slug>@1 until a future project revision promotes them. The three new-character arrays must have equal lengths and matching positions. For every character specify stableId, scope (project_canon or short_local), role (lead, supporting, or background), 9:16 readable silhouette, color palette, proportions, physical traits, behavioral traits, and voice identity. Speaking characters use voiceMode \"speaking\" and include speakerId, voiceRef, tone, cadence, and delivery boundaries; silent characters use voiceMode \"non-speaking\". Contract v1 descriptors are text descriptors: boolean-like values must be the exact text tokens \"true\" or \"false\", never JSON booleans. Chunk 0 is untimed setup. Contract v1 descriptors enforce timing field presence only; the runtime Chunk 0 validator and timed-chunk-zero rubric hard-fail enforce chunkId exactly chunk:0, screenTimeFrames 0, speechInEditFrames 0, captionsInEdit 0, and no frame range or timed dialogue. A temporary wardrobe change is overrideType temporary_costume, persistsToProjectCanon \"false\", references the base pinned characterRef, states wardrobe-only changes and unchanged identity invariants, and preserves behavior, personality, silhouette, proportions, and voice identity. A permanent redesign is only a permanent_redesign_proposal with requiresProjectRevisionBump \"true\"; never silently overwrite pinned canon during a short run. Return data only; this package grants no write or publish authority.",
   "input": {
     "shortBrief": "text",
     "canon": "ref[]",
@@ -19,7 +19,7 @@
       "speakerIds": "text[]",
       "characterProfiles": "text[]"
     },
-    "newSecondaryBrief": "text"
+    "newCharactersBriefs": "text[]"
   },
   "output": {
     "canonUsed": "ref[]",
@@ -34,23 +34,9 @@
       "returningCharacterRefs": "ref[]",
       "returningVoiceRefs": "ref[]",
       "returningCastEntries": "text[]",
-      "newSecondary": {
-        "stableId": "text",
-        "scope": "text",
-        "role": "text",
-        "name": "text",
-        "silhouette": "text",
-        "palette": "text[]",
-        "proportions": "text",
-        "physicalTraits": "text[]",
-        "behavioralTraits": "text[]",
-        "speakerId": "text",
-        "voiceRef": "text",
-        "tone": "text",
-        "cadence": "text",
-        "deliveryBoundaries": "text",
-        "non_speaking": "text"
-      }
+      "newCharacterRefs": "ref[]",
+      "newVoiceRefs": "ref[]",
+      "newCastEntries": "text[]"
     },
     "costumeOverride": {
       "overrideType": "text",
@@ -99,7 +85,7 @@
             "{\"name\":\"Ivo\",\"silhouette\":\"Tall, narrow orchard keeper with a square scarf silhouette distinct from Mara.\",\"palette\":[\"deep plum #704A67\",\"sage #8A9B78\"],\"proportions\":\"Head is one fifth of standing height; long arms and a straight-backed posture.\",\"physicalTraits\":[\"Small silver eyebrow scar\",\"Square plum scarf\"],\"behavioralTraits\":[\"Counts items before moving them\",\"Keeps one hand on the ladder\"],\"tone\":\"Soft, steady baritone.\",\"cadence\":\"Brief measured phrases.\",\"deliveryBoundaries\":\"No shouting or comic overstatement.\"}"
           ]
         },
-        "newSecondaryBrief": "Introduce a shy sparrow who carries one seedling leaf and communicates with a short whistle."
+        "newCharactersBriefs": ["Introduce a shy sparrow who carries one seedling leaf and communicates with a short whistle."]
       },
       "output": {
         "canonUsed": [
@@ -117,33 +103,11 @@
           "frameRange": "absent"
         },
         "characters": {
-          "newSecondary": {
-            "stableId": "local:char-finch@1",
-            "scope": "short_local",
-            "role": "supporting",
-            "name": "Pip",
-            "silhouette": "Small upright teardrop body, round head, and swept-back tail; distinct from Mara at a glance in a 9:16 two-shot.",
-            "palette": [
-              "soft rust #B96C4B",
-              "seed gold #D9AD4B",
-              "warm cream #F2E8D4"
-            ],
-            "proportions": "Head is one third of total height; wings reach mid-body and tail adds one quarter of body height.",
-            "physicalTraits": [
-              "Three dark crown feathers",
-              "Tiny pale beak"
-            ],
-            "behavioralTraits": [
-              "Holds the leaf carefully with both wings",
-              "Hops twice before approaching Mara"
-            ],
-            "speakerId": "speaker:local-finch",
-            "voiceRef": "local:voice-finch@1",
-            "tone": "Bright, airy whistle with a tentative warmth.",
-            "cadence": "Two short notes followed by a longer rising note; generous pauses.",
-            "deliveryBoundaries": "Whistle only; no intelligible words, alarm calls, or overlapping Mara's turns.",
-            "non_speaking": "false"
-          },
+          "newCharacterRefs": ["local:char-finch@1"],
+          "newVoiceRefs": ["local:voice-finch@1"],
+          "newCastEntries": [
+            "{\"stableId\":\"local:char-finch@1\",\"scope\":\"short_local\",\"role\":\"supporting\",\"name\":\"Pip\",\"silhouette\":\"Small upright teardrop body, round head, and swept-back tail; distinct from Mara at a glance in a 9:16 two-shot.\",\"palette\":[\"soft rust #B96C4B\",\"seed gold #D9AD4B\",\"warm cream #F2E8D4\"],\"proportions\":\"Head is one third of total height; wings reach mid-body and tail adds one quarter of body height.\",\"physicalTraits\":[\"Three dark crown feathers\",\"Tiny pale beak\"],\"behavioralTraits\":[\"Holds the leaf carefully with both wings\",\"Hops twice before approaching Mara\"],\"speakerId\":\"speaker:local-finch\",\"voiceRef\":\"local:voice-finch@1\",\"tone\":\"Bright, airy whistle with a tentative warmth.\",\"cadence\":\"Two short notes followed by a longer rising note; generous pauses.\",\"deliveryBoundaries\":\"Whistle only; no intelligible words, alarm calls, or overlapping Mara's turns.\",\"voiceMode\":\"speaking\"}"
+          ],
           "returningCharacterRefs": [
             "char:mara@3",
             "char:ivo@1"
@@ -153,8 +117,8 @@
             "voice:ivo@1"
           ],
           "returningCastEntries": [
-            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter; no dialogue is needed in this short.\",\"non_speaking\":\"false\"}",
-            "{\"stableId\":\"char:ivo@1\",\"scope\":\"project_canon\",\"role\":\"supporting\",\"characterRef\":\"char:ivo@1\",\"voiceRef\":\"voice:ivo@1\",\"speakerId\":\"speaker:ivo\",\"name\":\"Ivo\",\"silhouette\":\"Tall, narrow orchard keeper with a square scarf silhouette distinct from Mara.\",\"palette\":[\"deep plum #704A67\",\"sage #8A9B78\"],\"proportions\":\"Head is one fifth of standing height; long arms and a straight-backed posture.\",\"physicalTraits\":[\"Small silver eyebrow scar\",\"Square plum scarf\"],\"behavioralTraits\":[\"Counts items before moving them\",\"Keeps one hand on the ladder\"],\"tone\":\"Soft, steady baritone.\",\"cadence\":\"Brief measured phrases.\",\"deliveryBoundaries\":\"No shouting or comic overstatement.\",\"non_speaking\":\"false\"}"
+            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter.\",\"voiceMode\":\"speaking\"}",
+            "{\"stableId\":\"char:ivo@1\",\"scope\":\"project_canon\",\"role\":\"supporting\",\"characterRef\":\"char:ivo@1\",\"voiceRef\":\"voice:ivo@1\",\"speakerId\":\"speaker:ivo\",\"name\":\"Ivo\",\"silhouette\":\"Tall, narrow orchard keeper with a square scarf silhouette distinct from Mara.\",\"palette\":[\"deep plum #704A67\",\"sage #8A9B78\"],\"proportions\":\"Head is one fifth of standing height; long arms and a straight-backed posture.\",\"physicalTraits\":[\"Small silver eyebrow scar\",\"Square plum scarf\"],\"behavioralTraits\":[\"Counts items before moving them\",\"Keeps one hand on the ladder\"],\"tone\":\"Soft, steady baritone.\",\"cadence\":\"Brief measured phrases.\",\"deliveryBoundaries\":\"No shouting or comic overstatement.\",\"voiceMode\":\"speaking\"}"
           ]
         },
         "costumeOverride": {
@@ -204,7 +168,7 @@
             "{\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter.\"}"
           ]
         },
-        "newSecondaryBrief": "No new secondary character; a silent greenhouse finch is used as supporting background presence."
+        "newCharactersBriefs": ["A silent greenhouse finch is used as supporting background presence."]
       },
       "output": {
         "canonUsed": [
@@ -220,32 +184,11 @@
           "frameRange": "absent"
         },
         "characters": {
-          "newSecondary": {
-            "stableId": "local:char-finch@1",
-            "scope": "short_local",
-            "role": "background",
-            "name": "Greenhouse finch",
-            "silhouette": "Tiny round bird with a short fan tail, cleanly separated from Mara's larger pear silhouette in a 9:16 frame.",
-            "palette": [
-              "slate blue #647D8B",
-              "pale gray #DDE3E5"
-            ],
-            "proportions": "Head is one third of body height; short wings and tail stay compact.",
-            "physicalTraits": [
-              "Small dark eye",
-              "Short conical beak"
-            ],
-            "behavioralTraits": [
-              "Perches quietly on the upper-right rail",
-              "Turns its head once toward the rain"
-            ],
-            "speakerId": "none",
-            "voiceRef": "none",
-            "tone": "none",
-            "cadence": "none",
-            "deliveryBoundaries": "Silent; no vocalization or dialogue.",
-            "non_speaking": "true"
-          },
+          "newCharacterRefs": ["local:char-finch@1"],
+          "newVoiceRefs": ["local:voice-finch@1"],
+          "newCastEntries": [
+            "{\"stableId\":\"local:char-finch@1\",\"scope\":\"short_local\",\"role\":\"background\",\"name\":\"Greenhouse finch\",\"silhouette\":\"Tiny round bird with a short fan tail, cleanly separated from Mara's larger pear silhouette in a 9:16 frame.\",\"palette\":[\"slate blue #647D8B\",\"pale gray #DDE3E5\"],\"proportions\":\"Head is one third of body height; short wings and tail stay compact.\",\"physicalTraits\":[\"Small dark eye\",\"Short conical beak\"],\"behavioralTraits\":[\"Perches quietly on the upper-right rail\",\"Turns its head once toward the rain\"],\"speakerId\":\"none\",\"voiceRef\":\"local:voice-finch@1\",\"tone\":\"none\",\"cadence\":\"none\",\"deliveryBoundaries\":\"Silent; no vocalization or dialogue.\",\"voiceMode\":\"non-speaking\"}"
+          ],
           "returningCharacterRefs": [
             "char:mara@3"
           ],
@@ -253,7 +196,7 @@
             "voice:mara@2"
           ],
           "returningCastEntries": [
-            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter.\",\"non_speaking\":\"false\"}"
+            "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener silhouette; broad hat brim and one loose curl read clearly in a 9:16 medium shot.\",\"palette\":[\"moss green #54735B\",\"warm ochre #C88A3D\",\"cream #F2E8D4\"],\"proportions\":\"Head is one quarter of standing height; short torso, broad hat, and rounded boots remain fixed.\",\"physicalTraits\":[\"Left cheek dimple\",\"One loose dark curl beneath hat\"],\"behavioralTraits\":[\"Pauses to inspect small changes\",\"Offers help with an open palm\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Warm, grounded alto with gentle curiosity.\",\"cadence\":\"Measured phrases with a soft lift at the end of observations.\",\"deliveryBoundaries\":\"No shouting, sarcasm, or fast comic patter.\",\"voiceMode\":\"speaking\"}"
           ]
         },
         "costumeOverride": {

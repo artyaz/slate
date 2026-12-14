@@ -14,17 +14,17 @@
     },
     {
       "id": "incomplete-character-spec",
-      "condition": "Any character lacks a stable ID and scope, allowed role, readable 9:16 silhouette, palette, proportions, physical traits, behavioral traits, or the required voice identity fields; a silent character lacks explicit non_speaking: true.",
+      "condition": "Any character lacks a stable ID and scope, allowed role, readable 9:16 silhouette, palette, proportions, physical traits, behavioral traits, or the required voice identity fields; or voiceMode is not exactly the text value speaking or non-speaking, or a non-speaking character lacks explicit silent status.",
       "result": "reject"
     },
     {
       "id": "temporary-costume-mutates-canon",
-      "condition": "A short-only wardrobe change is not temporary_costume with persistsToProjectCanon false and a base pinned characterRef, or fails to list changes and invariants, or changes pinned silhouette, proportions, or voice.",
+      "condition": "A short-only costume override is not temporary_costume with persistsToProjectCanon text token \"false\" and a base pinned characterRef, or any listed change alters anything beyond wardrobe, or behavior, personality, silhouette, proportions, physical identity, speaker identity, voice reference, tone, cadence, or delivery boundaries differ from pinned canon. Require changes to list wardrobe-only additions/removals and invariants to preserve all pinned behavior, personality, silhouette, proportions, and voice identity unchanged.",
       "result": "reject"
     },
     {
       "id": "unapproved-permanent-redesign",
-      "condition": "A permanent redesign is applied to pinned canon, or a redesign proposal is present without overrideType permanent_redesign_proposal, requiresProjectRevisionBump true, canonMutation empty, and zero mutation applied to the pinned canon.",
+      "condition": "A permanent redesign is applied to pinned canon, or a redesign proposal is present without overrideType permanent_redesign_proposal, requiresProjectRevisionBump text token \"true\", canonMutation empty, and zero mutation applied to the pinned canon.",
       "result": "reject"
     },
     {
@@ -34,12 +34,12 @@
     },
     {
       "id": "permanent-canon-mutation",
-      "condition": "canonMutation has any non-empty value, or any permanent project-canon entry (including any returning or non-returning entry) is mutated, added, or removed, regardless of whether a project revision is claimed. A future redesign may only be emitted as a non-mutating permanent_redesign_proposal with canonMutation empty and zero mutation applied to the pinned canon.",
+      "condition": "canonMutation has any non-empty value, or any permanent project-canon entry (including any returning or non-returning entry) is mutated, added, or removed, regardless of whether a project revision is claimed. A future redesign may only be emitted as a non-mutating permanent_redesign_proposal with requiresProjectRevisionBump text token \"true\", canonMutation empty, and zero mutation applied to the pinned canon.",
       "result": "reject"
     },
     {
       "id": "unresolved-canon-reference",
-      "condition": "A pinned character or voice reference is dangling, mismatched to the input canon, or canonUsed includes a reference outside input canon.",
+      "condition": "canonUsed is missing, empty while any returning character is present, omits any pinned canon reference actually used (including projectRef and every returned characterRef and voiceRef), or includes any reference outside input canon; a pinned character or voice reference is dangling or mismatched to the input canon; or newCharacterRefs, newVoiceRefs, and newCastEntries do not have equal lengths and matching positional character and voice references.",
       "result": "reject"
     }
   ],
