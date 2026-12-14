@@ -45,6 +45,9 @@ This is the load-bearing rule of SLA-31:
   `separation.forbiddenConsumers: ["RunPolicy", "RoleRunner"]`) so a config
   that claims production coupling is schema-invalid, and reviewers can grep
   for the coupling instead of trusting intent.
+- `separation` is **required** at the top level of the schema: a config that
+  omits the guard entirely is schema-invalid and must fail closed at load
+  time. There is no valid `dev-model-routes` config without it.
 
 ## 3. Default role bindings
 
@@ -63,8 +66,10 @@ against the schema); no source change is needed.
 | `integrator` | `muse` | `muse-ember-1.1` | `high` | Muse Ember |
 | `reviewer` | `antigravity` | `gemini-4-neon` | — | Independent reviewer route; see §6 |
 
-Every route also names a `credentialRef` of the form `env:<VAR_NAME>`. Only
-the variable *name* is stored in config — never a secret value (see §4).
+Every primary route and every fallback route **must** name a
+`credentialRef` of the form `env:<VAR_NAME>`; the schema requires it on both
+route definitions, so a route without one is schema-invalid. Only the
+variable *name* is stored in config — never a secret value (see §4).
 
 ## 4. Pre-dispatch validation
 
@@ -98,7 +103,10 @@ nothing has been sent, nothing has been spent, and the failure semantics of
    `present`/`missing` from a simulated availability map; it never reads a
    real secret.
 7. **Reviewer independence.** For `role: "reviewer"`, §6 is checked in
-   addition.
+   addition: the route must declare `independence` explicitly, and the
+   safeguards that mode requires (see §6) must be present and true. A
+   reviewer route without an explicit mode, or with the wrong safeguard for
+   its mode, is a pre-dispatch failure.
 
 ## 5. Resolution, fallback, and failure semantics
 
@@ -147,19 +155,40 @@ The reviewer must not simply be the author wearing a different hat:
 
 - The reviewer dispatch names the **author route** (the provider instance +
   model that produced the work under review).
-- The selected reviewer route must **differ** from the author route
-  (provider instance or model), **or** the dispatch must be recorded as an
-  explicit independent review step: fresh session, no author transcript or
-  scratch context carried over, and the independence basis stated in the
-  trace (`independence: "explicit-independent-step"`).
-- If the primary reviewer route equals the author route, resolution walks
-  the reviewer's `fallbacks[]` and selects the first configured route that
-  differs from the author. That walk is part of §5 — it is explicit,
-  recorded, and still never invents an unlisted provider.
+- The reviewer route must declare its independence mode **explicitly**.
+  `independence` is required on the reviewer route definition in the schema
+  (enum: `"distinct-route"` | `"independent-step"`); a reviewer route
+  without it is schema-invalid. Exactly one mode applies, and each mode
+  carries its own mandatory safeguards, enforced by conditional schema
+  constraints (`if`/`then`) and re-checked at resolution time (§4 step 7):
+  - **`independence: "distinct-route"`** — the selected reviewer route must
+    **differ** from the author route (provider instance or model).
+    `mustDifferFromAuthorRoute` is required and must be `true`. At
+    resolution, if the primary reviewer route equals the author route, the
+    resolver walks the reviewer's `fallbacks[]` in order and selects the
+    first configured fallback that differs from the author route (each
+    fallback still passes §4 in full, including a required `credentialRef`).
+    If no configured route differs, resolution fails closed with
+    `ROUTE_UNAVAILABLE`.
+  - **`independence: "independent-step"`** — the review runs as a recorded
+    independent step, even if the route coincides with the author route.
+    `freshSession: true` and `noAuthorContextCarryover: true` are both
+    required. At resolution, the runtime must start the review in a fresh
+    session, must not carry over the author transcript or scratch context,
+    and must record the independence basis in the trace. If either flag is
+    absent or not `true`, resolution fails closed before dispatch.
+- The runtime validation/resolution rule is therefore: read `independence`
+  first; branch on its value; enforce that branch's safeguards; in
+  `distinct-route` mode also compare provider instance and model against
+  the author route and walk `fallbacks[]` as above. There is no implicit
+  or inferred mode — an absent or unrecognised `independence` value never
+  resolves to a dispatch.
 - With the shipped defaults this is satisfied mechanically: the reviewer
-  primary is Neon (`antigravity` / `gemini-4-neon`), which differs from both
-  Muse Ember implementers and GPT Astra skill authors; reviewing Neon
-  orchestrator output falls through to the configured Astra fallback.
+  primary is Neon (`antigravity` / `gemini-4-neon`) with
+  `independence: "distinct-route"` and `mustDifferFromAuthorRoute: true`,
+  which differs from both Muse Ember implementers and GPT Astra skill
+  authors; reviewing Neon orchestrator output falls through to the
+  configured Astra fallback.
 
 ## 7. Dry-run transcript
 

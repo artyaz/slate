@@ -86,7 +86,8 @@
         "providerInstanceId": "antigravity",
         "model": "gemini-4-neon",
         "credentialRef": "env:ANTIGRAVITY_API_KEY",
-        "independence": "distinct-route"
+        "independence": "distinct-route",
+        "mustDifferFromAuthorRoute": true
       },
       "viaFallback": false,
       "dispatched": false

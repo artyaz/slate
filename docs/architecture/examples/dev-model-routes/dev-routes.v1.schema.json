@@ -4,7 +4,7 @@
   "title": "Slate development model routes (dev-model-routes v1)",
   "description": "Declarative, replaceable routing of DEVELOPMENT roles to model routes. Development-only: this config MUST NOT be imported into or coupled with the production RunPolicy or RoleRunner, and it defines no production video-making model profiles. A route may only be used if it is named here or in a route's explicit fallbacks[]; otherwise resolution fails closed with ROUTE_UNAVAILABLE.",
   "type": "object",
-  "required": ["version", "scope", "routes"],
+  "required": ["version", "scope", "separation", "routes"],
   "additionalProperties": false,
   "properties": {
     "$schema": {
@@ -30,8 +30,11 @@
     },
     "routes": {
       "type": "object",
-      "description": "Development role -> route binding. Replaceable by editing values only; no code change is required to rebind a role.",
+      "description": "Development role -> route binding. Replaceable by editing values only; no code change is required to rebind a role. The reviewer route is validated against reviewerRoute, which requires an explicit independence mode.",
       "minProperties": 1,
+      "properties": {
+        "reviewer": { "$ref": "#/$defs/reviewerRoute" }
+      },
       "propertyNames": {
         "enum": [
           "orchestrator",
@@ -92,7 +95,7 @@
     "fallbackRoute": {
       "type": "object",
       "description": "An explicitly configured fallback route. Resolution may select a fallback ONLY from this list, in array order, after the same pre-dispatch validation as the primary route. An unlisted provider must never be substituted silently.",
-      "required": ["providerInstanceId", "model"],
+      "required": ["providerInstanceId", "model", "credentialRef"],
       "additionalProperties": false,
       "properties": {
         "label": { "type": "string", "minLength": 1 },
@@ -113,8 +116,8 @@
     },
     "route": {
       "type": "object",
-      "description": "Primary route bound to one development role.",
-      "required": ["providerInstanceId", "model"],
+      "description": "Primary route bound to one development role. Every primary route must name a credentialRef (environment variable name only, never a secret value); a config without it is schema-invalid and resolution fails closed before dispatch.",
+      "required": ["providerInstanceId", "model", "credentialRef"],
       "additionalProperties": false,
       "properties": {
         "label": {
@@ -136,12 +139,20 @@
           "description": "Capabilities the exact provider instance + model pair must support (e.g. tool-use, structured-output)."
         },
         "independence": {
-          "enum": ["distinct-route", "explicit-independent-step"],
-          "description": "Reviewer routes only. 'distinct-route': the selected route must differ (provider instance or model) from the author route. 'explicit-independent-step': the review runs as a recorded independent step with a fresh session and no author context, even if the route coincides with the author route."
+          "enum": ["distinct-route", "independent-step"],
+          "description": "Reviewer routes only, and required there (see reviewerRoute). 'distinct-route': the selected route must differ (provider instance or model) from the author route. 'independent-step': the review runs as a recorded independent step with a fresh session and no author context carryover, even if the route coincides with the author route."
         },
         "mustDifferFromAuthorRoute": {
           "type": "boolean",
-          "description": "Reviewer routes: when true, resolution must not select a route whose providerInstanceId and model both equal the author route; it walks fallbacks[] for the first differing route."
+          "description": "Reviewer routes: when independence is 'distinct-route', this is required and must be true; resolution must not select a route whose providerInstanceId and model both equal the author route; it walks fallbacks[] for the first differing route."
+        },
+        "freshSession": {
+          "type": "boolean",
+          "description": "Reviewer routes: when independence is 'independent-step', this is required and must be true; the review step must start in a fresh session."
+        },
+        "noAuthorContextCarryover": {
+          "type": "boolean",
+          "description": "Reviewer routes: when independence is 'independent-step', this is required and must be true; no author transcript or scratch context may be carried into the review step."
         },
         "fallbacks": {
           "type": "array",
@@ -149,7 +160,109 @@
           "items": { "$ref": "#/$defs/fallbackRoute" },
           "default": []
         }
-      }
+      },
+      "allOf": [
+        {
+          "description": "When independence is 'distinct-route', mustDifferFromAuthorRoute is required and must be true.",
+          "if": {
+            "properties": { "independence": { "const": "distinct-route" } },
+            "required": ["independence"]
+          },
+          "then": {
+            "required": ["mustDifferFromAuthorRoute"],
+            "properties": { "mustDifferFromAuthorRoute": { "const": true } }
+          }
+        },
+        {
+          "description": "When independence is 'independent-step', freshSession and noAuthorContextCarryover are required and must be true.",
+          "if": {
+            "properties": { "independence": { "const": "independent-step" } },
+            "required": ["independence"]
+          },
+          "then": {
+            "required": ["freshSession", "noAuthorContextCarryover"],
+            "properties": {
+              "freshSession": { "const": true },
+              "noAuthorContextCarryover": { "const": true }
+            }
+          }
+        }
+      ]
+    },
+    "reviewerRoute": {
+      "type": "object",
+      "description": "Primary route bound to the reviewer role. independence is REQUIRED and must be explicit: 'distinct-route' (with mustDifferFromAuthorRoute: true) or 'independent-step' (with freshSession: true and noAuthorContextCarryover: true). A reviewer route without an explicit independence mode is schema-invalid and resolution fails closed before dispatch.",
+      "required": ["providerInstanceId", "model", "credentialRef", "independence"],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable name of the serving model family, e.g. Neon, GPT Astra, Muse Ember. Descriptive only; routing matches on providerInstanceId and model."
+        },
+        "providerInstanceId": { "$ref": "#/$defs/endpointId" },
+        "model": { "$ref": "#/$defs/endpointId" },
+        "reasoningEffort": { "$ref": "#/$defs/reasoningEffort" },
+        "options": {
+          "type": "object",
+          "description": "Provider-instance options passed through verbatim after pre-dispatch validation."
+        },
+        "credentialRef": { "$ref": "#/$defs/credentialRef" },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Capabilities the exact provider instance + model pair must support (e.g. tool-use, structured-output)."
+        },
+        "independence": {
+          "enum": ["distinct-route", "independent-step"],
+          "description": "Required reviewer independence mode. 'distinct-route': the selected route must differ (provider instance or model) from the author route. 'independent-step': the review runs as a recorded independent step with a fresh session and no author context carryover, even if the route coincides with the author route."
+        },
+        "mustDifferFromAuthorRoute": {
+          "type": "boolean",
+          "description": "Required and must be true when independence is 'distinct-route'; resolution must not select a route whose providerInstanceId and model both equal the author route; it walks fallbacks[] for the first differing route."
+        },
+        "freshSession": {
+          "type": "boolean",
+          "description": "Required and must be true when independence is 'independent-step'; the review step must start in a fresh session."
+        },
+        "noAuthorContextCarryover": {
+          "type": "boolean",
+          "description": "Required and must be true when independence is 'independent-step'; no author transcript or scratch context may be carried into the review step."
+        },
+        "fallbacks": {
+          "type": "array",
+          "description": "Explicitly configured fallbacks, tried in order only when the primary route is unavailable BEFORE dispatch, or (in 'distinct-route' mode) when the primary route equals the author route. Every fallback must name a credentialRef. Empty (or absent) means fail closed with ROUTE_UNAVAILABLE. Never implies permission to use any unlisted provider.",
+          "items": { "$ref": "#/$defs/fallbackRoute" },
+          "default": []
+        }
+      },
+      "allOf": [
+        {
+          "description": "When independence is 'distinct-route', mustDifferFromAuthorRoute is required and must be true.",
+          "if": {
+            "properties": { "independence": { "const": "distinct-route" } },
+            "required": ["independence"]
+          },
+          "then": {
+            "required": ["mustDifferFromAuthorRoute"],
+            "properties": { "mustDifferFromAuthorRoute": { "const": true } }
+          }
+        },
+        {
+          "description": "When independence is 'independent-step', freshSession and noAuthorContextCarryover are required and must be true.",
+          "if": {
+            "properties": { "independence": { "const": "independent-step" } },
+            "required": ["independence"]
+          },
+          "then": {
+            "required": ["freshSession", "noAuthorContextCarryover"],
+            "properties": {
+              "freshSession": { "const": true },
+              "noAuthorContextCarryover": { "const": true }
+            }
+          }
+        }
+      ]
     }
   }
 }
