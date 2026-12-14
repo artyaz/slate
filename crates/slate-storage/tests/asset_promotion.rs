@@ -1192,3 +1192,314 @@ async fn reject_candidate_cannot_overwrite_terminal_outcome() {
     assert_eq!(again.status, rejected.status);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Build a candidate whose directory payload fields are identical to
+/// another run's candidate for the same target: same content hash,
+/// title, summary, source, permissions, tags, and base revision.
+fn identical_candidate(
+    proposal_id: &str,
+    proj: &ProjectId,
+    short_id: &ShortId,
+    run_id: &RunId,
+    target_asset_id: &str,
+    content_hash: ContentHash,
+) -> slate_storage::StagedAssetCandidate {
+    let mut c = candidate(
+        proposal_id,
+        proj,
+        short_id,
+        run_id,
+        target_asset_id,
+        "local-identical",
+        DirectoryAssetKind::Prop,
+        None,
+        content_hash.clone(),
+        content_hash,
+    );
+    c.source.reference = "runs/shared/local-identical".to_string();
+    c
+}
+
+#[tokio::test]
+async fn identical_distinct_proposals_only_one_promoted() {
+    let dir = temp_dir("identical-distinct");
+    let (directory, promotions, provenance) = open_stores(&dir);
+    let proj = project("project-a");
+    let short1 = short("short-1");
+    let run1 = run("run-1");
+    let run2 = run("run-2");
+    let policy = PromotionPolicy::default();
+
+    // Sequential: prop-a promotes, prop-b (identical payload, other
+    // run) must conflict and never be marked Promoted.
+    let hash_seq = publish_for_run(
+        &provenance,
+        &proj,
+        &short1,
+        "run-1",
+        "attempt-identical-seq-1",
+        b"identical discovery bytes seq",
+    )
+    .await;
+    let hash_seq2 = publish_for_run(
+        &provenance,
+        &proj,
+        &short1,
+        "run-2",
+        "attempt-identical-seq-2",
+        b"identical discovery bytes seq",
+    )
+    .await;
+    assert_eq!(hash_seq, hash_seq2);
+    promotions
+        .stage_promotion_candidate(&identical_candidate(
+            "prop-a",
+            &proj,
+            &short1,
+            &run1,
+            "prop-identical-seq",
+            hash_seq.clone(),
+        ))
+        .unwrap();
+    promotions
+        .stage_promotion_candidate(&identical_candidate(
+            "prop-b",
+            &proj,
+            &short1,
+            &run2,
+            "prop-identical-seq",
+            hash_seq2,
+        ))
+        .unwrap();
+    let published = promotions
+        .promote_candidate(&directory, &provenance, "prop-a", &policy, no_approval())
+        .unwrap();
+    assert_eq!(published.revision, Revision::new(1));
+    assert_eq!(
+        promotions.get_candidate("prop-a").unwrap().status,
+        PromotionStatus::Promoted {
+            published_revision: Revision::new(1)
+        }
+    );
+    let err = promotions
+        .promote_candidate(&directory, &provenance, "prop-b", &policy, no_approval())
+        .unwrap_err();
+    assert!(is_conflict(&err), "expected Conflict for prop-b, got {err}");
+    assert!(matches!(
+        promotions.get_candidate("prop-b").unwrap().status,
+        PromotionStatus::Conflicted { .. }
+    ));
+    assert_eq!(
+        directory
+            .list_revisions(&proj, "prop-identical-seq")
+            .unwrap(),
+        vec![Revision::new(1)]
+    );
+
+    // Concurrent barrier rounds: exactly one of the identical
+    // distinct proposals wins; the loser is Conflicted.
+    for round in 0..2 {
+        let asset_id = format!("prop-identical-race-{round}");
+        let prop_a = format!("prop-a-race-{round}");
+        let prop_b = format!("prop-b-race-{round}");
+        let content = format!("identical discovery bytes race {round}");
+        let hash_a = publish_for_run(
+            &provenance,
+            &proj,
+            &short1,
+            "run-1",
+            &format!("attempt-identical-race-a-{round}"),
+            content.as_bytes(),
+        )
+        .await;
+        let hash_b = publish_for_run(
+            &provenance,
+            &proj,
+            &short1,
+            "run-2",
+            &format!("attempt-identical-race-b-{round}"),
+            content.as_bytes(),
+        )
+        .await;
+        assert_eq!(hash_a, hash_b);
+        promotions
+            .stage_promotion_candidate(&identical_candidate(
+                &prop_a, &proj, &short1, &run1, &asset_id, hash_a,
+            ))
+            .unwrap();
+        promotions
+            .stage_promotion_candidate(&identical_candidate(
+                &prop_b, &proj, &short1, &run2, &asset_id, hash_b,
+            ))
+            .unwrap();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for proposal_id in [prop_a.clone(), prop_b.clone()] {
+            let thread_dir = dir.clone();
+            let thread_barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let result =
+                    promote_on_fresh_stores(thread_dir, proposal_id.clone(), thread_barrier);
+                (proposal_id, result)
+            }));
+        }
+        let mut results = Vec::new();
+        for handle in handles {
+            results.push(handle.join().unwrap());
+        }
+        let winners: Vec<_> = results.iter().filter(|(_, r)| r.is_ok()).collect();
+        let losers: Vec<_> = results.iter().filter(|(_, r)| r.is_err()).collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "round {round}: expected exactly one winner: {results:?}"
+        );
+        assert_eq!(
+            losers.len(),
+            1,
+            "round {round}: expected exactly one loser: {results:?}"
+        );
+        assert!(
+            is_conflict(losers[0].1.as_ref().unwrap_err()),
+            "round {round}: expected Conflict for loser, got {:?}",
+            losers[0].1
+        );
+        let fresh_promotions = AssetPromotionStore::open(dir.join("promotions.sqlite")).unwrap();
+        assert_eq!(
+            fresh_promotions
+                .get_candidate(&winners[0].0)
+                .unwrap()
+                .status,
+            PromotionStatus::Promoted {
+                published_revision: Revision::new(1)
+            }
+        );
+        assert!(matches!(
+            fresh_promotions.get_candidate(&losers[0].0).unwrap().status,
+            PromotionStatus::Conflicted { .. }
+        ));
+        let fresh_directory = ProjectDirectoryStore::open(dir.join("directory.sqlite")).unwrap();
+        assert_eq!(
+            fresh_directory.list_revisions(&proj, &asset_id).unwrap(),
+            vec![Revision::new(1)]
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn reject_vs_promote_race_never_publishes_rejected_proposal() {
+    let dir = temp_dir("reject-race");
+    let (directory, promotions, provenance) = open_stores(&dir);
+    let proj = project("project-a");
+    let short1 = short("short-1");
+    let run1 = run("run-1");
+
+    for round in 0..5 {
+        let asset_id = format!("prop-reject-race-{round}");
+        let proposal_id = format!("proposal-reject-race-{round}");
+        let hash = publish_for_run(
+            &provenance,
+            &proj,
+            &short1,
+            "run-1",
+            &format!("attempt-reject-race-{round}"),
+            format!("reject race discovery bytes {round}").as_bytes(),
+        )
+        .await;
+        promotions
+            .stage_promotion_candidate(&candidate(
+                &proposal_id,
+                &proj,
+                &short1,
+                &run1,
+                &asset_id,
+                "local-reject-race",
+                DirectoryAssetKind::Prop,
+                None,
+                hash.clone(),
+                hash.clone(),
+            ))
+            .unwrap();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let promote_dir = dir.clone();
+        let promote_proposal = proposal_id.clone();
+        let promote_barrier = Arc::clone(&barrier);
+        let promote_handle = std::thread::spawn(move || {
+            promote_on_fresh_stores(promote_dir, promote_proposal, promote_barrier)
+        });
+        let reject_dir = dir.clone();
+        let reject_proposal = proposal_id.clone();
+        let reject_barrier = Arc::clone(&barrier);
+        let reject_handle = std::thread::spawn(move || {
+            let fresh = AssetPromotionStore::open(reject_dir.join("promotions.sqlite")).unwrap();
+            reject_barrier.wait();
+            fresh.reject_candidate(&reject_proposal, "raced rejection")
+        });
+        let promote_result = promote_handle.join().unwrap();
+        let reject_result = reject_handle.join().unwrap();
+
+        let fresh_promotions = AssetPromotionStore::open(dir.join("promotions.sqlite")).unwrap();
+        let stored = fresh_promotions.get_candidate(&proposal_id).unwrap();
+        let revisions = directory.list_revisions(&proj, &asset_id).unwrap();
+        match (&promote_result, &reject_result) {
+            (Ok(_), Err(e)) => {
+                // Promotion claimed the slot first: rejection must
+                // fail cleanly and the proposal stays Promoted.
+                assert!(
+                    is_conflict(e),
+                    "round {round}: reject after promote must be Conflict, got {e}"
+                );
+                assert_eq!(
+                    stored.status,
+                    PromotionStatus::Promoted {
+                        published_revision: Revision::new(1)
+                    },
+                    "round {round}"
+                );
+                assert_eq!(revisions, vec![Revision::new(1)], "round {round}");
+                let entry = directory
+                    .get_revision(&proj, &asset_id, Revision::new(1))
+                    .unwrap();
+                assert_eq!(entry.content_hash, hash);
+            }
+            (Err(e), Ok(rejected)) => {
+                // Rejection won before the claim: nothing publishes.
+                assert!(
+                    matches!(e, PromotionError::Rejected { .. }),
+                    "round {round}: promote after reject must be Rejected, got {e}"
+                );
+                assert_eq!(
+                    stored.status,
+                    PromotionStatus::Rejected {
+                        reason: "raced rejection".to_string()
+                    },
+                    "round {round}"
+                );
+                assert_eq!(rejected.status, stored.status, "round {round}");
+                assert!(
+                    revisions.is_empty(),
+                    "round {round}: rejected proposal published revisions {revisions:?}"
+                );
+            }
+            (Ok(_), Ok(_)) => {
+                panic!("round {round}: both promote and reject succeeded")
+            }
+            (Err(e), Err(reject_err)) => {
+                panic!(
+                    "round {round}: both failed (promote: {e}, reject: {reject_err}, stored: {:?}, revisions: {revisions:?})",
+                    stored.status
+                )
+            }
+        }
+        // Core invariant, whichever side won: a Rejected proposal
+        // never backs a published directory revision.
+        assert!(
+            !(matches!(stored.status, PromotionStatus::Rejected { .. }) && !revisions.is_empty()),
+            "round {round}: rejected proposal left a published asset: {stored:?} {revisions:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -100,10 +100,13 @@ impl IntoPromotionApproval for Option<&str> {
     }
 }
 
-/// Lifecycle of one staged proposal.
+/// Lifecycle of one staged proposal. `Promoting` is the persisted
+/// in-flight state entered atomically with the target-revision claim,
+/// before the directory entry is registered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromotionStatus {
     Staged,
+    Promoting,
     Promoted { published_revision: Revision },
     Rejected { reason: String },
     Conflicted { reason: String },
@@ -122,8 +125,11 @@ impl PromotionStatus {
     pub fn is_promoted(&self) -> bool {
         matches!(self, Self::Promoted { .. })
     }
+    pub fn is_promoting(&self) -> bool {
+        matches!(self, Self::Promoting)
+    }
     pub fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Staged)
+        !matches!(self, Self::Staged | Self::Promoting)
     }
     pub fn published_revision(&self) -> Option<Revision> {
         match self {
@@ -537,7 +543,7 @@ CREATE TABLE IF NOT EXISTS staged_asset_promotions (
     tags_enc TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     provenance_artifact_hash TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('staged', 'promoted', 'rejected', 'conflicted')),
+    status TEXT NOT NULL CHECK (status IN ('staged', 'promoting', 'promoted', 'rejected', 'conflicted')),
     status_reason TEXT,
     published_revision INTEGER,
     created_at_ms INTEGER NOT NULL
@@ -546,6 +552,55 @@ CREATE INDEX IF NOT EXISTS idx_staged_promotions_project_target
     ON staged_asset_promotions(project_id, target_asset_id);
 CREATE INDEX IF NOT EXISTS idx_staged_promotions_project_run
     ON staged_asset_promotions(project_id, run_id);
+CREATE TABLE IF NOT EXISTS promotion_claims (
+    project_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    target_revision INTEGER NOT NULL,
+    proposal_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, asset_id, target_revision)
+);
+";
+const SCHEMA_V2_REBUILD: &str = "
+CREATE TABLE staged_asset_promotions_v2 (
+    proposal_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    short_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    target_asset_id TEXT NOT NULL,
+    local_asset_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('concept', 'visual-reference', 'character', 'environment', 'prop', 'voice', 'skill-package')),
+    expected_base_revision INTEGER,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    source_origin_kind TEXT NOT NULL,
+    source_reference TEXT NOT NULL,
+    source_license_or_terms TEXT NOT NULL,
+    allow_in_shorts INTEGER NOT NULL CHECK (allow_in_shorts IN (0, 1)),
+    allow_commercial_export INTEGER NOT NULL CHECK (allow_commercial_export IN (0, 1)),
+    restrictions_enc TEXT NOT NULL,
+    tags_enc TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    provenance_artifact_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('staged', 'promoting', 'promoted', 'rejected', 'conflicted')),
+    status_reason TEXT,
+    published_revision INTEGER,
+    created_at_ms INTEGER NOT NULL
+);
+INSERT INTO staged_asset_promotions_v2 (proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision, created_at_ms) SELECT proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision, created_at_ms FROM staged_asset_promotions;
+DROP TABLE staged_asset_promotions;
+ALTER TABLE staged_asset_promotions_v2 RENAME TO staged_asset_promotions;
+CREATE INDEX IF NOT EXISTS idx_staged_promotions_project_target
+    ON staged_asset_promotions(project_id, target_asset_id);
+CREATE INDEX IF NOT EXISTS idx_staged_promotions_project_run
+    ON staged_asset_promotions(project_id, run_id);
+CREATE TABLE IF NOT EXISTS promotion_claims (
+    project_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    target_revision INTEGER NOT NULL,
+    proposal_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, asset_id, target_revision)
+);
+INSERT OR IGNORE INTO promotion_claims (project_id, asset_id, target_revision, proposal_id) SELECT project_id, target_asset_id, published_revision, proposal_id FROM staged_asset_promotions WHERE status = 'promoted' AND published_revision IS NOT NULL;
 ";
 const SQL_INSERT_CANDIDATE: &str = "INSERT INTO staged_asset_promotions (proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)";
 const SQL_SELECT_BY_PROPOSAL: &str = "SELECT proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision FROM staged_asset_promotions WHERE proposal_id = ?1";
@@ -553,6 +608,14 @@ const SQL_SELECT_BY_PROJECT: &str = "SELECT proposal_id, project_id, short_id, r
 const SQL_SELECT_BY_PROJECT_RUN: &str = "SELECT proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision FROM staged_asset_promotions WHERE project_id = ?1 AND run_id = ?2 ORDER BY proposal_id ASC";
 const SQL_SELECT_BY_PROJECT_TARGET: &str = "SELECT proposal_id, project_id, short_id, run_id, target_asset_id, local_asset_id, kind, expected_base_revision, title, summary, source_origin_kind, source_reference, source_license_or_terms, allow_in_shorts, allow_commercial_export, restrictions_enc, tags_enc, content_hash, provenance_artifact_hash, status, status_reason, published_revision FROM staged_asset_promotions WHERE project_id = ?1 AND target_asset_id = ?2 ORDER BY proposal_id ASC";
 const SQL_UPDATE_STATUS_FROM_STAGED: &str = "UPDATE staged_asset_promotions SET status = ?1, status_reason = ?2, published_revision = ?3 WHERE project_id = ?4 AND proposal_id = ?5 AND status = 'staged'";
+const SQL_UPDATE_STATUS_FROM_PROMOTING: &str = "UPDATE staged_asset_promotions SET status = ?1, status_reason = ?2, published_revision = ?3 WHERE project_id = ?4 AND proposal_id = ?5 AND status = 'promoting'";
+const SQL_UPDATE_STATUS_FROM_STAGED_OR_PROMOTING: &str = "UPDATE staged_asset_promotions SET status = ?1, status_reason = ?2, published_revision = ?3 WHERE project_id = ?4 AND proposal_id = ?5 AND status IN ('staged', 'promoting')";
+const SQL_SELECT_CLAIM_OWNER: &str = "SELECT proposal_id FROM promotion_claims WHERE project_id = ?1 AND asset_id = ?2 AND target_revision = ?3";
+const SQL_INSERT_CLAIM: &str = "INSERT OR IGNORE INTO promotion_claims (project_id, asset_id, target_revision, proposal_id) VALUES (?1, ?2, ?3, ?4)";
+const SQL_DELETE_CLAIM: &str = "DELETE FROM promotion_claims WHERE project_id = ?1 AND asset_id = ?2 AND target_revision = ?3 AND proposal_id = ?4";
+const SQL_SELECT_PROMOTED_OWNER: &str = "SELECT proposal_id FROM staged_asset_promotions WHERE project_id = ?1 AND target_asset_id = ?2 AND published_revision = ?3 AND status = 'promoted'";
+const SQL_INSERT_MIGRATION_V2: &str =
+    "INSERT OR IGNORE INTO asset_promotion_migrations (version, applied_at_ms) VALUES (2, ?1)";
 
 #[derive(Debug)]
 struct Inner {
@@ -576,6 +639,7 @@ fn candidate_from_row(row: &rusqlite::Row<'_>) -> Result<StagedAssetCandidate, r
     let published_raw: Option<i64> = row.get(21)?;
     let status = match status_raw.as_str() {
         "staged" => PromotionStatus::Staged,
+        "promoting" => PromotionStatus::Promoting,
         "promoted" => PromotionStatus::Promoted {
             published_revision: i64_to_rev(
                 published_raw
@@ -681,6 +745,7 @@ fn status_to_columns(
 ) -> Result<(&'static str, Option<String>, Option<i64>), PromotionError> {
     match status {
         PromotionStatus::Staged => Ok(("staged", None, None)),
+        PromotionStatus::Promoting => Ok(("promoting", None, None)),
         PromotionStatus::Promoted { published_revision } => Ok((
             "promoted",
             None,
@@ -701,27 +766,112 @@ fn status_to_columns(
 /// A `rows_changed` of 0 means a concurrent caller on another
 /// connection already recorded a terminal outcome, which is returned
 /// unchanged; this function never overwrites a terminal status.
-fn cas_update_status_from_staged(
+fn cas_update_status(
     conn: &rusqlite::Connection,
     project_id: &ProjectId,
     proposal_id: &str,
+    from_sql: &'static str,
     status: &PromotionStatus,
 ) -> Result<(StagedAssetCandidate, bool), PromotionError> {
     if matches!(status, PromotionStatus::Staged) {
         return Err(invalid(
-            "promotion status transition target must be terminal",
+            "promotion status transition target must not be staged",
         ));
     }
     let (raw, reason, published) = status_to_columns(status)?;
     let changed = conn
         .execute(
-            SQL_UPDATE_STATUS_FROM_STAGED,
+            from_sql,
             rusqlite::params![raw, reason, published, project_id.as_str(), proposal_id],
         )
         .map_err(db_err)?;
     let reloaded = load_candidate(conn, proposal_id)?;
     let candidate = reloaded.ok_or_else(|| not_found(proposal_id))?;
     Ok((candidate, changed == 1))
+}
+
+fn cas_update_status_from_staged(
+    conn: &rusqlite::Connection,
+    project_id: &ProjectId,
+    proposal_id: &str,
+    status: &PromotionStatus,
+) -> Result<(StagedAssetCandidate, bool), PromotionError> {
+    if matches!(status, PromotionStatus::Staged | PromotionStatus::Promoting) {
+        return Err(invalid(
+            "promotion status transition target must be terminal",
+        ));
+    }
+    cas_update_status(
+        conn,
+        project_id,
+        proposal_id,
+        SQL_UPDATE_STATUS_FROM_STAGED,
+        status,
+    )
+}
+
+fn claim_owner(
+    conn: &rusqlite::Connection,
+    project_id: &ProjectId,
+    asset_id: &str,
+    target_revision: Revision,
+) -> Result<Option<String>, PromotionError> {
+    let raw = u64_to_i64(target_revision.value(), "target_revision")?;
+    conn.query_row(
+        SQL_SELECT_CLAIM_OWNER,
+        rusqlite::params![project_id.as_str(), asset_id, raw],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+fn promoted_owner(
+    conn: &rusqlite::Connection,
+    project_id: &ProjectId,
+    asset_id: &str,
+    target_revision: Revision,
+) -> Result<Option<String>, PromotionError> {
+    let raw = u64_to_i64(target_revision.value(), "target_revision")?;
+    conn.query_row(
+        SQL_SELECT_PROMOTED_OWNER,
+        rusqlite::params![project_id.as_str(), asset_id, raw],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+fn insert_claim(
+    conn: &rusqlite::Connection,
+    project_id: &ProjectId,
+    asset_id: &str,
+    target_revision: Revision,
+    proposal_id: &str,
+) -> Result<(), PromotionError> {
+    let raw = u64_to_i64(target_revision.value(), "target_revision")?;
+    conn.execute(
+        SQL_INSERT_CLAIM,
+        rusqlite::params![project_id.as_str(), asset_id, raw, proposal_id],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+fn delete_claim(
+    conn: &rusqlite::Connection,
+    project_id: &ProjectId,
+    asset_id: &str,
+    target_revision: Revision,
+    proposal_id: &str,
+) -> Result<(), PromotionError> {
+    let raw = u64_to_i64(target_revision.value(), "target_revision")?;
+    conn.execute(
+        SQL_DELETE_CLAIM,
+        rusqlite::params![project_id.as_str(), asset_id, raw, proposal_id],
+    )
+    .map_err(db_err)?;
+    Ok(())
 }
 
 fn map_directory_error(err: DirectoryError) -> PromotionError {
@@ -740,6 +890,13 @@ fn map_provenance_error(err: ArtifactProvenanceError) -> PromotionError {
         }
         other => db_err(other),
     }
+}
+
+/// Outcome of the atomic claim transaction in `claim_promotion_slot`.
+enum PromotionClaim {
+    Fresh,
+    Recovered,
+    AlreadyPromoted(Revision),
 }
 
 fn entry_matches_candidate(entry: &DirectoryEntry, candidate: &StagedAssetCandidate) -> bool {
@@ -793,15 +950,25 @@ impl AssetPromotionStore {
         let version: Option<i64> = conn
             .query_row(SQL_SELECT_MIGRATION_VERSION, [], |r| r.get(0))
             .map_err(db_err)?;
-        if version.unwrap_or(0) >= 1 {
+        let version = version.unwrap_or(0);
+        if version >= 2 {
             return Ok(());
         }
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute_batch(SCHEMA_V1).map_err(db_err)?;
+        if version == 1 {
+            tx.execute_batch(SCHEMA_V2_REBUILD).map_err(db_err)?;
+        } else {
+            tx.execute_batch(SCHEMA_V1).map_err(db_err)?;
+            tx.execute(
+                SQL_INSERT_MIGRATION,
+                rusqlite::params![u64_to_i64(now_ms(), "applied_at_ms")?],
+            )
+            .map_err(db_err)?;
+        }
         tx.execute(
-            SQL_INSERT_MIGRATION,
+            SQL_INSERT_MIGRATION_V2,
             rusqlite::params![u64_to_i64(now_ms(), "applied_at_ms")?],
         )
         .map_err(db_err)?;
@@ -966,6 +1133,183 @@ impl AssetPromotionStore {
         Ok(outcome)
     }
 
+    fn try_transition_from_staged_or_promoting(
+        &self,
+        project_id: &ProjectId,
+        proposal_id: &str,
+        new_status: &PromotionStatus,
+    ) -> Result<(StagedAssetCandidate, bool), PromotionError> {
+        let mut inner = self.lock()?;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let outcome = cas_update_status(
+            &tx,
+            project_id,
+            proposal_id,
+            SQL_UPDATE_STATUS_FROM_STAGED_OR_PROMOTING,
+            new_status,
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(outcome)
+    }
+
+    /// Atomically claim the target revision slot and enter
+    /// `Promoting` inside one `BEGIN IMMEDIATE` transaction, before
+    /// any directory registration. A distinct proposal that loses
+    /// the claim is marked `Conflicted` here and never reaches the
+    /// directory. The same `proposal_id` re-entering (crash recovery
+    /// or a concurrent duplicate) is reported as `Recovered` so the
+    /// caller reconciles against the directory.
+    fn claim_promotion_slot(
+        &self,
+        candidate: &StagedAssetCandidate,
+        intended_revision: Revision,
+    ) -> Result<PromotionClaim, PromotionError> {
+        let mut inner = self.lock()?;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let current = load_candidate(&tx, &candidate.proposal_id)?
+            .ok_or_else(|| not_found(&candidate.proposal_id))?;
+        match current.status {
+            PromotionStatus::Promoted { published_revision } => {
+                tx.commit().map_err(db_err)?;
+                Ok(PromotionClaim::AlreadyPromoted(published_revision))
+            }
+            PromotionStatus::Rejected { reason } => {
+                tx.commit().map_err(db_err)?;
+                Err(PromotionError::Rejected { reason })
+            }
+            PromotionStatus::Conflicted { reason } => {
+                tx.commit().map_err(db_err)?;
+                Err(conflict_err(reason))
+            }
+            PromotionStatus::Promoting => {
+                let owner = claim_owner(
+                    &tx,
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    intended_revision,
+                )?;
+                match owner.as_deref() {
+                    Some(owner) if owner != candidate.proposal_id.as_str() => {
+                        let reason = format!(
+                            "revision {} of asset {} in project {} was already claimed by proposal {}",
+                            intended_revision.value(),
+                            candidate.target_asset_id,
+                            candidate.project_id.as_str(),
+                            owner
+                        );
+                        let _ = cas_update_status(
+                            &tx,
+                            &candidate.project_id,
+                            &candidate.proposal_id,
+                            SQL_UPDATE_STATUS_FROM_PROMOTING,
+                            &PromotionStatus::Conflicted {
+                                reason: reason.clone(),
+                            },
+                        )?;
+                        tx.commit().map_err(db_err)?;
+                        Err(conflict_err(reason))
+                    }
+                    Some(_) => {
+                        tx.commit().map_err(db_err)?;
+                        Ok(PromotionClaim::Recovered)
+                    }
+                    None => {
+                        insert_claim(
+                            &tx,
+                            &candidate.project_id,
+                            &candidate.target_asset_id,
+                            intended_revision,
+                            &candidate.proposal_id,
+                        )?;
+                        tx.commit().map_err(db_err)?;
+                        Ok(PromotionClaim::Recovered)
+                    }
+                }
+            }
+            PromotionStatus::Staged => {
+                let owner = claim_owner(
+                    &tx,
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    intended_revision,
+                )?;
+                let promoted = promoted_owner(
+                    &tx,
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    intended_revision,
+                )?;
+                let winner = match owner.as_deref() {
+                    Some(owner) if owner != candidate.proposal_id.as_str() => {
+                        Some(owner.to_string())
+                    }
+                    _ => match promoted.as_deref() {
+                        Some(owner) if owner != candidate.proposal_id.as_str() => {
+                            Some(owner.to_string())
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(winner) = winner {
+                    if promoted.is_some() {
+                        insert_claim(
+                            &tx,
+                            &candidate.project_id,
+                            &candidate.target_asset_id,
+                            intended_revision,
+                            &winner,
+                        )?;
+                    }
+                    let reason = format!(
+                        "revision {} of asset {} in project {} was already claimed by proposal {}",
+                        intended_revision.value(),
+                        candidate.target_asset_id,
+                        candidate.project_id.as_str(),
+                        winner
+                    );
+                    let _ = cas_update_status_from_staged(
+                        &tx,
+                        &candidate.project_id,
+                        &candidate.proposal_id,
+                        &PromotionStatus::Conflicted {
+                            reason: reason.clone(),
+                        },
+                    )?;
+                    tx.commit().map_err(db_err)?;
+                    return Err(conflict_err(reason));
+                }
+                insert_claim(
+                    &tx,
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    intended_revision,
+                    &candidate.proposal_id,
+                )?;
+                let (_, transitioned) = cas_update_status(
+                    &tx,
+                    &candidate.project_id,
+                    &candidate.proposal_id,
+                    SQL_UPDATE_STATUS_FROM_STAGED,
+                    &PromotionStatus::Promoting,
+                )?;
+                if !transitioned {
+                    return Err(db_err(format!(
+                        "promotion {} claim transition to promoting matched no row",
+                        candidate.proposal_id
+                    )));
+                }
+                tx.commit().map_err(db_err)?;
+                Ok(PromotionClaim::Fresh)
+            }
+        }
+    }
+
     /// Record a successful publication. If a concurrent duplicate
     /// promotion of the same proposal already recorded `Promoted`,
     /// returns that winning published entry instead of failing.
@@ -976,7 +1320,7 @@ impl AssetPromotionStore {
         published_revision: Revision,
         published_entry: DirectoryEntry,
     ) -> Result<DirectoryEntry, PromotionError> {
-        let (current, transitioned) = self.try_transition_from_staged(
+        let (current, transitioned) = self.try_transition_from_staged_or_promoting(
             &candidate.project_id,
             &candidate.proposal_id,
             &PromotionStatus::Promoted { published_revision },
@@ -1000,6 +1344,10 @@ impl AssetPromotionStore {
                 "promotion {} CAS transition to promoted matched no row but the proposal is still staged",
                 candidate.proposal_id
             ))),
+            PromotionStatus::Promoting => Err(db_err(format!(
+                "promotion {} CAS transition to promoted matched no row but the proposal is still promoting",
+                candidate.proposal_id
+            ))),
         }
     }
 
@@ -1017,25 +1365,50 @@ impl AssetPromotionStore {
         intended_revision: Revision,
         reason: String,
     ) -> Result<DirectoryEntry, PromotionError> {
+        // Only the claim owner reaches this helper, so a matching
+        // entry at the intended revision can only be this exact
+        // proposal's earlier or concurrent-duplicate registration.
         if let Ok(existing) = directory.get_revision(
             &candidate.project_id,
             &candidate.target_asset_id,
             intended_revision,
         ) {
             if entry_matches_candidate(&existing, candidate) {
+                // A concurrent duplicate of this same proposal owns
+                // the claim with us and may have registered first;
+                // finish_promoted's CAS decides the single winner
+                // and reports the winning entry to both callers.
                 return self.finish_promoted(directory, candidate, intended_revision, existing);
             }
         }
-        let (current, transitioned) = self.try_transition_from_staged(
-            &candidate.project_id,
-            &candidate.proposal_id,
-            &PromotionStatus::Conflicted {
-                reason: reason.clone(),
-            },
-        )?;
-        if transitioned {
-            return Err(conflict_err(reason));
-        }
+        let (current, transitioned) = {
+            let mut inner = self.lock()?;
+            let tx = inner
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(db_err)?;
+            let outcome = cas_update_status(
+                &tx,
+                &candidate.project_id,
+                &candidate.proposal_id,
+                SQL_UPDATE_STATUS_FROM_PROMOTING,
+                &PromotionStatus::Conflicted {
+                    reason: reason.clone(),
+                },
+            )?;
+            if outcome.1 {
+                delete_claim(
+                    &tx,
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    intended_revision,
+                    &candidate.proposal_id,
+                )?;
+            }
+            tx.commit().map_err(db_err)?;
+            outcome
+        };
+        let _ = transitioned;
         match current.status {
             PromotionStatus::Promoted { published_revision } => {
                 let existing = directory
@@ -1055,7 +1428,7 @@ impl AssetPromotionStore {
                 Err(PromotionError::Rejected { reason: winning })
             }
             PromotionStatus::Conflicted { reason: winning } => Err(conflict_err(winning)),
-            PromotionStatus::Staged => Err(conflict_err(reason)),
+            PromotionStatus::Staged | PromotionStatus::Promoting => Err(conflict_err(reason)),
         }
     }
 
@@ -1080,6 +1453,10 @@ impl AssetPromotionStore {
             } else {
                 stored.clone()
             })),
+            PromotionStatus::Promoting => Err(conflict_err(format!(
+                "proposal {} is already promoting and cannot be rejected",
+                current.proposal_id
+            ))),
             PromotionStatus::Staged => Err(db_err(format!(
                 "proposal {} CAS transition to rejected matched no row but the proposal is still staged; rejection reason was: {reason}",
                 current.proposal_id
@@ -1154,7 +1531,7 @@ impl AssetPromotionStore {
         let candidate = self.get_candidate(proposal_id)?;
         validate_candidate(&candidate)?;
         match &candidate.status {
-            PromotionStatus::Staged => {}
+            PromotionStatus::Staged | PromotionStatus::Promoting => {}
             PromotionStatus::Promoted { published_revision } => {
                 let existing = directory
                     .get_revision(
@@ -1220,13 +1597,57 @@ impl AssetPromotionStore {
                 .next()
                 .map_err(|e| db_err(format!("next revision after {base:?} overflows: {e}")))?,
         };
-        if let Ok(existing) = directory.get_revision(
-            &candidate.project_id,
-            &candidate.target_asset_id,
-            intended_revision,
-        ) {
-            if entry_matches_candidate(&existing, &candidate) {
-                return self.finish_promoted(directory, &candidate, intended_revision, existing);
+
+        // Claim the target revision and enter `Promoting` atomically
+        // in SQLite before touching the directory. From here on a
+        // concurrent `reject_candidate` can no longer win its
+        // `staged` CAS, and a distinct proposal targeting the same
+        // revision loses the claim and is marked `Conflicted`
+        // without ever reaching `directory.register`.
+        let claim = self.claim_promotion_slot(&candidate, intended_revision)?;
+        match claim {
+            PromotionClaim::AlreadyPromoted(published_revision) => {
+                let existing = directory
+                    .get_revision(
+                        &candidate.project_id,
+                        &candidate.target_asset_id,
+                        published_revision,
+                    )
+                    .map_err(map_directory_error)?;
+                return Ok(existing);
+            }
+            PromotionClaim::Fresh => {}
+            PromotionClaim::Recovered => {
+                // This exact proposal claimed the slot on an earlier
+                // or concurrent attempt: reconcile against the
+                // directory instead of re-running the optimistic
+                // guard, which would now see our own registration.
+                if let Ok(existing) = directory.get_revision(
+                    &candidate.project_id,
+                    &candidate.target_asset_id,
+                    intended_revision,
+                ) {
+                    if entry_matches_candidate(&existing, &candidate) {
+                        return self.finish_promoted(
+                            directory,
+                            &candidate,
+                            intended_revision,
+                            existing,
+                        );
+                    }
+                    let reason = format!(
+                        "asset {} in project {} at revision {} was published by another writer",
+                        candidate.target_asset_id,
+                        candidate.project_id.as_str(),
+                        intended_revision.value()
+                    );
+                    return self.finish_conflicted(
+                        directory,
+                        &candidate,
+                        intended_revision,
+                        reason,
+                    );
+                }
             }
         }
 
