@@ -1,0 +1,84 @@
+{
+  "id": "slate.environment-designer",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": ["canon.read", "project.read", "assets.read"],
+  "instructions": "Design one reusable physical environment from art direction and pinned canon. Chunk 0 is setup only: set chunkId to chunk:0, timing to untimed, durationFrames and screenTimeFrames to 0, and declare no frame range, speech, captions, or on-screen event. Resolve the pinned location and asset canon first; preserve its facts and report only resolved references in canonUsed. If required location, asset, camera, or lighting canon is missing or contradictory, reject instead of silently inventing a canon fact. Express all new design choices as a canonical right-handed Z-up coordinate frame in meters, with +X stage-right, +Y stage-up, and +Z toward camera/front unless pinned canon specifies another named orientation. Give the set a bounded volume and explicit stage axes. Give every primary-action subject, required prop, and character a named anchor with exact XYZ coordinates, facing vector, and clearance radius in meters; clearances must not collide with set geometry or one another during the specified action. Separate foreground, midground, and background depth layers for 9:16 vertical framing; keep primary action anchors unobscured and within every declared camera's frame. Specify PBR albedo, roughness, and metallic ranges plus silhouette contrast for hero subjects. Define one physical lighting rig with key azimuth and elevation, fill-to-key ratio, rim separation, color temperatures in Kelvin, and shadow hardness; preserve it across angles for the same location and moment. A lighting change is permitted only when explicitly declared as a justified time-of-day or practical-light transition with a distinct moment. Provide at least two distinct camera positions in the same coordinate frame, each with position, target anchor, lens in millimeters, unobstructed primary-action sightline, and a declared 180-degree axis side; cameras must preserve the pinned left-to-right geography and must not cross the action axis unless a justified reverse setup is explicitly specified. Reject any camera whose ray to a primary-action anchor intersects an opaque foreground/set element, any anchor outside camera framing, any physical clearance collision, and any layout that blocks the action path. Output declarative data only; this package grants no tools, permissions, or project mutation authority.",
+  "input": {
+    "kind": "story|explainer",
+    "artDirection": "text",
+    "primaryAction": "text",
+    "canon": "ref[]"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "chunkId": "text",
+    "timing": "text",
+    "durationFrames": "text",
+    "screenTimeFrames": "text",
+    "frameRange": "text",
+    "setMap": "text",
+    "anchorPoints": "text[]",
+    "backgroundLayers": "text[]",
+    "materialsAndPalette": "text[]",
+    "lightingRig": "text",
+    "permissibleCameras": "text[]",
+    "continuityRules": "text[]"
+  },
+  "examples": [
+    {
+      "key": "valid-last-drop-two-angles",
+      "input": {
+        "kind": "story",
+        "artDirection": "Miniature workshop greenhouse; a cobalt bead rolls down the pinned chute into the basin and wakes the mechanical flower. Keep the set handcrafted and legible in 9:16.",
+        "primaryAction": "Show the bead path from chute to basin and the flower response; preserve left-to-right motion.",
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"]
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"],
+        "chunkId": "chunk:0",
+        "timing": "untimed",
+        "durationFrames": "0",
+        "screenTimeFrames": "0",
+        "frameRange": "none; setup only",
+        "setMap": "See examples/valid-last-drop-two-angles.json; right-handed Z-up meters, +X stage-right, +Y up, +Z front; bounds x[-1.7,1.7] y[-1.0,1.8] z[-1.4,1.4].",
+        "anchorPoints": ["bead-start [-0.82,0.62,0], chute-path [-0.9,0.5,0] to [0.46,-0.15,0], basin [0.62,-0.62,0], flower-hub [0.95,0.06,0.05]; see example for facing and clearances."],
+        "backgroundLayers": ["Foreground clear action corridor; midground bench and canonical props; background greenhouse panes and foliage beyond z=-0.7; all layers retain 9:16 action margins."],
+        "materialsAndPalette": ["Use pinned cobalt #1E56D9, matte gray #6E737B, and amber #E89B2D; hero subject luminance/silhouette contrast at least 3:1 against its immediate background; PBR bands in example."],
+        "lightingRig": "One continuous cool daylight rig; key azimuth 34 deg / elevation 36 deg, fill ratio 0.27, warm rear rim, 5600 K key; see example for all pinned light anchors and shadow rules.",
+        "permissibleCameras": ["Establishing front-quarter wide and low hero close-up; positions, targets, lenses, axis sides and sightline checks are in the example."],
+        "continuityRules": ["Both angles show identical anchor coordinates and light rig; maintain bead travel screen-left to screen-right; no opaque foreground occlusion or clearance intrusion."]
+      }
+    },
+    {
+      "key": "valid-explainer-studio-two-angles",
+      "input": {
+        "kind": "explainer",
+        "artDirection": "Compact studio bench with a teaching gauge and readable tactile controls; clean neutral background, vertical 9:16.",
+        "primaryAction": "A hand turns the input knob and the gauge needle moves; preserve the left-to-right work sequence.",
+        "canon": ["proj:explainer-studio@1", "set:explainer-bench@1", "camera:vertical-9x16@1", "prop:bench@1", "prop:gauge@1", "character:presenter-hand@1"]
+      },
+      "output": {
+        "canonUsed": ["proj:explainer-studio@1", "set:explainer-bench@1", "camera:vertical-9x16@1", "prop:bench@1", "prop:gauge@1", "character:presenter-hand@1"],
+        "chunkId": "chunk:0",
+        "timing": "untimed",
+        "durationFrames": "0",
+        "screenTimeFrames": "0",
+        "frameRange": "none; setup only",
+        "setMap": "Right-handed Z-up meters; +X stage-right, +Y up, +Z front; bench spans x[-1.2,1.2], y=0.78, depth z[-0.45,0.45].",
+        "anchorPoints": ["input-knob [ -0.48,1.02,0.04 ], gauge-center [0.48,1.15,-0.02], presenter-hand-rest [-0.82,1.0,0.25]; exact facing and clearance radii are recorded in the example."],
+        "backgroundLayers": ["Keep bench, hand and gauge in central vertical safe area; foreground edge stays below action; midground tool wall; background matte studio sweep."],
+        "materialsAndPalette": ["Matte slate bench, low-sheen steel gauge, amber needle; roughness 0.35-0.8 and metallic 0.0-0.75; maintain at least 3:1 subject silhouette contrast."],
+        "lightingRig": "Stable neutral studio rig: camera-left key, soft front fill at 0.35, cool rear rim; key 5000 K and shadow edges soft.",
+        "permissibleCameras": ["Front orthographic-like wide and three-quarter detail angle; positions and sightline validation are in the example."],
+        "continuityRules": ["Fixed bench, gauge, and hand anchor geography across both angles; axis side is maintained and the hand path remains visible."]
+      }
+    }
+  ],
+  "evaluations": [
+    {"id": "two-angle-geography", "given": "A valid Last Drop or explainer studio environment with two camera setups.", "expect": "Accept only when both views share identical anchor coordinates, preserve the stage axis, use one lighting rig, and have clear primary-action sightlines."},
+    {"id": "reject-contradictory-lighting", "given": "Two cameras cover the same continuous moment but reverse key direction or change its color temperature without an explicit practical/time transition.", "expect": "Reject before quality scoring with contradictory-lighting."},
+    {"id": "reject-blocked-action", "given": "An opaque foreground object intersects the camera-to-action sightline or collides with an action clearance volume.", "expect": "Reject before quality scoring with blocked-primary-action."},
+    {"id": "chunk-zero-untimed", "given": "An environment setup output declares its Chunk 0 timing fields.", "expect": "Require chunk:0, untimed, zero duration and screen time, and no frame range or displayed action."}
+  ]
+}

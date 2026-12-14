@@ -1,0 +1,36 @@
+{
+  "key": "valid-explainer-studio-two-angles",
+  "kind": "explainer",
+  "chunk": 0,
+  "timing": "untimed",
+  "durationFrames": 0,
+  "screenTimeFrames": 0,
+  "frameRange": null,
+  "canonUsed": ["proj:explainer-studio@1", "set:explainer-bench@1", "camera:vertical-9x16@1", "prop:bench@1", "prop:gauge@1", "character:presenter-hand@1"],
+  "coordinateFrame": {"handedness": "right", "upAxis": "+Z", "forwardAxis": "+Y", "stageRightAxis": "+X", "units": "meters"},
+  "setMap": {"bounds": {"min": [-1.4, -1.0, -0.1], "max": [1.4, 1.2, 2.4]}, "stageAxes": {"stageLeft": "-X", "stageRight": "+X", "front": "+Y", "up": "+Z"}, "benchTopZ": 0.78, "actionAxis": "hand input at -X; gauge response at +X; cameras stay on +Y side"},
+  "anchors": [
+    {"id": "input-knob", "position": [-0.48, 0.04, 1.02], "facing": [0, 1, 0], "clearanceRadius": 0.24, "role": "primary action input"},
+    {"id": "gauge-center", "position": [0.48, -0.02, 1.15], "facing": [0, 1, 0], "clearanceRadius": 0.32, "role": "primary action output"},
+    {"id": "presenter-hand-rest", "position": [-0.82, 0.25, 1.0], "facing": [1, 0, 0], "clearanceRadius": 0.2, "role": "character hand; approach path stays clear"}
+  ],
+  "actionSightlines": [
+    {"camera": "front-wide", "anchor": "input-knob", "segmentStart": [0.0, 3.0, 1.55], "segmentEnd": [-0.48, 0.04, 1.02], "clear": true},
+    {"camera": "front-wide", "anchor": "gauge-center", "segmentStart": [0.0, 3.0, 1.55], "segmentEnd": [0.48, -0.02, 1.15], "clear": true},
+    {"camera": "three-quarter-detail", "anchor": "input-knob", "segmentStart": [-1.0, 2.8, 1.35], "segmentEnd": [-0.48, 0.04, 1.02], "clear": true},
+    {"camera": "three-quarter-detail", "anchor": "gauge-center", "segmentStart": [-1.0, 2.8, 1.35], "segmentEnd": [0.48, -0.02, 1.15], "clear": true}
+  ],
+  "backgroundLayers": [
+    {"layer": "foreground", "depthY": [0.5, 1.0], "content": "clear work zone; no object over knob, hand path, or gauge face"},
+    {"layer": "midground", "depthY": [-0.35, 0.4], "content": "bench, input knob, presenter's hand, gauge"},
+    {"layer": "background", "depthY": [-1.0, -0.45], "content": "matte studio sweep and sparse pegboard details kept outside 9:16 action silhouette"}
+  ],
+  "materials": {"pbrBands": {"bench": {"albedo": [0.12, 0.2, 0.28], "roughness": [0.72, 0.9], "metallic": [0.0, 0.1]}, "gauge": {"albedo": [0.28, 0.34, 0.42], "roughness": [0.32, 0.55], "metallic": [0.45, 0.75]}, "amberNeedle": {"albedo": [0.75, 0.4, 0.06], "roughness": [0.3, 0.5], "metallic": [0.0, 0.2]}}, "silhouetteContrastMinimum": 3.0, "contrastTarget": "hand and gauge markings against local background, ratio"},
+  "lighting": {"regime": "stable neutral studio light", "key": {"azimuthDegrees": 315, "elevationDegrees": 42, "temperatureK": 5000}, "fillToKeyRatio": 0.35, "rim": {"azimuthDegrees": 180, "separation": "cool rear edge", "temperatureK": 6000}, "shadowHardness": "soft, fixed direction", "sameMomentAcrossAngles": true},
+  "cameras": [
+    {"id": "front-wide", "position": [0.0, 3.0, 1.55], "targetAnchor": "gauge-center", "lensMm": 40, "framing": "vertical 9:16 near-orthographic full bench overview", "axisSide": "+Y side of X action axis", "primarySightlines": ["input-knob", "gauge-center"], "unobstructed": true},
+    {"id": "three-quarter-detail", "position": [-1.0, 2.8, 1.35], "targetAnchor": "input-knob", "lensMm": 58, "framing": "vertical three-quarter detail including hand input and gauge response", "axisSide": "+Y side of X action axis", "primarySightlines": ["input-knob", "gauge-center"], "unobstructed": true}
+  ],
+  "geographyContinuity": {"leftToRight": true, "anchorCoordinatesIdenticalAcrossAngles": true, "180DegreeAxisCrossing": false},
+  "result": "accept"
+}

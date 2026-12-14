@@ -1,0 +1,41 @@
+{
+  "key": "valid-last-drop-two-angles",
+  "kind": "story",
+  "chunk": 0,
+  "timing": "untimed",
+  "durationFrames": 0,
+  "screenTimeFrames": 0,
+  "frameRange": null,
+  "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"],
+  "coordinateFrame": {"handedness": "right", "upAxis": "+Z", "forwardAxis": "+Y", "stageRightAxis": "+X", "units": "meters", "note": "Fixture legacy geometry uses X horizontal, Y vertical, Z depth. This environment declares Z-up consistently by mapping fixture coordinates [x,y,z] to [x,z,y]."},
+  "setMap": {"bounds": {"min": [-1.7, -1.4, -1.0], "max": [1.7, 1.4, 1.8]}, "stageAxes": {"stageLeft": "-X", "stageRight": "+X", "front": "+Y", "up": "+Z"}, "benchTopZ": -0.83, "actionAxis": "bead travels from negative X to positive X; all cameras remain on +Y side of X-axis"},
+  "anchors": [
+    {"id": "bead-start", "position": [-0.82, 0.0, 0.62], "facing": [1, 0, 0], "clearanceRadius": 0.18, "role": "primary action start; bead@3"},
+    {"id": "chute-path-high", "position": [-0.8, 0.0, 0.28], "facing": [1, 0, -0.325], "clearanceRadius": 0.16, "role": "primary action path; chute@2"},
+    {"id": "chute-path-low", "position": [0.46, 0.0, -0.15], "facing": [1, 0, -0.325], "clearanceRadius": 0.16, "role": "primary action path; chute@2"},
+    {"id": "basin-contact", "position": [0.62, 0.0, -0.56], "facing": [0, 0, 1], "clearanceRadius": 0.22, "role": "primary action contact; basin@1"},
+    {"id": "flower-hub", "position": [0.95, 0.05, 0.06], "facing": [0, 1, 0], "clearanceRadius": 0.42, "role": "primary action payoff; flower@1"}
+  ],
+  "actionSightlines": [
+    {"camera": "establishing-front-quarter", "anchor": "bead-start", "segmentStart": [-1.15, 3.0, 0.75], "segmentEnd": [-0.82, 0.0, 0.62], "clear": true},
+    {"camera": "establishing-front-quarter", "anchor": "chute-path-high", "segmentStart": [-1.15, 3.0, 0.75], "segmentEnd": [-0.8, 0.0, 0.28], "clear": true},
+    {"camera": "establishing-front-quarter", "anchor": "chute-path-low", "segmentStart": [-1.15, 3.0, 0.75], "segmentEnd": [0.46, 0.0, -0.15], "clear": true},
+    {"camera": "establishing-front-quarter", "anchor": "basin-contact", "segmentStart": [-1.15, 3.0, 0.75], "segmentEnd": [0.62, 0.0, -0.56], "clear": true},
+    {"camera": "establishing-front-quarter", "anchor": "flower-hub", "segmentStart": [-1.15, 3.0, 0.75], "segmentEnd": [0.95, 0.05, 0.06], "clear": true},
+    {"camera": "low-hero-close-up", "anchor": "basin-contact", "segmentStart": [0.35, 2.8, -0.1], "segmentEnd": [0.62, 0.0, -0.56], "clear": true},
+    {"camera": "low-hero-close-up", "anchor": "flower-hub", "segmentStart": [0.35, 2.8, -0.1], "segmentEnd": [0.95, 0.05, 0.06], "clear": true}
+  ],
+  "backgroundLayers": [
+    {"layer": "foreground", "depthY": [0.45, 1.2], "content": "empty lens-side action corridor; no pillars, foliage, or loose props"},
+    {"layer": "midground", "depthY": [-0.35, 0.35], "content": "bench, chute, bead path, basin, flower; action anchors"},
+    {"layer": "background", "depthY": [-1.0, -0.45], "content": "translucent greenhouse panes and soft foliage silhouettes; remain outside action silhouettes and 9:16 safe area"}
+  ],
+  "materials": {"pbrBands": {"matteGray": {"albedo": [0.18, 0.24, 0.32], "roughness": [0.72, 0.92], "metallic": [0.0, 0.3]}, "cobaltHero": {"albedo": [0.24, 0.44, 0.9], "roughness": [0.2, 0.35], "metallic": [0.0, 0.15]}, "amberFlower": {"albedo": [0.72, 0.38, 0.08], "roughness": [0.35, 0.55], "metallic": [0.15, 0.4]}}, "silhouetteContrastMinimum": 3.0, "contrastTarget": "bead and flower against the immediate background, ratio"},
+  "lighting": {"regime": "single continuous greenhouse daylight, no angle-dependent relighting", "key": {"azimuthDegrees": 34, "elevationDegrees": 37, "temperatureK": 5600}, "fillToKeyRatio": 0.27, "rim": {"azimuthDegrees": 201, "separation": "rear-left edge, visibly distinct from key", "temperatureK": 3200}, "shadowHardness": "soft-medium; fixed direction and softness", "canonLightPositionsLegacyXYZ": {"key": [1.6, 2.2, 2.4], "fill": [-2.0, 0.8, 2.0], "rim": [-0.6, 1.8, -1.8]}, "sameMomentAcrossAngles": true},
+  "cameras": [
+    {"id": "establishing-front-quarter", "position": [-1.15, 3.0, 0.75], "targetAnchor": "basin-contact", "lensMm": 32, "framing": "vertical 9:16 establishing wide; chute, basin and flower all retained in safe area", "axisSide": "+Y side of X action axis", "primarySightlines": ["chute-path-high", "chute-path-low", "basin-contact", "flower-hub"], "unobstructed": true},
+    {"id": "low-hero-close-up", "position": [0.35, 2.8, -0.1], "targetAnchor": "flower-hub", "lensMm": 55, "framing": "vertical low hero detail; basin rim and flower payoff with contact bead visible", "axisSide": "+Y side of X action axis", "primarySightlines": ["basin-contact", "flower-hub"], "unobstructed": true}
+  ],
+  "geographyContinuity": {"leftToRight": true, "anchorCoordinatesIdenticalAcrossAngles": true, "180DegreeAxisCrossing": false},
+  "result": "accept"
+}

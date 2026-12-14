@@ -1,0 +1,23 @@
+{
+  "key": "counterexample-contradictory-lighting",
+  "kind": "story",
+  "chunk": 0,
+  "timing": "untimed",
+  "durationFrames": 0,
+  "screenTimeFrames": 0,
+  "frameRange": null,
+  "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "chute@2", "basin@1", "bead@3", "flower@1"],
+  "moment": "same continuous instant; no time-of-day or practical transition is declared",
+  "coordinateFrame": {"handedness": "right", "upAxis": "+Z", "forwardAxis": "+Y", "stageRightAxis": "+X", "units": "meters"},
+  "anchors": [
+    {"id": "basin-contact", "position": [0.62, 0.0, -0.56], "facing": [0, 0, 1], "clearanceRadius": 0.22},
+    {"id": "flower-hub", "position": [0.95, 0.05, 0.06], "facing": [0, 1, 0], "clearanceRadius": 0.42}
+  ],
+  "lighting": {"regime": "same moment", "sameMomentAcrossAngles": true},
+  "cameras": [
+    {"id": "angle-a", "position": [-1.15, 3.0, 0.75], "targetAnchor": "basin-contact", "lensMm": 32, "axisSide": "+Y side of X action axis", "lighting": {"keyAzimuthDegrees": 34, "keyElevationDegrees": 36, "keyTemperatureK": 5600, "fillToKeyRatio": 0.27}},
+    {"id": "angle-b", "position": [0.35, 2.8, -0.1], "targetAnchor": "flower-hub", "lensMm": 55, "axisSide": "+Y side of X action axis", "lighting": {"keyAzimuthDegrees": 214, "keyElevationDegrees": 36, "keyTemperatureK": 3200, "fillToKeyRatio": 0.27}}
+  ],
+  "expectedHardFail": "contradictory-lighting",
+  "result": "reject"
+}
