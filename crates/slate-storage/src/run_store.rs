@@ -79,42 +79,97 @@ fn lifecycle_from(text: &str) -> RunLifecycle {
     }
 }
 
-fn encode_ref(r: &ArtifactRef) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        r.hash.as_str(),
-        r.size_bytes,
-        r.media_type,
-        r.producing_stage.as_str()
-    )
+fn push_len_prefixed(out: &mut String, field: &str) {
+    out.push_str(&field.len().to_string());
+    out.push(':');
+    out.push_str(field);
 }
-fn decode_ref(s: &str) -> Option<ArtifactRef> {
-    let parts: Vec<&str> = s.split('|').collect();
-    if parts.len() != 4 {
-        return None;
+fn take_len_prefixed<'a>(rest: &mut &'a str) -> Result<&'a str, RunStoreError> {
+    let colon = rest
+        .find(':')
+        .ok_or_else(|| db_err("corrupt checkpoint encoding: missing length"))?;
+    let len: usize = rest[..colon]
+        .parse()
+        .map_err(|_| db_err("corrupt checkpoint encoding: bad length"))?;
+    let after = &rest[colon + 1..];
+    if after.len() < len || !after.is_char_boundary(len) {
+        return Err(db_err("corrupt checkpoint encoding: truncated field"));
     }
-    Some(ArtifactRef {
-        hash: ContentHash::new(parts[0].to_string()).ok()?,
-        size_bytes: parts[1].parse().ok()?,
-        media_type: parts[2].to_string(),
-        producing_stage: StageId::new(parts[3].to_string()).ok()?,
-    })
+    let (field, tail) = after.split_at(len);
+    *rest = tail;
+    Ok(field)
 }
 fn encode_refs(refs: &[ArtifactRef]) -> String {
-    refs.iter().map(encode_ref).collect::<Vec<_>>().join(";")
-}
-fn decode_refs(s: &str) -> Vec<ArtifactRef> {
-    if s.is_empty() {
-        return Vec::new();
+    let mut out = String::new();
+    for r in refs {
+        push_len_prefixed(&mut out, r.hash.as_str());
+        push_len_prefixed(&mut out, &r.size_bytes.to_string());
+        push_len_prefixed(&mut out, &r.media_type);
+        push_len_prefixed(&mut out, r.producing_stage.as_str());
     }
-    s.split(';').filter_map(decode_ref).collect()
+    out
+}
+fn decode_refs(s: &str) -> Result<Vec<ArtifactRef>, RunStoreError> {
+    let mut rest = s;
+    let mut refs = Vec::new();
+    while !rest.is_empty() {
+        let hash = take_len_prefixed(&mut rest)
+            .and_then(|v| ContentHash::new(v.to_string()).map_err(db_err))?;
+        let size_raw = take_len_prefixed(&mut rest)?.to_string();
+        let size_bytes: u64 = size_raw
+            .parse()
+            .map_err(|_| db_err("corrupt checkpoint encoding: bad size"))?;
+        let media_type = take_len_prefixed(&mut rest)?.to_string();
+        let producing_stage = take_len_prefixed(&mut rest)
+            .and_then(|v| StageId::new(v.to_string()).map_err(db_err))?;
+        refs.push(ArtifactRef {
+            hash,
+            size_bytes,
+            media_type,
+            producing_stage,
+        });
+    }
+    Ok(refs)
+}
+fn encode_str_list(items: &[String]) -> String {
+    let mut out = String::new();
+    for item in items {
+        push_len_prefixed(&mut out, item);
+    }
+    out
+}
+fn decode_str_list(s: &str) -> Result<Vec<String>, RunStoreError> {
+    let mut rest = s;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        out.push(take_len_prefixed(&mut rest)?.to_string());
+    }
+    Ok(out)
 }
 fn encode_skills(skills: &[PinnedSkillRef]) -> String {
-    skills
-        .iter()
-        .map(|s| format!("{}|{}|{}", s.skill_id, s.version, s.content_hash.as_str()))
-        .collect::<Vec<_>>()
-        .join(";")
+    let mut out = String::new();
+    for s in skills {
+        push_len_prefixed(&mut out, &s.skill_id);
+        push_len_prefixed(&mut out, &s.version);
+        push_len_prefixed(&mut out, s.content_hash.as_str());
+    }
+    out
+}
+fn decode_skills(s: &str) -> Result<Vec<PinnedSkillRef>, RunStoreError> {
+    let mut rest = s;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let skill_id = take_len_prefixed(&mut rest)?.to_string();
+        let version = take_len_prefixed(&mut rest)?.to_string();
+        let content_hash = take_len_prefixed(&mut rest)
+            .and_then(|v| ContentHash::new(v.to_string()).map_err(db_err))?;
+        out.push(PinnedSkillRef {
+            skill_id,
+            version,
+            content_hash,
+        });
+    }
+    Ok(out)
 }
 
 impl LocalRunStore {
@@ -179,7 +234,7 @@ impl LocalRunStore {
         let mut stmt = conn
             .prepare(
                 "SELECT run_id, project_id, short_id, short_revision, \
-                 pinned_directory_revision, revision, status, lifecycle \
+                 pinned_directory_revision, revision, status, lifecycle, pinned_skill_refs \
                  FROM runs WHERE run_id = ?1",
             )
             .map_err(db_err)?;
@@ -194,6 +249,7 @@ impl LocalRunStore {
                     r.get::<_, i64>(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
                 ))
             })
             .map_err(|e| match e {
@@ -212,6 +268,7 @@ impl LocalRunStore {
             Revision::new(row.5.max(0) as u64),
             status_from(&row.6),
             lifecycle_from(&row.7),
+            decode_skills(&row.8)?,
         ))
     }
 
@@ -285,6 +342,7 @@ impl RunStore for LocalRunStore {
             Revision::new(0),
             StageStatus::Pending,
             RunLifecycle::Active,
+            run.pinned_skill_refs.clone(),
         ))
     }
 
@@ -307,8 +365,15 @@ impl RunStore for LocalRunStore {
                 actual: current.revision(),
             });
         }
-        let next = current.revision().next();
-        inner
+        if !current.lifecycle().can_transition_to(new_lifecycle) {
+            return Err(RunStoreError::InvalidLifecycleTransition {
+                run_id: run_id.clone(),
+                from: current.lifecycle(),
+                to: new_lifecycle,
+            });
+        }
+        let next = current.revision().next().map_err(db_err)?;
+        let rows = inner
             .conn
             .execute(
                 "UPDATE runs SET lifecycle = ?1, revision = ?2 WHERE run_id = ?3 AND revision = ?4",
@@ -320,6 +385,12 @@ impl RunStore for LocalRunStore {
                 ],
             )
             .map_err(db_err)?;
+        if rows != 1 {
+            return Err(RunStoreError::Conflict {
+                expected: expected_rev,
+                actual: current.revision(),
+            });
+        }
         Ok(RunRecord::new(
             current.run_id().clone(),
             current.project_id().clone(),
@@ -329,6 +400,7 @@ impl RunStore for LocalRunStore {
             next,
             current.status(),
             new_lifecycle,
+            current.pinned_skill_refs().to_vec(),
         ))
     }
 
@@ -338,6 +410,13 @@ impl RunStore for LocalRunStore {
     ) -> Result<CommittedCheckpoint, RunStoreError> {
         let inner = self.lock()?;
         let current = Self::load_run_locked(&inner.conn, &commit.run_id)?;
+        // The checkpoint must belong to the run being committed.
+        if commit.checkpoint.run_id != commit.run_id {
+            return Err(RunStoreError::Conflict {
+                expected: commit.expected_revision,
+                actual: current.revision(),
+            });
+        }
         if !current.lifecycle().is_dispatchable() {
             return Err(RunStoreError::RunNotDispatchable {
                 run_id: commit.run_id.clone(),
@@ -351,40 +430,56 @@ impl RunStore for LocalRunStore {
             });
         }
         let cp = &commit.checkpoint;
-        let keys = cp
-            .request_keys
-            .iter()
-            .map(|k| k.as_str())
-            .collect::<Vec<_>>()
-            .join(";");
-        inner
+        let keys = encode_str_list(
+            &cp.request_keys
+                .iter()
+                .map(|k| k.as_str().to_string())
+                .collect::<Vec<_>>(),
+        );
+        let next = current.revision().next().map_err(db_err)?;
+        let rows = inner
             .conn
             .execute(
-                "INSERT OR REPLACE INTO checkpoints (run_id, stage, subject, input_revision, \
-                 output_refs, status, request_keys) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![
-                    cp.run_id.as_str(),
-                    cp.stage.as_str(),
-                    cp.subject.as_str(),
-                    cp.input_revision.value() as i64,
-                    encode_refs(&cp.output_refs),
-                    status_text(cp.status),
-                    keys,
-                ],
-            )
-            .map_err(db_err)?;
-        let next = current.revision().next();
-        inner
-            .conn
-            .execute(
-                "UPDATE runs SET revision = ?1, status = ?2 WHERE run_id = ?3",
+                "UPDATE runs SET revision = ?1, status = ?2 WHERE run_id = ?3 AND revision = ?4",
                 rusqlite::params![
                     next.value() as i64,
                     status_text(cp.status),
-                    commit.run_id.as_str()
+                    commit.run_id.as_str(),
+                    commit.expected_revision.value() as i64
                 ],
             )
             .map_err(db_err)?;
+        if rows != 1 {
+            return Err(RunStoreError::Conflict {
+                expected: commit.expected_revision,
+                actual: current.revision(),
+            });
+        }
+        if let Err(e) = inner.conn.execute(
+            "INSERT OR REPLACE INTO checkpoints (run_id, stage, subject, input_revision, \
+             output_refs, status, request_keys) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                cp.run_id.as_str(),
+                cp.stage.as_str(),
+                cp.subject.as_str(),
+                cp.input_revision.value() as i64,
+                encode_refs(&cp.output_refs),
+                status_text(cp.status),
+                keys,
+            ],
+        ) {
+            // Roll the revision bump back (best effort under the same lock).
+            let _ = inner.conn.execute(
+                "UPDATE runs SET revision = ?1, status = ?2 WHERE run_id = ?3 AND revision = ?4",
+                rusqlite::params![
+                    current.revision().value() as i64,
+                    status_text(current.status()),
+                    commit.run_id.as_str(),
+                    next.value() as i64
+                ],
+            );
+            return Err(db_err(e));
+        }
         Ok(CommittedCheckpoint {
             run_id: commit.run_id.clone(),
             stage: cp.stage.clone(),
@@ -424,19 +519,22 @@ impl RunStore for LocalRunStore {
                 other => other,
             });
         match row {
-            Ok((input_rev, refs, status, keys)) => Ok(Some(Checkpoint {
-                run_id: run_id.clone(),
-                stage: stage.clone(),
-                subject: subject.clone(),
-                input_revision: Revision::new(input_rev.max(0) as u64),
-                output_refs: decode_refs(&refs),
-                status: status_from(&status),
-                request_keys: keys
-                    .split(';')
-                    .filter(|s| !s.is_empty())
-                    .filter_map(|s| RequestKey::new(s.to_string()).ok())
-                    .collect(),
-            })),
+            Ok((input_rev, refs, status, keys)) => {
+                let output_refs = decode_refs(&refs)?;
+                let mut request_keys = Vec::new();
+                for k in decode_str_list(&keys)? {
+                    request_keys.push(RequestKey::new(k).map_err(db_err)?);
+                }
+                Ok(Some(Checkpoint {
+                    run_id: run_id.clone(),
+                    stage: stage.clone(),
+                    subject: subject.clone(),
+                    input_revision: Revision::new(input_rev.max(0) as u64),
+                    output_refs,
+                    status: status_from(&status),
+                    request_keys,
+                }))
+            }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(db_err(e)),
         }
@@ -549,6 +647,20 @@ impl RunStore for LocalRunStore {
                 request_key: lease.request_key.clone(),
                 existing: lease.ownership.clone(),
                 presented: attempt_owner,
+            });
+        }
+        // One-shot creation while still Preparing: a dispatched claim can
+        // never (re)record its attempt, and an attempt id is created once.
+        if inner.claims[lease.request_key.as_str()].phase != ClaimPhase::Preparing {
+            return Err(RunStoreError::ClaimConflict {
+                request_key: lease.request_key.clone(),
+                reason: "record_attempt requires a Preparing claim".to_string(),
+            });
+        }
+        if inner.attempts.contains_key(attempt.attempt_id.as_str()) {
+            return Err(RunStoreError::ClaimConflict {
+                request_key: lease.request_key.clone(),
+                reason: "attempt already recorded".to_string(),
             });
         }
         inner
@@ -852,21 +964,47 @@ impl RunStore for LocalRunStore {
                 if *actual_minor > existing.max_cost.amount_minor
         );
         let run_id = existing.run_id.clone();
+        if overage {
+            // Latch the run in SQLite BEFORE mutating the reservation. Any
+            // failure returns the error with reservation state unmutated, so
+            // settlement and latch can never diverge.
+            let current = Self::load_run_locked(&inner.conn, &run_id)?;
+            if current.lifecycle() != RunLifecycle::OverageLatched {
+                if !current
+                    .lifecycle()
+                    .can_transition_to(RunLifecycle::OverageLatched)
+                {
+                    return Err(RunStoreError::InvalidLifecycleTransition {
+                        run_id: run_id.clone(),
+                        from: current.lifecycle(),
+                        to: RunLifecycle::OverageLatched,
+                    });
+                }
+                let next = current.revision().next().map_err(db_err)?;
+                let rows = inner
+                    .conn
+                    .execute(
+                        "UPDATE runs SET lifecycle = 'OverageLatched', revision = ?1 \
+                     WHERE run_id = ?2 AND revision = ?3",
+                        rusqlite::params![
+                            next.value() as i64,
+                            run_id.as_str(),
+                            current.revision().value() as i64
+                        ],
+                    )
+                    .map_err(db_err)?;
+                if rows != 1 {
+                    return Err(RunStoreError::Conflict {
+                        expected: current.revision(),
+                        actual: current.revision(),
+                    });
+                }
+            }
+        }
         if let Some(res) = inner.reservations.get_mut(reservation_id) {
             res.state = target;
         }
-        let stored = inner.reservations[reservation_id].clone();
-        if overage {
-            // Recorded faithfully, and the owning run latches non-dispatchable.
-            if let Ok(current) = Self::load_run_locked(&inner.conn, &run_id) {
-                let next = current.revision().next();
-                let _ = inner.conn.execute(
-                    "UPDATE runs SET lifecycle = 'OverageLatched', revision = ?1 WHERE run_id = ?2",
-                    rusqlite::params![next.value() as i64, run_id.as_str()],
-                );
-            }
-        }
-        Ok(stored)
+        Ok(inner.reservations[reservation_id].clone())
     }
 
     async fn load_reservation(
@@ -1028,6 +1166,59 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.state, settled.state);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn terminal_lifecycle_cannot_be_reactivated_and_checkpoint_run_mismatch_fails() {
+        let path = temp_db("terminal");
+        let store = LocalRunStore::open(&path).unwrap();
+        let created = store.create_run(new_run()).await.unwrap();
+        let cancelled = store
+            .transition_run_lifecycle(
+                &created.run_id().clone(),
+                Revision::new(0),
+                RunLifecycle::Cancelled,
+            )
+            .await
+            .unwrap();
+        // Terminal: no outgoing transitions, including back to Active.
+        assert!(matches!(
+            store
+                .transition_run_lifecycle(
+                    &created.run_id().clone(),
+                    cancelled.revision(),
+                    RunLifecycle::Active,
+                )
+                .await,
+            Err(RunStoreError::InvalidLifecycleTransition { .. })
+        ));
+        assert!(!RunLifecycle::Succeeded.can_transition_to(RunLifecycle::Active));
+        assert!(!RunLifecycle::OverageLatched.can_transition_to(RunLifecycle::Active));
+        assert!(RunLifecycle::ResumableStop.can_transition_to(RunLifecycle::Active));
+
+        // Checkpoint whose run_id disagrees with the commit run_id fails
+        // before any write, on a fresh active run.
+        let mut run2 = new_run();
+        run2.run_id = RunId::new("run-2".to_string()).unwrap();
+        let created2 = store.create_run(run2).await.unwrap();
+        let cp = Checkpoint {
+            run_id: RunId::new("run-other".to_string()).unwrap(),
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+            output_refs: vec![],
+            status: StageStatus::Succeeded,
+            request_keys: vec![],
+        };
+        assert!(store
+            .commit_checkpoint(CheckpointCommit {
+                run_id: created2.run_id().clone(),
+                expected_revision: created2.revision(),
+                checkpoint: cp,
+            })
+            .await
+            .is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

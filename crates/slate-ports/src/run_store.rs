@@ -25,6 +25,7 @@ pub struct RunRecord {
     revision: Revision,
     status: StageStatus,
     lifecycle: RunLifecycle,
+    pinned_skill_refs: Vec<PinnedSkillRef>,
 }
 impl RunRecord {
     #[allow(clippy::too_many_arguments)]
@@ -37,6 +38,7 @@ impl RunRecord {
         revision: Revision,
         status: StageStatus,
         lifecycle: RunLifecycle,
+        pinned_skill_refs: Vec<PinnedSkillRef>,
     ) -> Self {
         Self {
             run_id,
@@ -47,6 +49,7 @@ impl RunRecord {
             revision,
             status,
             lifecycle,
+            pinned_skill_refs,
         }
     }
     pub fn run_id(&self) -> &RunId {
@@ -72,6 +75,9 @@ impl RunRecord {
     }
     pub fn lifecycle(&self) -> RunLifecycle {
         self.lifecycle
+    }
+    pub fn pinned_skill_refs(&self) -> &[PinnedSkillRef] {
+        &self.pinned_skill_refs
     }
 }
 
@@ -268,6 +274,11 @@ pub enum RunStoreError {
         run_id: RunId,
         state: RunLifecycle,
     },
+    InvalidLifecycleTransition {
+        run_id: RunId,
+        from: RunLifecycle,
+        to: RunLifecycle,
+    },
     KeyOwnershipMismatch {
         request_key: RequestKey,
         existing: RequestOwnership,
@@ -314,6 +325,12 @@ impl std::fmt::Display for RunStoreError {
             Self::RunNotDispatchable { run_id, state } => {
                 write!(f, "run {run_id} is not dispatchable in state {state:?}")
             }
+            Self::InvalidLifecycleTransition { run_id, from, to } => {
+                write!(
+                    f,
+                    "invalid lifecycle transition for run {run_id}: {from:?} -> {to:?}"
+                )
+            }
             Self::KeyOwnershipMismatch { request_key, .. } => {
                 write!(f, "request key {request_key} is owned by different work")
             }
@@ -351,7 +368,11 @@ pub fn validate_request_bound_to_lease(
     Ok(())
 }
 
-/// Durable run/checkpoint/attempt/spend store. Dispatch order:
+/// Durable run/checkpoint/attempt/spend store. Lifecycle transitions must
+/// satisfy `RunLifecycle::can_transition_to`: `Succeeded`/`Cancelled` are
+/// terminal, `Active -> {ResumableStop, OverageLatched, Cancelled, Succeeded}`,
+/// `ResumableStop -> {Active, Cancelled}`, `OverageLatched -> {Cancelled}`.
+/// Dispatch order:
 /// `try_claim_dispatch` -> `record_attempt` -> `reserve_spend` ->
 /// `validate_request_bound_to_lease` -> `mark_dispatched` -> adapter call ->
 /// `update_attempt` -> `commit_checkpoint`.

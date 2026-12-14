@@ -7,6 +7,15 @@ fn non_empty_id(value: String, field: &'static str) -> Result<String, DomainErro
     if value.trim().is_empty() {
         return Err(DomainError::EmptyIdentifier { field });
     }
+    // Reject control characters (including NUL, tab, CR, LF and other Cc)
+    // and Unicode line/paragraph separators, so no ID can inject into
+    // TSV/log/SQL-adjacent framing or forge another record.
+    if value
+        .chars()
+        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
+        return Err(DomainError::InvalidIdentifier { field });
+    }
     Ok(value)
 }
 

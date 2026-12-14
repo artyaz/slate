@@ -11,27 +11,31 @@ use slate_ports::*;
 use std::collections::HashMap;
 use std::fmt::Debug;
 
-/// Recorded-transcript `RoleRunner` generic over the run store and output type.
+/// Recorded-transcript `RoleRunner` generic over run/artifact stores and output type.
 #[derive(Clone, Debug)]
-pub struct OfflineRecordedRoleRunner<S, O>
+pub struct OfflineRecordedRoleRunner<S, A, O>
 where
     S: RunStore,
+    A: ArtifactStore,
     O: Send + Sync + Debug + Clone,
 {
     store: S,
+    artifacts: A,
     scripted: HashMap<String, (O, ArtifactRef)>,
     allowed_tools: Vec<String>,
     calls: std::sync::Arc<std::sync::Mutex<Vec<RequestKey>>>,
 }
 
-impl<S, O> OfflineRecordedRoleRunner<S, O>
+impl<S, A, O> OfflineRecordedRoleRunner<S, A, O>
 where
     S: RunStore,
+    A: ArtifactStore,
     O: Send + Sync + Debug + Clone,
 {
-    pub fn new(store: S) -> Self {
+    pub fn new(store: S, artifacts: A) -> Self {
         Self {
             store,
+            artifacts,
             scripted: HashMap::new(),
             allowed_tools: Vec::new(),
             calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -63,12 +67,16 @@ where
     pub fn store(&self) -> &S {
         &self.store
     }
+    pub fn artifacts(&self) -> &A {
+        &self.artifacts
+    }
 }
 
 #[allow(async_fn_in_trait)]
-impl<S, O> RoleRunner<O> for OfflineRecordedRoleRunner<S, O>
+impl<S, A, O> RoleRunner<O> for OfflineRecordedRoleRunner<S, A, O>
 where
     S: RunStore,
+    A: ArtifactStore,
     O: Send + Sync + Debug + Clone,
 {
     async fn run_role(&self, request: RoleRequest) -> Result<RoleOutcome<O>, RoleRunnerError> {
@@ -78,7 +86,7 @@ where
         // Containment first: authoritative run record from the store itself,
         // closed RoleInput pins, and skill authorization. Fails closed with
         // zero skill resolutions, zero provider calls, zero tool handlers.
-        validate_scoped_request_with_store(&self.store, &request).await?;
+        validate_scoped_request_with_store(&self.store, &self.artifacts, &request).await?;
         enforce_default_deny(&self.allowed_tools, &request.allowed_tools)?;
 
         let Some((output, transcript_ref)) =

@@ -65,7 +65,7 @@ pub fn smoke_request() -> Result<SmokeRequest, DomainError> {
 pub struct Services {
     pub run_store: LocalRunStore,
     pub artifacts: LocalArtifactStore,
-    pub roles: OfflineRecordedRoleRunner<LocalRunStore, SmokeOutput>,
+    pub roles: OfflineRecordedRoleRunner<LocalRunStore, LocalArtifactStore, SmokeOutput>,
     #[allow(dead_code)]
     pub media: OfflineMediaAdapters,
 }
@@ -111,7 +111,7 @@ pub async fn wire_offline(config: &Config) -> Result<Services, WiringError> {
         .await?;
 
     let request_key = smoke_request_key(&request.run_id)?;
-    let roles = OfflineRecordedRoleRunner::new(run_store.clone()).with_scripted(
+    let roles = OfflineRecordedRoleRunner::new(run_store.clone(), artifacts.clone()).with_scripted(
         &request_key,
         SmokeOutput {
             title: "The Last Drop".to_string(),

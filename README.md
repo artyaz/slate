@@ -38,6 +38,10 @@ Missing or invalid settings fail non-zero and name the exact setting, for
 example `missing required setting: SLATE_STORAGE_DIR` or
 `missing required setting for live-capped mode: SLATE_PROVIDER_API_KEY`;
 secret values are never printed. See `.env.example` for all settings.
+Copying `.env.example` to `.env` (`cp .env.example .env`) configures the
+app out of the box: `.env` is loaded automatically without overwriting
+explicit environment variables. You can also export it explicitly with
+`set -a; source .env; set +a` before running.
 Use `--help` for CLI usage: `cargo run -p slate-app -- --help`.
 
 Workspace layout: `crates/slate-domain` (pure, zero dependencies),

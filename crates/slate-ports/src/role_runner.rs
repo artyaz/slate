@@ -1,5 +1,6 @@
 //! `RoleRunner`: typed model roles behind the port, with scoped-context checks.
 
+use crate::artifact_store::{ArtifactStore, ReadAuthorization};
 use crate::run_store::{RunScope, RunStore};
 use slate_domain::*;
 
@@ -169,12 +170,19 @@ pub fn validate_scoped_request(
 }
 
 /// The only supported pre-dispatch entry point: loads the authoritative run
-/// record from the store itself, then checks scope, pins, and skill.
+/// record from the store itself, then checks scope, pins, and skill, and
+/// verifies every referenced/allowed artifact against the authoritative
+/// artifact store. Caller-supplied `allowed_refs` alone never authorizes.
 #[allow(async_fn_in_trait)]
-pub async fn validate_scoped_request_with_store<S: RunStore + ?Sized>(
+pub async fn validate_scoped_request_with_store<S, A>(
     store: &S,
+    artifact_store: &A,
     request: &RoleRequest,
-) -> Result<(), RoleRunnerError> {
+) -> Result<(), RoleRunnerError>
+where
+    S: RunStore + ?Sized,
+    A: ArtifactStore + ?Sized,
+{
     let record = match store.load_run(&request.run_id).await {
         Ok(record) => record,
         Err(_) => {
@@ -192,7 +200,30 @@ pub async fn validate_scoped_request_with_store<S: RunStore + ?Sized>(
         });
     }
     let run_scope = RunScope::from_loaded_record(&record);
-    validate_scoped_request(request, &run_scope)
+    validate_scoped_request(request, &run_scope)?;
+    // Authoritative artifact check: every pin in the input and every ref in
+    // allowed_refs must have a verified grant for the run's project.
+    let auth = ReadAuthorization {
+        project_id: run_scope.project_id().clone(),
+        run_id: Some(run_scope.run_id().clone()),
+    };
+    let mut pins = request.input.referenced_pins();
+    for pin in &request.context.allowed_refs {
+        if !pins.contains(pin) {
+            pins.push(pin.clone());
+        }
+    }
+    for pin in &pins {
+        match artifact_store.grant(pin, &auth).await {
+            Ok(grant) if grant.hash == pin.hash && &grant.project_id == run_scope.project_id() => {}
+            _ => {
+                return Err(RoleRunnerError::UnauthorizedContext {
+                    reason: "artifact ref lacks an authoritative project grant".into(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

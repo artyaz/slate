@@ -78,8 +78,10 @@ impl Config {
         self.provider_api_key.is_some()
     }
 
-    /// Load from the process environment.
+    /// Load from the process environment, after loading a local `.env`
+    /// file if one exists (unset keys only; see `load_dotenv`).
     pub fn from_env() -> Result<Self, ConfigError> {
+        load_dotenv();
         Self::load_with(|name| std::env::var(name).ok())
     }
 
@@ -137,6 +139,52 @@ impl Config {
     pub fn from_map(map: HashMap<String, String>) -> Result<Self, ConfigError> {
         Self::load_with(|name| map.get(name).cloned())
     }
+}
+
+/// Load `.env` from the working directory if present. Only keys not
+/// already set in the process environment are set, so explicit
+/// environment variables always win. Values are never logged.
+fn load_dotenv() {
+    load_dotenv_from(&PathBuf::from(".env"));
+}
+
+fn load_dotenv_from(path: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for (key, value) in parse_dotenv(&text) {
+        if std::env::var_os(&key).is_none() {
+            std::env::set_var(key, value);
+        }
+    }
+}
+
+/// Parse dotenv text: `KEY=value` lines, `#` comments and blank lines
+/// ignored, optional surrounding single/double quotes stripped.
+fn parse_dotenv(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut value = value.trim();
+        if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            value = &value[1..value.len() - 1];
+        }
+        out.push((key.to_string(), value.to_string()));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -221,6 +269,31 @@ mod tests {
         assert!(cfg.has_provider_api_key());
         assert!(!format!("{cfg:?}").contains(SENTINEL));
         assert!(format!("{cfg:?}").contains("<redacted>"));
+    }
+
+    #[test]
+    fn dotenv_parsing_and_no_overwrite_of_explicit_env() {
+        assert_eq!(
+            parse_dotenv("# comment\n\nA=1\nB=\"two\"\nC='three'\nBADLINE\nD = spaced \n"),
+            vec![
+                ("A".to_string(), "1".to_string()),
+                ("B".to_string(), "two".to_string()),
+                ("C".to_string(), "three".to_string()),
+                ("D".to_string(), "spaced".to_string()),
+            ]
+        );
+        let key = "SLATE_TEST_DOTENV_NO_OVERWRITE_X";
+        std::env::remove_var(key);
+        let path = std::env::temp_dir().join("slate-dotenv-test.env");
+        std::fs::write(&path, format!("{key}=from-file\n")).unwrap();
+        load_dotenv_from(&path);
+        assert_eq!(std::env::var(key).unwrap(), "from-file");
+        // Explicit environment wins over the file on a second load.
+        std::env::set_var(key, "explicit");
+        load_dotenv_from(&path);
+        assert_eq!(std::env::var(key).unwrap(), "explicit");
+        std::env::remove_var(key);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

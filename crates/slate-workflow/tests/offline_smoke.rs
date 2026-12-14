@@ -47,6 +47,13 @@ fn claim_err(key: &RequestKey, why: &str) -> RunStoreError {
 #[allow(async_fn_in_trait)]
 impl RunStore for FakeRunStore {
     async fn create_run(&self, run: NewRun) -> Result<RunRecord, RunStoreError> {
+        let mut runs = self.runs.lock().unwrap();
+        if runs.contains_key(run.run_id.as_str()) {
+            return Err(RunStoreError::Conflict {
+                expected: Revision::new(0),
+                actual: Revision::new(0),
+            });
+        }
         let record = RunRecord::new(
             run.run_id.clone(),
             run.project_id.clone(),
@@ -56,11 +63,9 @@ impl RunStore for FakeRunStore {
             Revision::new(0),
             StageStatus::Pending,
             RunLifecycle::Active,
+            run.pinned_skill_refs.clone(),
         );
-        self.runs
-            .lock()
-            .unwrap()
-            .insert(run.run_id.as_str().to_string(), record.clone());
+        runs.insert(run.run_id.as_str().to_string(), record.clone());
         Ok(record)
     }
     async fn load_run(&self, run_id: &RunId) -> Result<RunRecord, RunStoreError> {
@@ -98,9 +103,10 @@ impl RunStore for FakeRunStore {
             cur.short_id().clone(),
             cur.short_revision(),
             cur.pinned_directory_revision(),
-            cur.revision().next(),
+            cur.revision().next().expect("revision overflow"),
             cur.status(),
             new_lifecycle,
+            cur.pinned_skill_refs().to_vec(),
         );
         runs.insert(run_id.as_str().to_string(), next.clone());
         Ok(next)
@@ -128,7 +134,7 @@ impl RunStore for FakeRunStore {
                 actual: cur.revision(),
             });
         }
-        let next_rev = cur.revision().next();
+        let next_rev = cur.revision().next().expect("revision overflow");
         runs.insert(
             commit.run_id.as_str().to_string(),
             RunRecord::new(
@@ -140,6 +146,7 @@ impl RunStore for FakeRunStore {
                 next_rev,
                 commit.checkpoint.status,
                 cur.lifecycle(),
+                cur.pinned_skill_refs().to_vec(),
             ),
         );
         drop(runs);
@@ -486,7 +493,9 @@ impl ArtifactStore for FakeArtifactStore {
 // --- recorded RoleRunner fake sharing the fake run store ---
 struct FakeRoleRunner {
     store: Arc<FakeRunStore>,
+    artifacts: Arc<FakeArtifactStore>,
     calls: Arc<Mutex<Vec<RequestKey>>>,
+    cost_minor: u64,
 }
 
 #[allow(async_fn_in_trait)]
@@ -495,7 +504,7 @@ impl RoleRunner<SmokeOutput> for FakeRoleRunner {
         &self,
         request: RoleRequest,
     ) -> Result<RoleOutcome<SmokeOutput>, RoleRunnerError> {
-        validate_scoped_request_with_store(&*self.store, &request).await?;
+        validate_scoped_request_with_store(&*self.store, &*self.artifacts, &request).await?;
         if !request.allowed_tools.tools.is_empty() {
             return Err(RoleRunnerError::Denied {
                 tool: request.allowed_tools.tools.first().cloned(),
@@ -519,7 +528,7 @@ impl RoleRunner<SmokeOutput> for FakeRoleRunner {
                 input_tokens: 0,
                 output_tokens: 0,
                 cost: CostEstimate {
-                    amount_minor: MinorUnits::new(0),
+                    amount_minor: MinorUnits::new(self.cost_minor),
                     currency: "USD".into(),
                 },
                 provider_job_id: None,
@@ -551,7 +560,7 @@ fn smoke_request() -> (SmokeRequest, PinnedSkillRef) {
 #[tokio::test]
 async fn offline_smoke_succeeds_with_fakes_and_zero_paid_calls() {
     let store = Arc::new(FakeRunStore::default());
-    let artifacts = FakeArtifactStore::default();
+    let artifacts = Arc::new(FakeArtifactStore::default());
     // The fake runner needs the transcript blob to exist for verify().
     let transcript_hash = fake_hash(b"offline-smoke-transcript");
     artifacts.blobs.lock().unwrap().insert(
@@ -561,11 +570,13 @@ async fn offline_smoke_succeeds_with_fakes_and_zero_paid_calls() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let roles = FakeRoleRunner {
         store: store.clone(),
+        artifacts: artifacts.clone(),
         calls: calls.clone(),
+        cost_minor: 0,
     };
     let (request, _skill) = smoke_request();
 
-    let summary = run_offline_smoke(&*store, &artifacts, &roles, &request)
+    let summary = run_offline_smoke(&*store, &*artifacts, &roles, &request)
         .await
         .unwrap();
     assert_eq!(summary.verified_frame_count, 360);
@@ -590,4 +601,161 @@ fn reference_timeline_is_360_frames_at_24fps() {
     let beats = reference_timeline().unwrap();
     assert_eq!(beats.iter().map(|b| b.range.len()).sum::<u32>(), 360);
     assert_eq!(beats.len(), 3);
+}
+
+fn seeded_artifacts() -> Arc<FakeArtifactStore> {
+    let artifacts = Arc::new(FakeArtifactStore::default());
+    let transcript_hash = fake_hash(b"offline-smoke-transcript");
+    artifacts.blobs.lock().unwrap().insert(
+        transcript_hash.as_str().to_string(),
+        b"offline-smoke-transcript".to_vec(),
+    );
+    artifacts
+}
+
+#[tokio::test]
+async fn already_completed_recovers_missing_checkpoint_and_rejects_mismatched_reuse() {
+    let store = Arc::new(FakeRunStore::default());
+    let artifacts = seeded_artifacts();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let roles = FakeRoleRunner {
+        store: store.clone(),
+        artifacts: artifacts.clone(),
+        calls: calls.clone(),
+        cost_minor: 0,
+    };
+    let (request, _skill) = smoke_request();
+    run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap();
+
+    // Simulate a crash after attempt success but before checkpoint commit.
+    store.checkpoints.lock().unwrap().clear();
+
+    // Same identity: checkpoint is recovered, no second role call.
+    let summary = run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap();
+    assert_eq!(summary.paid_calls, 0);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let cp = store
+        .load_checkpoint(
+            &request.run_id,
+            &StageId::new("smoke-outline".to_string()).unwrap(),
+            &SubjectKey::new("smoke".to_string()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(cp.is_some_and(|c| c.status == StageStatus::Succeeded));
+
+    // Same run_id, different project: reuse must fail before any grant.
+    let mut mismatched = smoke_request().0;
+    mismatched.project_id = ProjectId::new("proj-other".to_string()).unwrap();
+    let err = run_offline_smoke(&*store, &*artifacts, &roles, &mismatched)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("does not match"), "got: {err}");
+}
+
+#[tokio::test]
+async fn paid_usage_settles_actual_cost_before_offline_policy_error() {
+    let store = Arc::new(FakeRunStore::default());
+    let artifacts = seeded_artifacts();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let roles = FakeRoleRunner {
+        store: store.clone(),
+        artifacts: artifacts.clone(),
+        calls,
+        cost_minor: 7,
+    };
+    let (request, _skill) = smoke_request();
+    let err = run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("zero paid calls"), "got: {err}");
+    // Factual outcome persisted and actual cost settled despite the error.
+    let attempts = store.attempts.lock().unwrap();
+    assert!(attempts
+        .values()
+        .any(|a| a.state == AttemptState::Succeeded));
+    drop(attempts);
+    let reservations = store.reservations.lock().unwrap();
+    assert!(reservations.values().any(|r| r.state
+        == ReservationState::Settled {
+            actual_minor: MinorUnits::new(7)
+        }));
+}
+
+#[tokio::test]
+async fn foreign_project_artifact_ref_is_rejected_with_authoritative_store() {
+    let store = Arc::new(FakeRunStore::default());
+    let artifacts = Arc::new(FakeArtifactStore::default());
+    let (request, skill) = smoke_request();
+    // Run belongs to request.project_id; the artifact is granted to another.
+    store
+        .create_run(NewRun {
+            run_id: request.run_id.clone(),
+            project_id: request.project_id.clone(),
+            short_id: request.short_id.clone(),
+            short_revision: Revision::new(1),
+            pinned_directory_revision: Revision::new(1),
+            pinned_skill_refs: vec![skill.clone()],
+            policy_ref: "slate.run-policy/offline-v1".to_string(),
+        })
+        .await
+        .unwrap();
+    let foreign_ref = artifacts
+        .put(PutArtifact {
+            content: b"foreign premise".to_vec(),
+            media_type: "text/plain".to_string(),
+            grant: NewArtifactGrant {
+                project_id: ProjectId::new("proj-foreign".to_string()).unwrap(),
+                run_id: None,
+                producing_stage: StageId::new("smoke-outline".to_string()).unwrap(),
+            },
+        })
+        .await
+        .unwrap();
+    let role_request = RoleRequest {
+        request_key: smoke_request_key(&request.run_id).unwrap(),
+        run_id: request.run_id.clone(),
+        stage: StageId::new("smoke-outline".to_string()).unwrap(),
+        subject: SubjectKey::new("smoke".to_string()).unwrap(),
+        input_revision: Revision::new(1),
+        role: RoleKind::Director,
+        skill: skill.clone(),
+        context: ScopedContext {
+            project_id: request.project_id.clone(),
+            short_id: request.short_id.clone(),
+            // Caller claims the foreign ref is allowed; authority must say no.
+            allowed_refs: vec![foreign_ref.clone()],
+            allowed_skill_refs: vec![skill.clone()],
+            premise: "x".to_string(),
+            audience: "y".to_string(),
+        },
+        allowed_tools: ToolAllowlist { tools: vec![] },
+        model_profile: ModelProfile {
+            profile_id: "p".to_string(),
+            provider: "offline".to_string(),
+            model: "m".to_string(),
+            fallback_profile_ids: vec![],
+            max_cost: CostEstimate {
+                amount_minor: MinorUnits::new(0),
+                currency: "USD".to_string(),
+            },
+        },
+        input: RoleInput::Outline(OutlineInput {
+            project_id: request.project_id.clone(),
+            brief_ref: foreign_ref,
+            direction_refs: vec![],
+        }),
+        cancellation: CancellationToken::new(),
+    };
+    let err = validate_scoped_request_with_store(&*store, &*artifacts, &role_request)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+        "got: {err:?}"
+    );
 }

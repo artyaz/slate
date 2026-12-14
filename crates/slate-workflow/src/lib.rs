@@ -152,10 +152,25 @@ where
         policy_ref: "slate.run-policy/offline-v1".to_string(),
     };
     // Re-running the rehearsal into the same storage reuses the existing run
-    // and reads the completed claim instead of dispatching again.
+    // and reads the completed claim instead of dispatching again. Reuse is
+    // only allowed when the stored run's identity and pins match exactly.
     let run = match run_store.create_run(new_run).await {
         Ok(record) => record,
-        Err(RunStoreError::Conflict { .. }) => run_store.load_run(&request.run_id).await?,
+        Err(RunStoreError::Conflict { .. }) => {
+            let existing = run_store.load_run(&request.run_id).await?;
+            if existing.project_id() != &request.project_id
+                || existing.short_id() != &request.short_id
+                || existing.short_revision() != Revision::new(1)
+                || existing.pinned_directory_revision() != Revision::new(1)
+                || existing.pinned_skill_refs() != [request.skill.clone()]
+            {
+                return Err(WorkflowError::Message(format!(
+                    "existing run {} does not match the requested project, short, or pinned revisions",
+                    request.run_id
+                )));
+            }
+            existing
+        }
         Err(e) => return Err(WorkflowError::RunStore(e)),
     };
 
@@ -193,9 +208,38 @@ where
         DispatchClaim::AlreadyCompleted {
             output_artifacts, ..
         } => {
-            let first = output_artifacts.into_iter().next().ok_or_else(|| {
+            let first = output_artifacts.first().cloned().ok_or_else(|| {
                 WorkflowError::Message("completed claim carried no artifacts".to_string())
             })?;
+            // Recover a missing checkpoint (crash between attempt success
+            // and checkpoint commit) before reporting success.
+            let existing_cp = run_store
+                .load_checkpoint(&request.run_id, &stage, &subject)
+                .await?;
+            let recovered = existing_cp.is_some_and(|cp| {
+                cp.status == StageStatus::Succeeded && cp.output_refs == output_artifacts
+            });
+            if !recovered {
+                for artifact in &output_artifacts {
+                    artifacts.verify(artifact).await?;
+                }
+                let current = run_store.load_run(&request.run_id).await?;
+                run_store
+                    .commit_checkpoint(CheckpointCommit {
+                        run_id: request.run_id.clone(),
+                        expected_revision: current.revision(),
+                        checkpoint: Checkpoint {
+                            run_id: request.run_id.clone(),
+                            stage: stage.clone(),
+                            subject: subject.clone(),
+                            input_revision,
+                            output_refs: output_artifacts.clone(),
+                            status: StageStatus::Succeeded,
+                            request_keys: vec![request_key.clone()],
+                        },
+                    })
+                    .await?;
+            }
             return Ok(SmokeSummary {
                 run_id: request.run_id.clone(),
                 artifact_hash: first.hash,
@@ -295,19 +339,12 @@ where
     run_store.mark_dispatched(&lease).await?;
 
     let outcome = roles.run_role(role_request).await?;
-    let (output, transcript_ref, paid_calls) = match outcome {
+    let (output, transcript_ref, actual_cost) = match outcome {
         RoleOutcome::Validated {
             output,
             usage,
             transcript_ref,
-        } => {
-            let paid = if usage.cost.amount_minor.is_zero() {
-                0
-            } else {
-                1
-            };
-            (output, transcript_ref, paid)
-        }
+        } => (output, transcript_ref, usage.cost.amount_minor),
         RoleOutcome::UnknownOutcome { reason, .. } => {
             let _ = run_store
                 .update_attempt(
@@ -326,7 +363,27 @@ where
             ));
         }
     };
-    if paid_calls != 0 {
+    if !actual_cost.is_zero() {
+        // Persist the factual outcome and settle the actual cost first
+        // (settling over the zero reservation latches the run), and only
+        // then enforce the offline zero-paid-calls policy.
+        run_store
+            .update_attempt(
+                &lease,
+                AttemptOutcome::Succeeded {
+                    provider_job_id: None,
+                    output_artifacts: vec![transcript_ref.clone()],
+                },
+            )
+            .await?;
+        run_store
+            .settle_spend(
+                &reservation_id,
+                SpendSettlement::Settled {
+                    actual_minor: actual_cost,
+                },
+            )
+            .await?;
         return Err(WorkflowError::Message(
             "offline smoke must make zero paid calls".to_string(),
         ));

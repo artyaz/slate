@@ -12,12 +12,41 @@ use slate_ports::*;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
-pub struct LocalArtifactStore {
+struct ArtifactStoreInner {
     root: PathBuf,
     grants: Mutex<HashMap<(String, String), ArtifactGrant>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalArtifactStore {
+    inner: Arc<ArtifactStoreInner>,
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn from_hex(s: &str) -> Result<Vec<u8>, ArtifactStoreError> {
+    if !s.len().is_multiple_of(2) {
+        return Err(storage_err("malformed grant encoding"));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| storage_err("malformed grant encoding"))?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| storage_err("malformed grant encoding"))?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
 }
 
 fn storage_err(reason: impl std::fmt::Display) -> ArtifactStoreError {
@@ -38,23 +67,29 @@ impl LocalArtifactStore {
         if grant_path.exists() {
             let text = std::fs::read_to_string(&grant_path).map_err(storage_err)?;
             for line in text.lines() {
-                if let Some(grant) = parse_grant_line(line) {
-                    let key = (
-                        grant.project_id.as_str().to_string(),
-                        grant.hash.as_str().to_string(),
-                    );
-                    grants.insert(key, grant);
-                }
+                // Any malformed row is a hard error: never silently accept
+                // a forged/corrupt grant record.
+                let grant = parse_grant_line(line)?;
+                let key = (
+                    grant.project_id.as_str().to_string(),
+                    grant.hash.as_str().to_string(),
+                );
+                grants.insert(key, grant);
             }
         }
         Ok(Self {
-            root,
-            grants: Mutex::new(grants),
+            inner: Arc::new(ArtifactStoreInner {
+                root,
+                grants: Mutex::new(grants),
+            }),
         })
     }
 
     fn blobs_dir(&self) -> PathBuf {
-        self.root.join("blobs")
+        self.inner.root.join("blobs")
+    }
+    fn root(&self) -> &Path {
+        &self.inner.root
     }
 
     /// Blob path for a validated hash. The hash is 64 lowercase hex, so it
@@ -70,7 +105,10 @@ impl LocalArtifactStore {
     }
 
     fn record_grant(&self, grant: &ArtifactGrant) -> Result<(), ArtifactStoreError> {
+        // Hold the lock across persistence, and persist+fsync BEFORE the
+        // in-memory insert, so an I/O failure never leaves a volatile grant.
         let mut map = self
+            .inner
             .grants
             .lock()
             .map_err(|_| storage_err("grant lock poisoned"))?;
@@ -81,22 +119,25 @@ impl LocalArtifactStore {
         if map.contains_key(&key) {
             return Ok(());
         }
-        map.insert(key, grant.clone());
-        drop(map);
+        let enc = |s: &str| to_hex(s.as_bytes());
         let line = format!(
             "{}\t{}\t{}\t{}\n",
-            grant.project_id.as_str(),
-            grant.hash.as_str(),
-            grant.run_id.as_ref().map_or("", |r| r.as_str()),
-            grant.producing_stage.as_str()
+            enc(grant.project_id.as_str()),
+            enc(grant.hash.as_str()),
+            enc(grant.run_id.as_ref().map_or("", |r| r.as_str())),
+            enc(grant.producing_stage.as_str())
         );
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.root.join("grants.tsv"))
-            .map_err(storage_err)?;
-        file.write_all(line.as_bytes()).map_err(storage_err)?;
-        file.sync_all().map_err(storage_err)
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.root().join("grants.tsv"))
+                .map_err(storage_err)?;
+            file.write_all(line.as_bytes()).map_err(storage_err)?;
+            file.sync_all().map_err(storage_err)?;
+        }
+        map.insert(key, grant.clone());
+        Ok(())
     }
 
     fn own_grant(
@@ -105,6 +146,7 @@ impl LocalArtifactStore {
         auth: &ReadAuthorization,
     ) -> Result<ArtifactGrant, ArtifactStoreError> {
         let map = self
+            .inner
             .grants
             .lock()
             .map_err(|_| storage_err("grant lock poisoned"))?;
@@ -118,20 +160,26 @@ impl LocalArtifactStore {
     }
 }
 
-fn parse_grant_line(line: &str) -> Option<ArtifactGrant> {
+fn parse_grant_line(line: &str) -> Result<ArtifactGrant, ArtifactStoreError> {
     let parts: Vec<&str> = line.split('\t').collect();
     if parts.len() != 4 {
-        return None;
+        return Err(storage_err("malformed grant row: wrong field count"));
     }
-    Some(ArtifactGrant {
-        project_id: ProjectId::new(parts[0].to_string()).ok()?,
-        hash: ContentHash::new(parts[1].to_string()).ok()?,
-        run_id: if parts[2].is_empty() {
+    let dec = |s: &str| -> Result<String, ArtifactStoreError> {
+        String::from_utf8(from_hex(s)?).map_err(|_| storage_err("malformed grant row: utf8"))
+    };
+    let run_raw = dec(parts[2])?;
+    // Domain constructors reject control characters, so a forged row
+    // smuggling newline/tab into an ID fails here.
+    Ok(ArtifactGrant {
+        project_id: ProjectId::new(dec(parts[0])?).map_err(storage_err)?,
+        hash: ContentHash::new(dec(parts[1])?).map_err(storage_err)?,
+        run_id: if run_raw.is_empty() {
             None
         } else {
-            Some(RunId::new(parts[2].to_string()).ok()?)
+            Some(RunId::new(run_raw).map_err(storage_err)?)
         },
-        producing_stage: StageId::new(parts[3].to_string()).ok()?,
+        producing_stage: StageId::new(dec(parts[3])?).map_err(storage_err)?,
     })
 }
 
@@ -153,30 +201,68 @@ impl ArtifactStore for LocalArtifactStore {
                 });
             }
         } else {
-            let tmp = self
-                .root
-                .join(format!(".tmp-{}-{}", hash.as_str(), std::process::id()));
-            {
-                let mut file = std::fs::File::create(&tmp).map_err(storage_err)?;
-                file.write_all(&put.content).map_err(storage_err)?;
-                file.sync_all().map_err(storage_err)?;
+            // Unique per-operation temp file, exclusively created, so
+            // concurrent identical puts never share a temp path.
+            let mut tmp = PathBuf::new();
+            let mut file: Option<std::fs::File> = None;
+            for _ in 0..64 {
+                let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+                let candidate = self.root().join(format!(
+                    ".tmp-{}-{}-{seq}",
+                    hash.as_str(),
+                    std::process::id()
+                ));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&candidate)
+                {
+                    Ok(f) => {
+                        tmp = candidate;
+                        file = Some(f);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(storage_err(e)),
+                }
             }
-            // Re-verify the temp file bytes before publishing.
-            let written = std::fs::read(&tmp).map_err(storage_err)?;
-            let actual = ContentHash::new(sha256_hex(&written))
-                .map_err(|e| storage_err(format!("temp hash invalid: {e}")))?;
-            if actual != hash {
+            let mut file = match file {
+                Some(f) => f,
+                None => return Err(storage_err("could not create unique temp file")),
+            };
+            let write_result = file.write_all(&put.content).and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(e) = write_result {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(ArtifactStoreError::HashMismatch {
-                    expected: hash.clone(),
-                    actual,
-                });
+                return Err(storage_err(e));
             }
-            if dest.exists() {
-                let _ = std::fs::remove_file(&tmp);
-            } else if let Err(e) = std::fs::rename(&tmp, &dest) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(storage_err(format!("publishing blob failed: {e}")));
+            // Publish without clobbering an already-present blob: hard-link
+            // fails with AlreadyExists if a concurrent put won the race.
+            match std::fs::hard_link(&tmp, &dest) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = std::fs::remove_file(&tmp);
+                    let existing = std::fs::read(&dest).map_err(storage_err)?;
+                    let actual = ContentHash::new(sha256_hex(&existing))
+                        .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
+                    if actual != hash {
+                        return Err(ArtifactStoreError::HashMismatch {
+                            expected: hash.clone(),
+                            actual,
+                        });
+                    }
+                }
+                Err(e) => {
+                    // Filesystems without hard links: rename only if dest absent.
+                    if dest.exists() {
+                        let _ = std::fs::remove_file(&tmp);
+                    } else if let Err(e2) = std::fs::rename(&tmp, &dest) {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(storage_err(format!("publishing blob failed: {e2}: {e}")));
+                    }
+                }
             }
         }
         let grant = ArtifactGrant {
@@ -225,14 +311,23 @@ impl ArtifactStore for LocalArtifactStore {
         auth: &ReadAuthorization,
     ) -> Result<Vec<u8>, ArtifactStoreError> {
         self.own_grant(&artifact.hash, auth)?;
-        let verified = self.verify(artifact).await?;
+        // Single read: verify hash and length over these exact bytes and
+        // return them (no verify-then-reread TOCTOU window).
         let path = self.blob_path(&artifact.hash)?;
         let bytes = std::fs::read(&path).map_err(|_| ArtifactStoreError::NotFound {
             hash: artifact.hash.clone(),
         })?;
-        if bytes.len() as u64 != verified.size_bytes {
+        let actual = ContentHash::new(sha256_hex(&bytes))
+            .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
+        if actual != artifact.hash {
+            return Err(ArtifactStoreError::HashMismatch {
+                expected: artifact.hash.clone(),
+                actual,
+            });
+        }
+        if bytes.len() as u64 != artifact.size_bytes {
             return Err(ArtifactStoreError::SizeMismatch {
-                expected: verified.size_bytes,
+                expected: artifact.size_bytes,
                 actual: bytes.len() as u64,
             });
         }
@@ -361,6 +456,42 @@ mod tests {
             reopened.verify(&artifact_ref).await,
             Err(ArtifactStoreError::HashMismatch { .. })
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn forged_grant_lines_are_rejected_on_load() {
+        let dir = temp_dir("forge");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: b"secret".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project,
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        drop(store);
+        // Raw TSV injection attempt: forge a grant for proj-evil.
+        let forged = format!("proj-evil\t{}\t\tsmoke\n", artifact_ref.hash.as_str());
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("grants.tsv"))
+            .unwrap();
+        f.write_all(forged.as_bytes()).unwrap();
+        drop(f);
+        assert!(LocalArtifactStore::new(&dir).is_err());
+        // Control-character IDs cannot even be constructed.
+        assert!(ProjectId::new("evil\nproj-b".to_string()).is_err());
+        assert!(ProjectId::new("evil\tproj-b".to_string()).is_err());
+        assert!(ProjectId::new("evil\u{0}proj-b".to_string()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

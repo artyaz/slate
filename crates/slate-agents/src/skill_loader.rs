@@ -1,6 +1,6 @@
 //! Pinned skill package validation and an in-memory registry.
 
-use slate_domain::PinnedSkillRef;
+use slate_domain::{ContentHash, PinnedSkillRef};
 use slate_ports::{SkillPackage, SkillRegistry, SkillRegistryError};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -38,9 +38,19 @@ pub fn validate_skill_package(
 
 /// In-memory exact-pin registry: resolution takes an exact `PinnedSkillRef`
 /// and never resolves "latest".
+type SkillKey = (String, String, ContentHash);
+
 #[derive(Clone, Debug, Default)]
 pub struct InMemorySkillRegistry {
-    packages: std::sync::Arc<Mutex<HashMap<String, SkillPackage>>>,
+    packages: std::sync::Arc<Mutex<HashMap<SkillKey, SkillPackage>>>,
+}
+
+fn skill_key(pinned: &PinnedSkillRef) -> SkillKey {
+    (
+        pinned.skill_id.clone(),
+        pinned.version.clone(),
+        pinned.content_hash.clone(),
+    )
 }
 
 impl InMemorySkillRegistry {
@@ -48,12 +58,7 @@ impl InMemorySkillRegistry {
         Self::default()
     }
     pub fn insert(&self, package: SkillPackage) {
-        let key = format!(
-            "{}@{}:{}",
-            package.pinned_ref.skill_id,
-            package.pinned_ref.version,
-            package.pinned_ref.content_hash.as_str()
-        );
+        let key = skill_key(&package.pinned_ref);
         if let Ok(mut map) = self.packages.lock() {
             map.insert(key, package);
         }
@@ -63,23 +68,25 @@ impl InMemorySkillRegistry {
 #[allow(async_fn_in_trait)]
 impl SkillRegistry for InMemorySkillRegistry {
     async fn resolve(&self, pinned: &PinnedSkillRef) -> Result<SkillPackage, SkillRegistryError> {
-        let key = format!(
-            "{}@{}:{}",
-            pinned.skill_id,
-            pinned.version,
-            pinned.content_hash.as_str()
-        );
+        let key = skill_key(pinned);
         let map = self
             .packages
             .lock()
             .map_err(|_| SkillRegistryError::InvalidPackage {
                 reason: "skill registry lock poisoned".to_string(),
             })?;
-        map.get(&key)
+        let package = map
+            .get(&key)
             .cloned()
             .ok_or_else(|| SkillRegistryError::NotFound {
                 pinned_ref: pinned.clone(),
-            })
+            })?;
+        if package.pinned_ref != *pinned {
+            return Err(SkillRegistryError::InvalidPackage {
+                reason: "skill registry pin mismatch".to_string(),
+            });
+        }
+        Ok(package)
     }
 
     async fn list_versions(
@@ -131,6 +138,35 @@ mod tests {
             Err(SkillRegistryError::CapabilityDenied { .. })
         ));
         assert!(validate_skill_package(&pkg, &["publish".to_string()]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn tuple_key_does_not_alias_distinct_pins() {
+        let registry = InMemorySkillRegistry::new();
+        let mut a = package(vec![]);
+        a.pinned_ref = PinnedSkillRef {
+            skill_id: "x@1".to_string(),
+            version: "2".to_string(),
+            content_hash: ContentHash::new("a".repeat(64)).unwrap(),
+        };
+        a.instructions = "A".to_string();
+        let mut b = package(vec![]);
+        b.pinned_ref = PinnedSkillRef {
+            skill_id: "x".to_string(),
+            version: "1@2".to_string(),
+            content_hash: ContentHash::new("a".repeat(64)).unwrap(),
+        };
+        b.instructions = "B".to_string();
+        registry.insert(a.clone());
+        registry.insert(b.clone());
+        assert_eq!(
+            registry.resolve(&a.pinned_ref).await.unwrap().instructions,
+            "A"
+        );
+        assert_eq!(
+            registry.resolve(&b.pinned_ref).await.unwrap().instructions,
+            "B"
+        );
     }
 
     #[test]

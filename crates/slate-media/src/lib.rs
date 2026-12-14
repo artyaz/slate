@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use slate_domain::*;
 use slate_ports::*;
 
-pub use process_config::{ProcessConfig, ProcessConfigError};
+pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -237,5 +237,17 @@ mod tests {
         assert!(ProcessConfig::new("blender", "", 600, 1_000).is_err());
         assert!(ProcessConfig::new("blender", "/bin/x", 0, 1_000).is_err());
         assert!(ProcessConfig::new("blender", "/bin/x", 60, 0).is_err());
+        // Boundary values pass; one past the bound is rejected.
+        assert!(
+            ProcessConfig::new("blender", "/bin/x", MAX_TIMEOUT_SECS, MAX_OUTPUT_BYTES).is_ok()
+        );
+        assert!(matches!(
+            ProcessConfig::new("blender", "/bin/x", MAX_TIMEOUT_SECS + 1, 1_000),
+            Err(ProcessConfigError::TimeoutTooLarge)
+        ));
+        assert!(matches!(
+            ProcessConfig::new("blender", "/bin/x", 60, MAX_OUTPUT_BYTES + 1),
+            Err(ProcessConfigError::OutputCapTooLarge)
+        ));
     }
 }

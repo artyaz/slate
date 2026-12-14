@@ -175,3 +175,46 @@ fn cancellation_token_shares_state() {
     assert!(clone.is_cancelled());
     assert_eq!(token, clone);
 }
+
+#[test]
+fn ids_reject_control_characters_and_revision_overflow_is_error() {
+    for bad in [
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        "a\u{0}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "a\u{7f}b",
+    ] {
+        assert!(
+            matches!(
+                ProjectId::new(bad.to_string()),
+                Err(DomainError::InvalidIdentifier { .. })
+            ),
+            "should reject {bad:?}"
+        );
+        assert!(RunId::new(bad.to_string()).is_err());
+        assert!(RequestKey::new(bad.to_string()).is_err());
+        assert!(SpeakerId::new(bad.to_string()).is_err());
+    }
+    assert!(matches!(
+        Revision::new(u64::MAX).next(),
+        Err(DomainError::RevisionOverflow)
+    ));
+    assert_eq!(Revision::new(41).next().unwrap(), Revision::new(42));
+    // Terminal lifecycle states have no outgoing transitions.
+    for terminal in [RunLifecycle::Succeeded, RunLifecycle::Cancelled] {
+        for next in [
+            RunLifecycle::Active,
+            RunLifecycle::ResumableStop,
+            RunLifecycle::OverageLatched,
+            RunLifecycle::Succeeded,
+            RunLifecycle::Cancelled,
+        ] {
+            assert!(!terminal.can_transition_to(next));
+        }
+    }
+    assert!(RunLifecycle::Active.can_transition_to(RunLifecycle::OverageLatched));
+    assert!(!RunLifecycle::OverageLatched.can_transition_to(RunLifecycle::Active));
+}

@@ -28,6 +28,10 @@ pub enum DomainError {
     EmptyIdentifier {
         field: &'static str,
     },
+    InvalidIdentifier {
+        field: &'static str,
+    },
+    RevisionOverflow,
     InvalidContentHash {
         hash: String,
     },
@@ -72,6 +76,10 @@ impl fmt::Display for DomainError {
             }
             Self::InvalidFps { value } => write!(f, "invalid fps {value}: must be > 0"),
             Self::EmptyIdentifier { field } => write!(f, "empty identifier: {field}"),
+            Self::InvalidIdentifier { field } => {
+                write!(f, "invalid identifier (control characters are forbidden): {field}")
+            }
+            Self::RevisionOverflow => write!(f, "revision overflow at u64::MAX"),
             Self::InvalidContentHash { hash } => {
                 write!(f, "invalid content hash (need 64 lowercase hex): {hash}")
             }
@@ -113,8 +121,11 @@ impl Revision {
     pub fn value(&self) -> u64 {
         self.0
     }
-    pub fn next(&self) -> Self {
-        Self(self.0.saturating_add(1))
+    pub fn next(&self) -> Result<Self, DomainError> {
+        self.0
+            .checked_add(1)
+            .map(Self)
+            .ok_or(DomainError::RevisionOverflow)
     }
 }
 
@@ -267,6 +278,20 @@ impl RunLifecycle {
     }
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Succeeded | Self::Cancelled)
+    }
+    /// Legal lifecycle transitions. `Succeeded` and `Cancelled` are strictly
+    /// terminal. `Active -> {ResumableStop, OverageLatched, Cancelled, Succeeded}`,
+    /// `ResumableStop -> {Active, Cancelled}`, `OverageLatched -> {Cancelled}`.
+    pub fn can_transition_to(self, next: Self) -> bool {
+        match self {
+            Self::Active => matches!(
+                next,
+                Self::ResumableStop | Self::OverageLatched | Self::Cancelled | Self::Succeeded
+            ),
+            Self::ResumableStop => matches!(next, Self::Active | Self::Cancelled),
+            Self::OverageLatched => matches!(next, Self::Cancelled),
+            Self::Succeeded | Self::Cancelled => false,
+        }
     }
 }
 
