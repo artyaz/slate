@@ -2,6 +2,7 @@
   "issueRef": "SLA-35",
   "workType": "implementation",
   "objective": "Implement the artifact store port and in-memory adapter returning verified content hash, size, and reference, per docs/foundations.md section 2.",
+  "baseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
   "relevantContracts": [
     "docs/foundations.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
     "README.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c"

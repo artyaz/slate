@@ -15,7 +15,9 @@ validation (Section 5) is not accepted, however plausible its prose reads.
 ## 1. Lifecycle
 
 1. The orchestrator assembles a `WorkPacket` for one Linear issue, pinned to
-   the base commit the worker branches from.
+   the base commit the worker branches from. That commit is recorded in the
+   required `baseSha` field (Section 2) so return validation can recompute
+   the changed-file set against a fixed diff base (WR-3).
 2. The orchestrator runs pre-dispatch validation (Section 4). Any rejection
    stops dispatch; the packet is fixed and re-validated, never spawned as-is.
 3. The worker works only inside `allowedPaths`, on its issue branch, and
@@ -38,6 +40,7 @@ fails validation instead of being silently ignored.
 | `issueRef` | string | Linear ID matching `^[A-Z][A-Z0-9]{1,9}-[0-9]+$`, e.g. `SLA-35`. |
 | `workType` | string enum | One of `architecture`, `research`, `implementation`, `skill`, `integration`, `evaluation`, `testing`, `documentation`, `creative`. |
 | `objective` | string | Specific outcome, at least 20 characters. Vague objectives are rejected by rule WP-6. |
+| `baseSha` | string | Full 40-hex lowercase commit SHA matching `^[0-9a-f]{40}$`, pinned to the commit from which the worker worktree is created (rule WP-12). This is the fixed diff base for rule WR-3. |
 | `relevantContracts` | string[] | At least 1 entry. Pinned file or document references, format `<repo-relative path>@<full 40-hex commit>` (rule WP-8). |
 | `allowedPaths` | string[] | At least 1 entry. Strict allowlist of writable paths; literal paths only, no wildcards (rules WP-3, WP-4). |
 | `prerequisites` | object[] | Each entry is `{issueRef, status, evidence}` with `status` exactly `resolved` and non-empty `evidence` naming the resolution. May be empty only when the packet declares no blockers. |
@@ -60,6 +63,12 @@ fails validation instead of being silently ignored.
 `relevantContracts` pins a path to a commit so the worker and the orchestrator
 read the same revision. The pin is the treeish the packet was issued against,
 for example `docs/foundations.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c`.
+
+`baseSha` pins the commit from which the worker worktree is created. It is the
+fixed diff base for return validation: because the packet carries it,
+`<packet.baseSha>..<evidence.headSha>` stays defined even if `development`
+advances after dispatch (WR-3). At return, `baseSha` must be an ancestor of
+`headSha`.
 
 ## 3. `ReturnEvidence`
 
@@ -92,9 +101,10 @@ branch.
 
 The orchestrator must reject the packet **before spawning any worker** if any
 rule below fails. The JSON Schema enforces WP-1 to WP-5 and the schema parts
-of WP-4, WP-6, and WP-9 noted in the table; the remaining checks are semantic
-checks the orchestrator applies after schema validation. Both layers are part
-of pre-dispatch validation: passing the schema alone is not dispatchable.
+of WP-4, WP-6, WP-9, and WP-12 noted in the table; the remaining checks are
+semantic checks the orchestrator applies after schema validation. Both layers
+are part of pre-dispatch validation: passing the schema alone is not
+dispatchable.
 
 | Rule | Rejects when | Layer |
 | -- | -- | -- |
@@ -109,6 +119,7 @@ of pre-dispatch validation: passing the schema alone is not dispatchable.
 | WP-9 | Any `prerequisites` entry has a `status` other than `resolved`, an empty `evidence`, or an `issueRef` that does not match the Linear pattern. Unresolved blockers are never dispatched around. | Schema + semantic |
 | WP-10 | Any `acceptanceCriteria`, `verificationChecks`, `relevantContracts`, or `outOfScope` entry is empty or a duplicate of another entry in the same list. | Semantic |
 | WP-11 | `workType` is `skill` but `allowedPaths` contains no directory entry (ending `/`) under which a skill package could be delivered. | Semantic |
+| WP-12 | `baseSha` is missing or is not a full 40-hex lowercase commit SHA, or is not an existing commit in the repository (`git cat-file -e <baseSha>^{commit}`). Without a pinned base commit, WR-3 has no defined diff base if the base branch advances after dispatch. | Schema + semantic |
 
 A rejection names the rule IDs that failed. The orchestrator fixes the packet
 and re-runs the whole validation; it does not spawn a worker on a rejected
@@ -122,7 +133,7 @@ Applied to every `ReturnEvidence`, paired with its packet by `issueRef`:
 | -- | -- |
 | WR-1 | `issueRef` equals the packet `issueRef`; `branch` is non-empty; `headSha` is a full 40-hex SHA and equals the tip of `branch` as recomputed by the orchestrator. |
 | WR-2 | `filesChanged` is non-empty for an `accepted` return, and every entry lies inside `allowedPaths`: the entry equals a file entry, or starts with a directory entry (including its trailing `/`). Wildcard entries in the packet were already rejected by WP-4, so this check needs no glob logic. |
-| WR-3 | The orchestrator recomputes the changed set with `git diff --name-only <base>..<headSha>` and requires it to equal `filesChanged` (as a set). Undisclosed changes are a rejection, not a warning. |
+| WR-3 | The orchestrator recomputes the changed set with `git diff --name-only <packet.baseSha>..<evidence.headSha>` and requires it to equal `filesChanged` (as a set). `packet.baseSha` is the required `baseSha` field pinned at dispatch, so the diff base stays fixed even if `development` advances; `git merge-base --is-ancestor <packet.baseSha> <evidence.headSha>` must also succeed, so `baseSha` is an ancestor of `headSha`. Undisclosed changes are a rejection, not a warning. |
 | WR-4 | Every `checksRun` entry carries a non-empty `command`, an integer `exitCode`, and a non-empty `summary`. For `accepted`, every entry has `exitCode` 0 and every packet `verificationChecks` command is accounted for in `checksRun`. |
 | WR-5 | `acceptanceStatus` is one of `accepted`, `changes-requested`, `blocked`. `accepted` requires WR-2 to WR-4 to pass; a `blocked` return must say what blocks it in the relevant `summary` fields. |
 | WR-6 | If the packet `workType` is `skill`, `skillPackagePath`, `examples`, and `evaluationCases` are all present and non-empty, and `skillPackagePath` lies inside `allowedPaths`. If `workType` is not `skill`, none of the three fields is present. |
@@ -134,9 +145,9 @@ examples pair by `issueRef` (`SLA-35` implementation, `SLA-33` skill).
 
 | File | Expected result |
 | -- | -- |
-| `valid-implementation-packet.json` | Passes schema and WP-1 to WP-11. |
+| `valid-implementation-packet.json` | Passes schema and WP-1 to WP-12. |
 | `valid-implementation-evidence.json` | Passes WR-2 and WR-4 to WR-6 against the implementation packet (the checkable rules for an illustrative return); both `filesChanged` entries are exact allowlisted files. WR-1 branch-tip and WR-3 git-diff recomputation apply to real returns only. |
-| `valid-skill-packet.json` | Passes schema and WP-1 to WP-11, including WP-11 (directory allowlist entry for the package). |
+| `valid-skill-packet.json` | Passes schema and WP-1 to WP-12, including WP-11 (directory allowlist entry for the package). |
 | `valid-skill-evidence.json` | Passes WR-2 and WR-4 to WR-6 against the skill packet (same WR-1 and WR-3 caveat as above); carries `skillPackagePath`, `examples`, and `evaluationCases` as WR-6 requires. Case IDs mirror `docs/foundations.md` §4. |
 | `invalid-ambiguous-scope.json` | **Rejected before dispatch.** Fails WP-4 (`allowedPaths: ["**"]` is a wildcard root), WP-6 (`objective` is the generic 15-character phrase `Improve things.` and `outOfScope` is empty). |
 | `invalid-missing-acceptance.json` | **Rejected before dispatch.** Fails WP-1 and WP-5: the required `acceptanceCriteria` field is absent. Every other field is valid, so this is the only defect. |
@@ -157,29 +168,81 @@ python3 -m json.tool docs/specs/examples/work-packet/invalid-ambiguous-scope.jso
 python3 -m json.tool docs/specs/examples/work-packet/invalid-missing-acceptance.json > /dev/null
 ```
 
-Schema and semantic check, where a `jsonschema` library is available:
+Schema and semantic check, where a `jsonschema` library is available.
+Schema validation (`Draft202012Validator`) enforces WP-1 to WP-5 and the
+shape parts of WP-4, WP-6, WP-9, and WP-12. Semantic validation then applies
+WP-6 to WP-12, which no schema can fully express: generic objectives (WP-6),
+path hygiene (WP-4, WP-7), pinned `relevantContracts` paths that exist at the
+pinned commit (WP-8), unresolved prerequisites (WP-9), empty or duplicate
+list entries (WP-10), the skill directory allowlist entry (WP-11), and
+`baseSha` format and existence as a commit (WP-12). A packet is dispatchable
+only when both layers pass.
 
 ```sh
 python3 - <<'PY'
-import json
+import json, re, subprocess
 from jsonschema import Draft202012Validator
+
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+ISSUE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-[0-9]+$")
+GENERIC = {"improve things.", "fix the code.", "make it better."}
+
+def in_git(*args):
+    return subprocess.run(["git", *args], capture_output=True).returncode == 0
+
+def semantic_errors(p):
+    errs = []
+    objective = p.get("objective", "")
+    if len(objective) < 20 or objective.strip().lower() in GENERIC or not p.get("outOfScope"):
+        errs.append("WP-6")
+    allowed = p.get("allowedPaths") or []
+    if len(allowed) != len(set(allowed)):
+        errs.append("WP-7")
+    for path in allowed:
+        segments = path.split("/")
+        if "*" in path or path in {".", "./", "/", "**", "*"} or path.startswith("/"):
+            errs.append("WP-4")
+        if (not path or any(c.isspace() for c in path) or "//" in path
+                or ".." in segments or "." in segments):
+            errs.append("WP-7")
+    for ref in p.get("relevantContracts") or []:
+        m = re.match(r"^(.+)@([0-9a-f]{40})$", ref)
+        if not m or not in_git("cat-file", "-e", f"{m.group(2)}:{m.group(1)}"):
+            errs.append("WP-8")
+    for pre in p.get("prerequisites") or []:
+        if (pre.get("status") != "resolved" or not (pre.get("evidence") or "").strip()
+                or not ISSUE.match(pre.get("issueRef", ""))):
+            errs.append("WP-9")
+    for field in ("acceptanceCriteria", "verificationChecks", "relevantContracts", "outOfScope"):
+        entries = p.get(field) or []
+        if any(not e.strip() for e in entries) or len(entries) != len(set(entries)):
+            errs.append("WP-10")
+    if p.get("workType") == "skill" and not any(a.endswith("/") for a in allowed):
+        errs.append("WP-11")
+    base_sha = p.get("baseSha", "")
+    if not SHA40.match(base_sha) or not in_git("cat-file", "-e", f"{base_sha}^{{commit}}"):
+        errs.append("WP-12")
+    return sorted(set(errs))
 
 base = "docs/specs/examples/work-packet"
 schema = json.load(open(f"{base}/work-packet.v1.schema.json"))
 validator = Draft202012Validator(schema)
 for name in ("valid-implementation-packet", "valid-skill-packet"):
-    errors = list(validator.iter_errors(json.load(open(f"{base}/{name}.json"))))
-    assert not errors, (name, errors)
+    packet = json.load(open(f"{base}/{name}.json"))
+    schema_errors = list(validator.iter_errors(packet))
+    assert not schema_errors, (name, schema_errors)
+    assert not semantic_errors(packet), (name, semantic_errors(packet))
 for name in ("invalid-ambiguous-scope", "invalid-missing-acceptance"):
-    errors = list(validator.iter_errors(json.load(open(f"{base}/{name}.json"))))
-    assert errors, name  # must fail pre-dispatch validation
+    packet = json.load(open(f"{base}/{name}.json"))
+    rejected = list(validator.iter_errors(packet)) or semantic_errors(packet)
+    assert rejected, name  # must fail pre-dispatch validation
 print("work-packet examples behave as documented")
 PY
 ```
 
 Note that `invalid-ambiguous-scope.json` also fails WP-6, which no schema can
-fully express: the orchestrator applies WP-1 to WP-11 together, as Section 4
-states.
+fully express: the orchestrator applies the schema layer and the semantic
+layer (WP-1 to WP-12 together), as Section 4 states.
 
 ## 8. Versioning
 

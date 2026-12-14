@@ -2,6 +2,7 @@
   "issueRef": "SLA-33",
   "workType": "skill",
   "objective": "Author the portable creative-director skill package v1: data-only instructions, story and explainer examples, and the three evaluation cases from docs/foundations.md section 4.",
+  "baseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
   "relevantContracts": [
     "docs/foundations.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
     "README.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c"

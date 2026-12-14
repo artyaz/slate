@@ -1,13 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "WorkPacket v1",
-  "description": "Handoff contract from the Development Orchestrator to a development worker (SLA-30). Semantic rules WP-6 to WP-11 in docs/specs/work-packet.md apply in addition to this schema.",
+  "description": "Handoff contract from the Development Orchestrator to a development worker (SLA-30). Semantic rules WP-6 to WP-12 in docs/specs/work-packet.md apply in addition to this schema.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "issueRef",
     "workType",
     "objective",
+    "baseSha",
     "relevantContracts",
     "allowedPaths",
     "prerequisites",
@@ -37,6 +38,10 @@
     "objective": {
       "type": "string",
       "minLength": 20
+    },
+    "baseSha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
     },
     "relevantContracts": {
       "type": "array",
