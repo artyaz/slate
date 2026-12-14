@@ -121,7 +121,7 @@ That is what makes offline recovery tests possible. See
 then dispatches in exactly this order: atomically claims dispatch for
 the `RequestKey` (`try_claim_dispatch`: exactly one delivery or
 recovering worker wins, in phase `Preparing`), records attempt intent
-durably (`record_attempt`), reserves spend keyed by that `attempt_id`
+durably (`record_attempt(&lease, ..)`), reserves spend keyed by that `attempt_id`
 (`reserve_spend`), atomically marks the claim `Dispatched`
 (`mark_dispatched`, which verifies an active reservation for the
 attempt) immediately before the external adapter call (a
@@ -130,15 +130,21 @@ still-`Preparing` claim can be released with
 with no reconciliation), validates the result with domain rules, and
 commits the checkpoint with optimistic concurrency. Both
 `try_claim_dispatch` and `mark_dispatched` are gated by the run
-lifecycle inside `RunStore`: the claim verifies, using its `run_id`
-argument for the run owning the key, and `mark_dispatched` re-verifies,
-using `lease.run_id`, that the owning `RunRecord` is
+lifecycle inside `RunStore`: the claim verifies, using
+`ownership.run_id` for the run owning the key, and `mark_dispatched` re-verifies,
+using `lease.ownership.run_id`, that the owning `RunRecord` is
 `RunLifecycle::Active`. A run that is `Succeeded`, `Cancelled`,
 `ResumableStop`, or `OverageLatched` fails closed at claim time and
 again at dispatch time with
 `RunStoreError::RunNotDispatchable { run_id, state }` — no claim is
 granted to a terminal, paused, or cancelled run, and no adapter call
-follows a failed dispatch gate. On success the holder records the
+follows a failed dispatch gate. That gate is atomic only against
+already-committed lifecycle state: a cancellation committed after
+`mark_dispatched` races the remote call, a database commit is never
+atomic with a remote HTTP/provider call, and neither the request's
+run-scoped `CancellationToken`, nor future drop, nor a timeout
+establishes that remote work was cancelled — such attempts record
+`UnknownOutcome` and reconcile before resubmission. On success the holder records the
 outcome with verified `output_artifacts`, which the store persists
 durably on the `AttemptRecord` atomically with the `Succeeded`
 transition; a crash between that update and `commit_checkpoint`
@@ -166,12 +172,15 @@ Dispatch claims sit in the same store: one row per `RequestKey` under a unique
 constraint (including its `ClaimPhase`), won by exactly one caller through a
 transactional compare-and-swap, so concurrent deliveries and concurrent recovery
 cannot both dispatch paid work. The dispatch sequence is identical in
-both documents: `try_claim_dispatch` (`Preparing`) -> `record_attempt`
+both documents: `try_claim_dispatch` (`Preparing`, with the immutable
+`RequestOwnership` binding the key to its first claimant's
+`(run_id, stage, subject, input_revision)`; a different identity fails
+with `KeyOwnershipMismatch` before any claim outcome) -> `record_attempt(&lease, ..)`
 (durable attempt intent) -> `reserve_spend` (keyed by `attempt_id`) ->
 `mark_dispatched` (verifies an active reservation) -> external adapter
 call. `try_claim_dispatch` and `mark_dispatched` each atomically
-verify inside the store that the owning run (`run_id` argument at
-claim time, `lease.run_id` at dispatch time) is
+verify inside the store that the owning run (`ownership.run_id` at
+claim time, `lease.ownership.run_id` at dispatch time) is
 `RunLifecycle::Active`, failing closed with
 `RunStoreError::RunNotDispatchable { run_id, state }` for `Succeeded`,
 `Cancelled`, `ResumableStop`, or `OverageLatched` runs.
@@ -186,7 +195,11 @@ persisted on the `AttemptRecord` atomically with the `Succeeded`
 transition and returned on `DispatchClaim::AlreadyCompleted`, so
 recovery finishes `commit_checkpoint` from the durable refs.
 Spend reservations are keyed per
-`AttemptId` (each retry reserves fresh; `mark_dispatched` requires an active
+`AttemptId` under both `UNIQUE(attempt_id)` and
+`UNIQUE(reservation_id)` — a reservation id owned by another attempt
+fails with `ReservationConflict`, so retry spend never aliases a
+prior attempt (each retry reserves fresh under its own ids;
+`mark_dispatched` requires an active
 reservation for the attempt), unknown outcomes are resolved durably through
 `reconcile_unknown_attempt`, and spend settlement is an idempotent transition
 by `ReservationId` whose only terminal states are `Settled` and `Released`
