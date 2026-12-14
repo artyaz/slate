@@ -164,6 +164,14 @@ pub struct ShotValidationLimits {
     pub max_channels: usize,
     pub max_asset_manifest: usize,
     pub max_duration_seconds: u32,
+    /// Raw JSON byte ceiling, checked before any parsing allocation.
+    pub max_json_bytes: usize,
+    /// JSON nesting depth ceiling, checked during parsing.
+    pub max_json_depth: usize,
+    /// Total JSON values (elements, including object keys) ceiling.
+    pub max_json_elements: usize,
+    /// Decoded JSON string byte ceiling, checked during parsing.
+    pub max_string_bytes: usize,
 }
 impl Default for ShotValidationLimits {
     fn default() -> Self {
@@ -175,6 +183,10 @@ impl Default for ShotValidationLimits {
             max_channels: 256,
             max_asset_manifest: 256,
             max_duration_seconds: 300,
+            max_json_bytes: 2 * 1024 * 1024,
+            max_json_depth: 32,
+            max_json_elements: 100_000,
+            max_string_bytes: 65_536,
         }
     }
 }
@@ -814,9 +826,12 @@ pub fn validate_shot(
             "set endFrame greater than startFrame in the half-open [startFrame, endFrame) interval",
         ));
     }
-    let frame_count = u64::try_from(interval.end_frame - interval.start_frame).unwrap_or(0);
+    // Overflow-safe subtraction in i128: MIN..MAX frames cannot overflow,
+    // and any span above the ceiling is reported, never wrapped/clamped.
+    let frame_count_i128 = i128::from(interval.end_frame) - i128::from(interval.start_frame);
+    let frame_count = u128::try_from(frame_count_i128).unwrap_or(u128::MAX);
     let max_frames = u64::from(doc.fps.max(0) as u32) * u64::from(limits.max_duration_seconds);
-    if frame_count > max_frames {
+    if frame_count > u128::from(max_frames) {
         return Err(diag(
             doc,
             "frameInterval",
@@ -1481,6 +1496,45 @@ fn validate_geometry_materials_lights(doc: &ShotDocument) -> Result<(), ShotDiag
                 "replace non-finite light coordinates with finite values",
             ));
         }
+        if light
+            .location
+            .iter()
+            .any(|v| !(-1000.0..=1000.0).contains(v))
+        {
+            return Err(diag(
+                doc,
+                format!("lights[{i}].location"),
+                ShotErrorCode::SchemaInvalid,
+                format!(
+                    "light location {:?} must have components in [-1000, 1000]",
+                    light.location
+                ),
+                "bring every light location component into [-1000, 1000]",
+            ));
+        }
+        if let Some(rotation) = &light.rotation_euler_deg {
+            if !finite_vec3(rotation) {
+                return Err(diag(
+                    doc,
+                    format!("lights[{i}].rotationEulerDeg"),
+                    ShotErrorCode::NonFiniteValue,
+                    "light rotationEulerDeg must be finite",
+                    "replace non-finite light rotation components with finite values",
+                ));
+            }
+            if rotation.iter().any(|v| !(-360.0..=360.0).contains(v)) {
+                return Err(diag(
+                    doc,
+                    format!("lights[{i}].rotationEulerDeg"),
+                    ShotErrorCode::SchemaInvalid,
+                    format!(
+                        "light rotationEulerDeg {:?} must have components in [-360, 360]",
+                        rotation
+                    ),
+                    "bring every light rotation component into [-360, 360] degrees",
+                ));
+            }
+        }
         match light.kind {
             LightKind::Point => {
                 if light.rotation_euler_deg.is_some() {
@@ -1625,6 +1679,80 @@ fn validate_camera_resolution(doc: &ShotDocument) -> Result<(), ShotDiagnostic> 
                 ShotErrorCode::SchemaInvalid,
                 format!("rigRef must be a pinned reference, got {rig_ref}"),
                 "use a pinned rig reference such as camera:vertical-9x16@1",
+            ));
+        }
+    }
+    // Aim vectors: finite first (NON_FINITE_VALUE), then v1 ranges. These
+    // run before the target-xor-rotation shape check so a non-finite aim
+    // is always reported as NON_FINITE_VALUE.
+    if !finite_vec3(&camera.location) {
+        return Err(diag(
+            doc,
+            "camera.location",
+            ShotErrorCode::NonFiniteValue,
+            "camera location must be finite",
+            "replace non-finite camera location components with finite values",
+        ));
+    }
+    if camera
+        .location
+        .iter()
+        .any(|v| !(-1000.0..=1000.0).contains(v))
+    {
+        return Err(diag(
+            doc,
+            "camera.location",
+            ShotErrorCode::InvalidCamera,
+            format!(
+                "camera location {:?} must have components in [-1000, 1000]",
+                camera.location
+            ),
+            "bring every camera location component into [-1000, 1000]",
+        ));
+    }
+    if let Some(target) = &camera.target {
+        if !finite_vec3(target) {
+            return Err(diag(
+                doc,
+                "camera.target",
+                ShotErrorCode::NonFiniteValue,
+                "camera target must be finite",
+                "replace non-finite camera target components with finite values",
+            ));
+        }
+        if target.iter().any(|v| !(-1000.0..=1000.0).contains(v)) {
+            return Err(diag(
+                doc,
+                "camera.target",
+                ShotErrorCode::InvalidCamera,
+                format!(
+                    "camera target {:?} must have components in [-1000, 1000]",
+                    target
+                ),
+                "bring every camera target component into [-1000, 1000]",
+            ));
+        }
+    }
+    if let Some(rotation) = &camera.rotation_euler_deg {
+        if !finite_vec3(rotation) {
+            return Err(diag(
+                doc,
+                "camera.rotationEulerDeg",
+                ShotErrorCode::NonFiniteValue,
+                "camera rotationEulerDeg must be finite",
+                "replace non-finite camera rotation components with finite values",
+            ));
+        }
+        if rotation.iter().any(|v| !(-360.0..=360.0).contains(v)) {
+            return Err(diag(
+                doc,
+                "camera.rotationEulerDeg",
+                ShotErrorCode::InvalidCamera,
+                format!(
+                    "camera rotationEulerDeg {:?} must have components in [-360, 360]",
+                    rotation
+                ),
+                "bring every camera rotation component into [-360, 360] degrees",
             ));
         }
     }
@@ -1775,4 +1903,160 @@ fn validate_transforms(doc: &ShotDocument) -> Result<(), ShotDiagnostic> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_doc() -> ShotDocument {
+        ShotDocument {
+            schema: "slate.shot.v1".to_string(),
+            schema_version: 1,
+            title: None,
+            shot_id: "shot:1".to_string(),
+            short_ref: "short:last-drop@1".to_string(),
+            project_ref: "proj:last-drop-world@1".to_string(),
+            set_ref: "set:workshop-chute@1".to_string(),
+            fps: 24,
+            frame_interval: FrameInterval {
+                start_frame: 0,
+                end_frame: 120,
+            },
+            resolution: Resolution {
+                width_px: 1080,
+                height_px: 1920,
+            },
+            coordinate_system: CoordinateSystem::default(),
+            asset_manifest: vec![AssetDeclaration {
+                asset_ref: "bead@3".to_string(),
+                revision: 3,
+            }],
+            materials: vec![MaterialDef {
+                material_id: "mat:amber".to_string(),
+                material_type: "principled-pbr".to_string(),
+                base_color_hex: "#E89B2D".to_string(),
+                roughness: 0.45,
+                metallic: 0.3,
+                emissive_hex: None,
+                emissive_strength: None,
+            }],
+            nodes: vec![SceneNode {
+                node_id: "node:bead".to_string(),
+                asset_ref: Some("bead@3".to_string()),
+                geometry: Some(GeometryDef::Sphere { radius: 0.1 }),
+                material_ref: Some("mat:amber".to_string()),
+                parent_node_id: None,
+                transform: Transform3D {
+                    location: [0.0, 0.0, 0.0],
+                    rotation_euler_deg: [0.0, 0.0, 0.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+            }],
+            lights: vec![LightDef {
+                light_id: "light:key".to_string(),
+                kind: LightKind::Point,
+                kind_name: "point".to_string(),
+                location: [1.0, 0.0, 0.0],
+                rotation_euler_deg: None,
+                color_hex: "#FFFFFF".to_string(),
+                energy: 1.0,
+                cast_shadow: false,
+                angle_deg: None,
+                spot_size_deg: None,
+                spot_blend: None,
+                size: None,
+            }],
+            camera: CameraDef {
+                camera_id: "camera:shot".to_string(),
+                rig_ref: None,
+                location: [0.0, -3.0, 0.0],
+                target: Some([0.0, 0.0, 0.0]),
+                rotation_euler_deg: None,
+                lens_mm: 35.0,
+                sensor_width_mm: 36.0,
+                clip_start: 0.1,
+                clip_end: 100.0,
+                movement: "locked-off".to_string(),
+            },
+            channels: vec![],
+        }
+    }
+
+    fn expect(doc: &ShotDocument, field: &str, code: ShotErrorCode) {
+        let err = validate_shot(doc, "", &[], &ShotValidationLimits::default())
+            .expect_err("mutated doc must be rejected");
+        assert_eq!(err.field, field, "{err}");
+        assert_eq!(err.code, code, "{err}");
+    }
+
+    #[test]
+    fn valid_minimal_doc_passes() {
+        validate_shot(&valid_doc(), "", &[], &ShotValidationLimits::default()).unwrap();
+    }
+
+    #[test]
+    fn extreme_frame_interval_is_duration_out_of_range_not_overflow() {
+        let mut doc = valid_doc();
+        doc.frame_interval = FrameInterval {
+            start_frame: i64::MIN,
+            end_frame: i64::MAX,
+        };
+        expect(&doc, "frameInterval", ShotErrorCode::DurationOutOfRange);
+    }
+
+    #[test]
+    fn light_location_and_rotation_bounds() {
+        let mut doc = valid_doc();
+        doc.lights[0].location = [1001.0, 0.0, 0.0];
+        expect(&doc, "lights[0].location", ShotErrorCode::SchemaInvalid);
+
+        let mut doc = valid_doc();
+        doc.lights[0].kind = LightKind::Sun;
+        doc.lights[0].kind_name = "sun".to_string();
+        doc.lights[0].rotation_euler_deg = Some([0.0, 0.0, 361.0]);
+        expect(
+            &doc,
+            "lights[0].rotationEulerDeg",
+            ShotErrorCode::SchemaInvalid,
+        );
+    }
+
+    #[test]
+    fn camera_aim_vectors_must_be_finite_and_in_range() {
+        let mut doc = valid_doc();
+        doc.camera.target = Some([f64::NAN, 0.0, 1.0]);
+        expect(&doc, "camera.target", ShotErrorCode::NonFiniteValue);
+
+        let mut doc = valid_doc();
+        doc.camera.target = None;
+        doc.camera.rotation_euler_deg = Some([0.0, f64::INFINITY, 0.0]);
+        expect(
+            &doc,
+            "camera.rotationEulerDeg",
+            ShotErrorCode::NonFiniteValue,
+        );
+
+        let mut doc = valid_doc();
+        doc.camera.location = [1001.0, 0.0, 0.0];
+        expect(&doc, "camera.location", ShotErrorCode::InvalidCamera);
+
+        let mut doc = valid_doc();
+        doc.camera.target = Some([0.0, 1001.0, 0.0]);
+        expect(&doc, "camera.target", ShotErrorCode::InvalidCamera);
+
+        let mut doc = valid_doc();
+        doc.camera.target = None;
+        doc.camera.rotation_euler_deg = Some([0.0, 0.0, 361.0]);
+        expect(
+            &doc,
+            "camera.rotationEulerDeg",
+            ShotErrorCode::InvalidCamera,
+        );
+
+        // target equal to location is still rejected after range checks.
+        let mut doc = valid_doc();
+        doc.camera.target = Some(doc.camera.location);
+        expect(&doc, "camera.target", ShotErrorCode::InvalidCamera);
+    }
 }

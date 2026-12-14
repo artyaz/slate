@@ -6,7 +6,8 @@
 use slate_domain::*;
 use slate_ports::{CameraSpec, FrameManifest, RenderDiagnostic, RenderRequest, ValidatedScene};
 use slate_workflow::{
-    parse_shot_json, validate_shot_json, SceneRenderer, ShotGateError, ValidatingShotRenderer,
+    parse_shot_json, render_request_from_doc, validate_shot_json, SceneRenderer, ShotGateError,
+    ValidatingShotRenderer,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -76,6 +77,49 @@ fn make_request() -> RenderRequest {
     }
 }
 
+type RequestMutation = Box<dyn Fn(&mut RenderRequest)>;
+
+fn dummy_assets(count: usize) -> Vec<ArtifactRef> {
+    (0..count)
+        .map(|i| ArtifactRef {
+            hash: ContentHash::new(format!("{i:064x}")).expect("hash"),
+            size_bytes: 1,
+            media_type: "application/octet-stream".to_string(),
+            producing_stage: StageId::new("test".to_string()).expect("stage"),
+        })
+        .collect()
+}
+
+fn make_request_for_doc(doc: &ShotDocument) -> RenderRequest {
+    render_request_from_doc(
+        doc,
+        RequestKey::new("req-shot-validation-1".to_string()).expect("request key"),
+        RunId::new("run-shot-validation".to_string()).expect("run id"),
+        60,
+        CancellationToken::new(),
+        dummy_assets(doc.asset_manifest.len()),
+    )
+    .expect("request derives from doc")
+}
+
+fn make_request_for_raw(raw: &str) -> RenderRequest {
+    // Semantically invalid raws are rejected at the parse/validation
+    // stage, before any request matching, so the generic fallback
+    // suffices when no request can be derived from the parsed doc.
+    match parse_shot_json(raw) {
+        Ok(doc) => render_request_from_doc(
+            &doc,
+            RequestKey::new("req-shot-validation-1".to_string()).expect("request key"),
+            RunId::new("run-shot-validation".to_string()).expect("run id"),
+            60,
+            CancellationToken::new(),
+            dummy_assets(doc.asset_manifest.len()),
+        )
+        .unwrap_or_else(|_| make_request()),
+        Err(_) => make_request(),
+    }
+}
+
 fn node_index(raw: &str, node_id: &str) -> usize {
     let needle = format!("\"nodeId\": \"{node_id}\"");
     let at = raw.find(&needle).expect("node present in fixture");
@@ -90,7 +134,7 @@ async fn expect_gate_rejection(
 ) -> ShotDiagnostic {
     let before = gate.inner().calls.load(Ordering::SeqCst);
     let err = gate
-        .validate_and_render(raw, project_ref, permitted, make_request())
+        .validate_and_render(raw, project_ref, permitted, make_request_for_raw(raw))
         .await
         .expect_err("invalid shot must be rejected before rendering");
     let diagnostic = match err {
@@ -140,7 +184,7 @@ async fn valid_benchmark_shots_pass_and_render_once_each() {
         let calls = Arc::clone(&counter.calls);
         let gate = ValidatingShotRenderer::new(counter);
         let manifest = gate
-            .validate_and_render(&raw, PROJECT_REF, &permitted, make_request())
+            .validate_and_render(&raw, PROJECT_REF, &permitted, make_request_for_raw(&raw))
             .await
             .expect("valid shot must reach the renderer");
         assert_eq!(manifest.renderer_version, "counting-mock");
@@ -476,4 +520,270 @@ async fn bad_transform_and_keyframe_domains_fail_before_renderer() {
     }
 
     assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mismatched_render_request_is_rejected_before_renderer() {
+    let raw = fixture("valid-shot-01-opening.json");
+    let permitted = permitted_for(&raw);
+    let doc = validate_shot_json(
+        &raw,
+        PROJECT_REF,
+        &permitted,
+        &ShotValidationLimits::default(),
+    )
+    .expect("benchmark shot must validate");
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+
+    // A request derived from the doc renders exactly once.
+    gate.validate_doc_and_render(&doc, PROJECT_REF, &permitted, make_request_for_doc(&doc))
+        .await
+        .expect("derived request must reach the renderer");
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 1);
+
+    let mutations: Vec<(&str, RequestMutation)> = vec![
+        (
+            "renderRequest.scene.sceneId",
+            Box::new(|r| r.scene.scene_id = "shot:999".to_string()),
+        ),
+        (
+            "renderRequest.frameRange",
+            Box::new(|r| r.frame_range = FrameRange::new(0, 121).expect("range")),
+        ),
+        (
+            "renderRequest.fps",
+            Box::new(|r| r.fps = Fps::new(30).expect("fps")),
+        ),
+        ("renderRequest.width", Box::new(|r| r.width += 1)),
+        ("renderRequest.height", Box::new(|r| r.height += 1)),
+        (
+            "renderRequest.camera.position",
+            Box::new(|r| r.camera.position[0] += 1.0),
+        ),
+        (
+            "renderRequest.camera.lookAt",
+            Box::new(|r| r.camera.look_at[2] += 1.0),
+        ),
+        (
+            "renderRequest.camera.lensMm",
+            Box::new(|r| r.camera.lens_mm += 1.0),
+        ),
+        (
+            "renderRequest.camera.aspect",
+            Box::new(|r| r.camera.aspect = "16:9".to_string()),
+        ),
+        (
+            "renderRequest.scene.objects[0].position",
+            Box::new(|r| r.scene.objects[0].position[0] += 1.0),
+        ),
+        (
+            "renderRequest.scene.objects[0].objectId",
+            Box::new(|r| r.scene.objects[0].object_id = "node:other".to_string()),
+        ),
+        (
+            "renderRequest.assets",
+            Box::new(|r| {
+                r.assets.pop();
+            }),
+        ),
+        (
+            "renderRequest.scene.lightingAnchor",
+            Box::new(|r| r.scene.lighting_anchor = "light:missing".to_string()),
+        ),
+    ];
+    let mismatch_gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    for (field, mutate) in mutations {
+        let mut request = make_request_for_doc(&doc);
+        mutate(&mut request);
+        let err = mismatch_gate
+            .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request)
+            .await
+            .expect_err("mismatched request must be rejected");
+        match err {
+            ShotGateError::Diagnostic(d) => {
+                assert_eq!(d.field, field, "{d}");
+            }
+            other => panic!("expected diagnostic for {field}, got {other:?}"),
+        }
+        assert_eq!(
+            mismatch_gate.inner().calls.load(Ordering::SeqCst),
+            0,
+            "renderer must not run for mismatched {field}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn overflow_and_out_of_bounds_mutations_fail_before_renderer() {
+    let raw = fixture("valid-shot-01-opening.json");
+    let permitted = permitted_for(&raw);
+    let base = parse_shot_json(&raw).expect("valid shot parses");
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    let request = || make_request_for_doc(&base);
+
+    // i64::MIN..i64::MAX interval: overflow-safe duration rejection.
+    let mut doc = base.clone();
+    doc.frame_interval = FrameInterval {
+        start_frame: i64::MIN,
+        end_frame: i64::MAX,
+    };
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .await
+        .expect_err("extreme interval must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => assert_diagnostic(
+            &d,
+            "shot:1",
+            "frameInterval",
+            ShotErrorCode::DurationOutOfRange,
+        ),
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+
+    // Point light location beyond the v1 bound.
+    let mut doc = base.clone();
+    doc.lights[0].location = [1001.0, 0.0, 0.0];
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .await
+        .expect_err("light location out of range must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => assert_diagnostic(
+            &d,
+            "shot:1",
+            "lights[0].location",
+            ShotErrorCode::SchemaInvalid,
+        ),
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+
+    // Sun light aim rotation beyond [-360, 360].
+    let mut doc = base.clone();
+    doc.lights[0].kind = LightKind::Sun;
+    doc.lights[0].kind_name = "sun".to_string();
+    doc.lights[0].rotation_euler_deg = Some([0.0, 0.0, 361.0]);
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .await
+        .expect_err("sun rotation out of range must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => assert_diagnostic(
+            &d,
+            "shot:1",
+            "lights[0].rotationEulerDeg",
+            ShotErrorCode::SchemaInvalid,
+        ),
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+
+    // Non-finite camera target.
+    let mut doc = base.clone();
+    doc.camera.target = Some([f64::NAN, 0.0, 1.0]);
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .await
+        .expect_err("NaN camera target must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => {
+            assert_diagnostic(&d, "shot:1", "camera.target", ShotErrorCode::NonFiniteValue)
+        }
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+
+    // Non-finite camera rotation aim.
+    let mut doc = base.clone();
+    doc.camera.target = None;
+    doc.camera.rotation_euler_deg = Some([0.0, f64::INFINITY, 0.0]);
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .await
+        .expect_err("infinite camera rotation must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => assert_diagnostic(
+            &d,
+            "shot:1",
+            "camera.rotationEulerDeg",
+            ShotErrorCode::NonFiniteValue,
+        ),
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn integer_overflow_json_fails_before_renderer() {
+    let raw = fixture("valid-shot-01-opening.json");
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    let overflow = raw.replacen("\"endFrame\": 120", "\"endFrame\": 9223372036854775808", 1);
+    assert_ne!(overflow, raw);
+    let diagnostic = expect_gate_rejection(&gate, &overflow, PROJECT_REF, &[]).await;
+    assert_diagnostic(
+        &diagnostic,
+        "shot:1",
+        "frameInterval.endFrame",
+        ShotErrorCode::InvalidJson,
+    );
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn oversized_and_deep_json_fail_before_renderer() {
+    let raw = fixture("valid-shot-01-opening.json");
+    let permitted = permitted_for(&raw);
+
+    // Default byte ceiling: trailing padding alone pushes raw past 2 MiB.
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    let oversized = format!("{raw}{}", " ".repeat(2 * 1024 * 1024));
+    let diagnostic = expect_gate_rejection(&gate, &oversized, PROJECT_REF, &permitted).await;
+    assert_eq!(
+        diagnostic.code,
+        ShotErrorCode::ResourceLimitExceeded,
+        "{diagnostic}"
+    );
+    assert_eq!(diagnostic.field, "$", "{diagnostic}");
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 0);
+
+    // Configured byte ceiling via gate limits.
+    let small_gate = ValidatingShotRenderer::with_limits(
+        CountingRenderer::default(),
+        ShotValidationLimits {
+            max_json_bytes: 1024,
+            ..ShotValidationLimits::default()
+        },
+    );
+    let diagnostic = expect_gate_rejection(&small_gate, &raw, PROJECT_REF, &permitted).await;
+    assert_eq!(
+        diagnostic.code,
+        ShotErrorCode::ResourceLimitExceeded,
+        "{diagnostic}"
+    );
+    assert_eq!(small_gate.inner().calls.load(Ordering::SeqCst), 0);
+
+    // Deep nesting past the default depth of 32.
+    let deep = format!("{}x{}", "[".repeat(100), "]".repeat(100));
+    let diagnostic = expect_gate_rejection(&gate, &deep, PROJECT_REF, &permitted).await;
+    assert_eq!(
+        diagnostic.code,
+        ShotErrorCode::ResourceLimitExceeded,
+        "{diagnostic}"
+    );
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 0);
+
+    // Configured string ceiling, enforced during parsing.
+    let string_gate = ValidatingShotRenderer::with_limits(
+        CountingRenderer::default(),
+        ShotValidationLimits {
+            max_string_bytes: 4,
+            ..ShotValidationLimits::default()
+        },
+    );
+    let diagnostic = expect_gate_rejection(&string_gate, &raw, PROJECT_REF, &permitted).await;
+    assert_eq!(
+        diagnostic.code,
+        ShotErrorCode::ResourceLimitExceeded,
+        "{diagnostic}"
+    );
+    assert_eq!(string_gate.inner().calls.load(Ordering::SeqCst), 0);
 }

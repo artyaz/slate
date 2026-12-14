@@ -11,7 +11,10 @@
 //! [`ShotDiagnostic`] naming the exact shot and field to repair.
 
 use slate_domain::*;
-use slate_ports::{FrameManifest, RenderDiagnostic, RenderRequest, Renderer};
+use slate_ports::{
+    CameraSpec, FrameManifest, RenderDiagnostic, RenderRequest, Renderer, SceneObject,
+    ValidatedScene,
+};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -153,8 +156,446 @@ impl<R: SceneRenderer> ValidatingShotRenderer<R> {
         request: RenderRequest,
     ) -> Result<FrameManifest, ShotGateError> {
         validate_shot(doc, expected_project_ref, permitted_assets, &self.limits)?;
+        // Never forward a caller-supplied request blindly: every
+        // render-affecting field must match the validated document.
+        validate_render_request_matches_doc(doc, &request)?;
         Ok(self.inner.render_scene(request).await?)
     }
+}
+
+/// Build the render-affecting part of a [`RenderRequest`] directly from a
+/// validated [`ShotDocument`], so callers never hand-assemble scene, camera,
+/// frame, fps, resolution, or asset fields that could drift from the shot.
+/// `assets` are the resolved artifact refs in `asset_manifest` order (one
+/// per manifest entry); `request_key`, `run_id`, `timeout_secs`, and
+/// `cancellation` are the envelope the document does not carry.
+pub fn render_request_from_doc(
+    doc: &ShotDocument,
+    request_key: RequestKey,
+    run_id: RunId,
+    timeout_secs: u64,
+    cancellation: CancellationToken,
+    assets: Vec<ArtifactRef>,
+) -> Result<RenderRequest, ShotDiagnostic> {
+    let mismatch = |field: &str, message: String| {
+        ShotDiagnostic::new(
+            doc.shot_id.clone(),
+            field.to_string(),
+            ShotErrorCode::SchemaInvalid,
+            message,
+            format!("build the render request from the validated shot document for field {field}"),
+        )
+    };
+    let start = u32::try_from(doc.frame_interval.start_frame).map_err(|_| {
+        mismatch(
+            "renderRequest.frameRange",
+            format!(
+                "startFrame {} does not fit the u32 frame range of a render request",
+                doc.frame_interval.start_frame
+            ),
+        )
+    })?;
+    let end = u32::try_from(doc.frame_interval.end_frame).map_err(|_| {
+        mismatch(
+            "renderRequest.frameRange",
+            format!(
+                "endFrame {} does not fit the u32 frame range of a render request",
+                doc.frame_interval.end_frame
+            ),
+        )
+    })?;
+    let frame_range = FrameRange::new(start, end).map_err(|_| {
+        mismatch(
+            "renderRequest.frameRange",
+            format!("frame interval [{start}, {end}) is not a valid render frame range"),
+        )
+    })?;
+    let fps_value = u32::try_from(doc.fps).map_err(|_| {
+        mismatch(
+            "renderRequest.fps",
+            format!("fps {} does not fit a render request fps", doc.fps),
+        )
+    })?;
+    let fps = Fps::new(fps_value).map_err(|_| {
+        mismatch(
+            "renderRequest.fps",
+            format!("fps {} is not a valid render request fps", doc.fps),
+        )
+    })?;
+    let width = u32::try_from(doc.resolution.width_px).map_err(|_| {
+        mismatch(
+            "renderRequest.width",
+            format!(
+                "widthPx {} does not fit a render request width",
+                doc.resolution.width_px
+            ),
+        )
+    })?;
+    let height = u32::try_from(doc.resolution.height_px).map_err(|_| {
+        mismatch(
+            "renderRequest.height",
+            format!(
+                "heightPx {} does not fit a render request height",
+                doc.resolution.height_px
+            ),
+        )
+    })?;
+    if assets.len() != doc.asset_manifest.len() {
+        return Err(mismatch(
+            "renderRequest.assets",
+            format!(
+                "render request carries {} assets but the shot manifest declares {}",
+                assets.len(),
+                doc.asset_manifest.len()
+            ),
+        ));
+    }
+    let mut objects = Vec::with_capacity(doc.nodes.len());
+    for (i, node) in doc.nodes.iter().enumerate() {
+        let asset_ref = match &node.asset_ref {
+            Some(want) => {
+                let position = doc
+                    .asset_manifest
+                    .iter()
+                    .position(|entry| &entry.asset_ref == want)
+                    .ok_or_else(|| {
+                        mismatch(
+                            &format!("nodes[{i}].assetRef"),
+                            format!("asset {want} is not declared in the shot manifest"),
+                        )
+                    })?;
+                Some(assets[position].clone())
+            }
+            None => None,
+        };
+        objects.push(SceneObject {
+            object_id: node.node_id.clone(),
+            asset_ref,
+            position: vec3_f32(node.transform.location),
+            rotation_euler: vec3_f32(node.transform.rotation_euler_deg),
+            scale: vec3_f32(node.transform.scale),
+        });
+    }
+    Ok(RenderRequest {
+        request_key,
+        run_id,
+        scene: ValidatedScene {
+            scene_id: doc.shot_id.clone(),
+            objects,
+            lighting_anchor: doc
+                .lights
+                .first()
+                .map(|light| light.light_id.clone())
+                .unwrap_or_default(),
+            prop_states: Vec::new(),
+        },
+        assets,
+        camera: CameraSpec {
+            position: vec3_f32(doc.camera.location),
+            look_at: expected_look_at(doc),
+            lens_mm: doc.camera.lens_mm as f32,
+            aspect: aspect_string(doc),
+        },
+        frame_range,
+        fps,
+        width,
+        height,
+        timeout_secs,
+        cancellation,
+    })
+}
+
+/// Reject any render-affecting field of `request` that does not match the
+/// validated shot document identically. Checked in
+/// [`ValidatingShotRenderer::validate_doc_and_render`] (and therefore in
+/// `validate_and_render`) before the inner renderer is ever called.
+pub fn validate_render_request_matches_doc(
+    doc: &ShotDocument,
+    request: &RenderRequest,
+) -> Result<(), ShotDiagnostic> {
+    let mismatch = |field: &str, message: String| {
+        ShotDiagnostic::new(
+            doc.shot_id.clone(),
+            field.to_string(),
+            ShotErrorCode::SchemaInvalid,
+            message,
+            format!(
+                "make the render request match the validated shot document for field {field}; build it with render_request_from_doc"
+            ),
+        )
+    };
+    if request.scene.scene_id != doc.shot_id {
+        return Err(mismatch(
+            "renderRequest.scene.sceneId",
+            format!(
+                "scene_id {} does not match shotId {}",
+                request.scene.scene_id, doc.shot_id
+            ),
+        ));
+    }
+    let want_start = u32::try_from(doc.frame_interval.start_frame).ok();
+    let want_end = u32::try_from(doc.frame_interval.end_frame).ok();
+    if want_start != Some(request.frame_range.start())
+        || want_end != Some(request.frame_range.end())
+    {
+        return Err(mismatch(
+            "renderRequest.frameRange",
+            format!(
+                "frame range [{}, {}) does not match shot interval [{}, {})",
+                request.frame_range.start(),
+                request.frame_range.end(),
+                doc.frame_interval.start_frame,
+                doc.frame_interval.end_frame
+            ),
+        ));
+    }
+    if u32::try_from(doc.fps).ok() != Some(request.fps.value()) {
+        return Err(mismatch(
+            "renderRequest.fps",
+            format!(
+                "fps {} does not match shot fps {}",
+                request.fps.value(),
+                doc.fps
+            ),
+        ));
+    }
+    if u32::try_from(doc.resolution.width_px).ok() != Some(request.width) {
+        return Err(mismatch(
+            "renderRequest.width",
+            format!(
+                "width {} does not match shot widthPx {}",
+                request.width, doc.resolution.width_px
+            ),
+        ));
+    }
+    if u32::try_from(doc.resolution.height_px).ok() != Some(request.height) {
+        return Err(mismatch(
+            "renderRequest.height",
+            format!(
+                "height {} does not match shot heightPx {}",
+                request.height, doc.resolution.height_px
+            ),
+        ));
+    }
+    if request.assets.len() != doc.asset_manifest.len() {
+        return Err(mismatch(
+            "renderRequest.assets",
+            format!(
+                "render request carries {} assets but the shot manifest declares {} pinned assets",
+                request.assets.len(),
+                doc.asset_manifest.len()
+            ),
+        ));
+    }
+    let want_anchor = doc
+        .lights
+        .first()
+        .map(|light| light.light_id.as_str())
+        .unwrap_or("");
+    // Any declared light may anchor lighting; an undeclared anchor may not.
+    if !want_anchor.is_empty()
+        && !doc
+            .lights
+            .iter()
+            .any(|light| light.light_id == request.scene.lighting_anchor)
+    {
+        return Err(mismatch(
+            "renderRequest.scene.lightingAnchor",
+            format!(
+                "lighting_anchor {} is not a light declared by the shot",
+                request.scene.lighting_anchor
+            ),
+        ));
+    }
+    if want_anchor.is_empty() && !request.scene.lighting_anchor.is_empty() {
+        return Err(mismatch(
+            "renderRequest.scene.lightingAnchor",
+            format!(
+                "lighting_anchor {} does not match a shot with no lights",
+                request.scene.lighting_anchor
+            ),
+        ));
+    }
+    if !request.scene.prop_states.is_empty() {
+        return Err(mismatch(
+            "renderRequest.scene.propStates",
+            format!(
+                "prop_states {:?} have no counterpart in the validated shot document",
+                request.scene.prop_states
+            ),
+        ));
+    }
+    if request.scene.objects.len() != doc.nodes.len() {
+        return Err(mismatch(
+            "renderRequest.scene.objects",
+            format!(
+                "render request carries {} objects but the shot declares {} nodes",
+                request.scene.objects.len(),
+                doc.nodes.len()
+            ),
+        ));
+    }
+    for (i, (node, object)) in doc
+        .nodes
+        .iter()
+        .zip(request.scene.objects.iter())
+        .enumerate()
+    {
+        let base = format!("renderRequest.scene.objects[{i}]");
+        if object.object_id != node.node_id {
+            return Err(mismatch(
+                &format!("{base}.objectId"),
+                format!(
+                    "object_id {} does not match nodeId {}",
+                    object.object_id, node.node_id
+                ),
+            ));
+        }
+        let want_asset = match &node.asset_ref {
+            Some(want) => {
+                let Some(position) = doc
+                    .asset_manifest
+                    .iter()
+                    .position(|entry| &entry.asset_ref == want)
+                else {
+                    return Err(mismatch(
+                        &format!("nodes[{i}].assetRef"),
+                        format!("asset {want} is not declared in the shot manifest"),
+                    ));
+                };
+                Some(request.assets[position].clone())
+            }
+            None => None,
+        };
+        if object.asset_ref != want_asset {
+            return Err(mismatch(
+                &format!("{base}.assetRef"),
+                format!(
+                    "object {} asset ref does not match the shot node assetRef and manifest-ordered assets",
+                    node.node_id
+                ),
+            ));
+        }
+        if object.position != vec3_f32(node.transform.location) {
+            return Err(mismatch(
+                &format!("{base}.position"),
+                format!(
+                    "object {} position {:?} does not match node transform location {:?}",
+                    node.node_id, object.position, node.transform.location
+                ),
+            ));
+        }
+        if object.rotation_euler != vec3_f32(node.transform.rotation_euler_deg) {
+            return Err(mismatch(
+                &format!("{base}.rotationEuler"),
+                format!(
+                    "object {} rotation {:?} does not match node rotationEulerDeg {:?}",
+                    node.node_id, object.rotation_euler, node.transform.rotation_euler_deg
+                ),
+            ));
+        }
+        if object.scale != vec3_f32(node.transform.scale) {
+            return Err(mismatch(
+                &format!("{base}.scale"),
+                format!(
+                    "object {} scale {:?} does not match node transform scale {:?}",
+                    node.node_id, object.scale, node.transform.scale
+                ),
+            ));
+        }
+    }
+    if request.camera.position != vec3_f32(doc.camera.location) {
+        return Err(mismatch(
+            "renderRequest.camera.position",
+            format!(
+                "camera position {:?} does not match camera location {:?}",
+                request.camera.position, doc.camera.location
+            ),
+        ));
+    }
+    if request.camera.look_at != expected_look_at(doc) {
+        let want = match &doc.camera.target {
+            Some(target) => format!("target {target:?}"),
+            None => format!("rotationEulerDeg {:?}", doc.camera.rotation_euler_deg),
+        };
+        return Err(mismatch(
+            "renderRequest.camera.lookAt",
+            format!(
+                "camera look_at {:?} does not match shot camera aim ({want})",
+                request.camera.look_at
+            ),
+        ));
+    }
+    if request.camera.lens_mm != doc.camera.lens_mm as f32 {
+        return Err(mismatch(
+            "renderRequest.camera.lensMm",
+            format!(
+                "camera lens_mm {} does not match shot lensMm {}",
+                request.camera.lens_mm, doc.camera.lens_mm
+            ),
+        ));
+    }
+    let want_aspect = aspect_string(doc);
+    if request.camera.aspect != want_aspect {
+        return Err(mismatch(
+            "renderRequest.camera.aspect",
+            format!(
+                "camera aspect {} does not match shot resolution aspect {want_aspect}",
+                request.camera.aspect
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn vec3_f32(values: [f64; 3]) -> [f32; 3] {
+    [values[0] as f32, values[1] as f32, values[2] as f32]
+}
+
+fn aspect_string(doc: &ShotDocument) -> String {
+    let (Ok(width), Ok(height)) = (
+        u64::try_from(doc.resolution.width_px),
+        u64::try_from(doc.resolution.height_px),
+    ) else {
+        return format!("{}:{}", doc.resolution.width_px, doc.resolution.height_px);
+    };
+    let mut a = width;
+    let mut b = height;
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    let divisor = if a == 0 { 1 } else { a };
+    format!("{}:{}", width / divisor, height / divisor)
+}
+
+/// `look_at` for a shot camera: its `target` when present, otherwise
+/// `location + forward`, where forward is the +Y axis (v1 forward) rotated
+/// by `rotationEulerDeg` as Rz * Ry * Rx in the x-right, y-forward, z-up
+/// coordinate system.
+fn expected_look_at(doc: &ShotDocument) -> [f32; 3] {
+    if let Some(target) = &doc.camera.target {
+        return vec3_f32(*target);
+    }
+    let Some(rotation) = &doc.camera.rotation_euler_deg else {
+        return vec3_f32(doc.camera.location);
+    };
+    let (rx, ry, rz) = (
+        rotation[0].to_radians(),
+        rotation[1].to_radians(),
+        rotation[2].to_radians(),
+    );
+    let forward = [
+        rz.cos() * ry.sin() * rx.sin() - rz.sin() * rx.cos(),
+        rz.sin() * ry.sin() * rx.sin() + rz.cos() * rx.cos(),
+        ry.cos() * rx.sin(),
+    ];
+    vec3_f32([
+        doc.camera.location[0] + forward[0],
+        doc.camera.location[1] + forward[1],
+        doc.camera.location[2] + forward[2],
+    ])
 }
 
 /// Parse and fully validate raw shot JSON. On success returns the typed
@@ -165,7 +606,7 @@ pub fn validate_shot_json(
     permitted_assets: &[String],
     limits: &ShotValidationLimits,
 ) -> Result<ShotDocument, ShotDiagnostic> {
-    let doc = parse_shot_json(raw)?;
+    let doc = parse_shot_json_with_limits(raw, limits)?;
     validate_shot(&doc, expected_project_ref, permitted_assets, limits)?;
     Ok(doc)
 }
@@ -178,6 +619,8 @@ pub fn validate_shot_json(
 enum JsonValue {
     Null,
     Bool(bool),
+    /// Integer tokens, parsed exactly as `i64` (never via lossy `f64`).
+    Int(i64),
     Number(f64),
     Str(String),
     Array(Vec<JsonValue>),
@@ -189,18 +632,52 @@ struct JsonParser<'a> {
     pos: usize,
     duplicate: Option<(String, String)>,
     depth: usize,
+    max_depth: usize,
+    max_elements: usize,
+    max_string_bytes: usize,
+    elements_seen: usize,
 }
 
-const MAX_JSON_DEPTH: usize = 128;
-
 impl<'a> JsonParser<'a> {
-    fn new(input: &'a str) -> Self {
+    fn new_with_limits(input: &'a str, limits: &ShotValidationLimits) -> Self {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
             duplicate: None,
             depth: 0,
+            max_depth: limits.max_json_depth,
+            max_elements: limits.max_json_elements,
+            max_string_bytes: limits.max_string_bytes,
+            elements_seen: 0,
         }
+    }
+
+    fn resource_error(&self, path: &str, message: String) -> ShotDiagnostic {
+        ShotDiagnostic::new(
+            "",
+            if path.is_empty() {
+                "$".to_string()
+            } else {
+                path.to_string()
+            },
+            ShotErrorCode::ResourceLimitExceeded,
+            message,
+            "shrink or split the shot JSON so it stays within the configured JSON resource limits",
+        )
+    }
+
+    fn count_element(&mut self, path: &str) -> Result<(), ShotDiagnostic> {
+        self.elements_seen += 1;
+        if self.elements_seen > self.max_elements {
+            return Err(self.resource_error(
+                path,
+                format!(
+                    "JSON element count exceeds the limit of {}",
+                    self.max_elements
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn error(&self, path: &str, message: &str) -> ShotDiagnostic {
@@ -240,10 +717,14 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_value(&mut self, path: &str) -> Result<JsonValue, ShotDiagnostic> {
+        self.count_element(path)?;
         self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
+        if self.depth > self.max_depth {
             self.depth -= 1;
-            return Err(self.error(path, "JSON nesting exceeds the depth limit"));
+            return Err(self.resource_error(
+                path,
+                format!("JSON nesting exceeds the depth limit of {}", self.max_depth),
+            ));
         }
         let result = self.parse_value_inner(path);
         self.depth -= 1;
@@ -283,6 +764,7 @@ impl<'a> JsonParser<'a> {
 
     fn parse_number(&mut self, path: &str) -> Result<JsonValue, ShotDiagnostic> {
         let start = self.pos;
+        let mut is_integer = true;
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
@@ -296,6 +778,7 @@ impl<'a> JsonParser<'a> {
             _ => return Err(self.error(path, "invalid JSON number")),
         }
         if self.peek() == Some(b'.') {
+            is_integer = false;
             self.pos += 1;
             if !matches!(self.peek(), Some(b'0'..=b'9')) {
                 return Err(self.error(path, "invalid JSON number fraction"));
@@ -305,6 +788,7 @@ impl<'a> JsonParser<'a> {
             }
         }
         if matches!(self.peek(), Some(b'e') | Some(b'E')) {
+            is_integer = false;
             self.pos += 1;
             if matches!(self.peek(), Some(b'+') | Some(b'-')) {
                 self.pos += 1;
@@ -317,9 +801,20 @@ impl<'a> JsonParser<'a> {
             }
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("");
+        if is_integer {
+            // Exact path: 9223372036854775808 is rejected here instead of
+            // rounding through f64 to 2^63 and saturating to i64::MAX.
+            return text
+                .parse::<i64>()
+                .map(JsonValue::Int)
+                .map_err(|_| self.error(path, "JSON integer is out of range"));
+        }
         let number: f64 = text
             .parse()
             .map_err(|_| self.error(path, "JSON number is out of range"))?;
+        if !number.is_finite() {
+            return Err(self.error(path, "JSON number is out of range"));
+        }
         Ok(JsonValue::Number(number))
     }
 
@@ -342,12 +837,32 @@ impl<'a> JsonParser<'a> {
         self.expect(b'"', path)?;
         let mut out = String::new();
         loop {
+            if out.len() > self.max_string_bytes {
+                return Err(self.resource_error(
+                    path,
+                    format!(
+                        "JSON string exceeds the limit of {} bytes",
+                        self.max_string_bytes
+                    ),
+                ));
+            }
             let byte = self
                 .peek()
                 .ok_or_else(|| self.error(path, "unterminated JSON string"))?;
             self.pos += 1;
             match byte {
-                b'"' => return Ok(out),
+                b'"' => {
+                    if out.len() > self.max_string_bytes {
+                        return Err(self.resource_error(
+                            path,
+                            format!(
+                                "JSON string exceeds the limit of {} bytes",
+                                self.max_string_bytes
+                            ),
+                        ));
+                    }
+                    return Ok(out);
+                }
                 b'\\' => {
                     let esc = self
                         .peek()
@@ -439,6 +954,7 @@ impl<'a> JsonParser<'a> {
         }
         loop {
             self.skip_ws();
+            self.count_element(path)?;
             let key = self.parse_string(path)?;
             let child_path = if path.is_empty() {
                 key.clone()
@@ -621,6 +1137,7 @@ fn as_bool(value: &JsonValue, shot_id: &str, field: &str) -> Result<bool, ShotDi
 
 fn as_f64(value: &JsonValue, shot_id: &str, field: &str) -> Result<f64, ShotDiagnostic> {
     match value {
+        JsonValue::Int(integer) => Ok(*integer as f64),
         JsonValue::Number(number) => Ok(*number),
         _ => Err(schema_err(
             shot_id,
@@ -632,10 +1149,13 @@ fn as_f64(value: &JsonValue, shot_id: &str, field: &str) -> Result<f64, ShotDiag
 
 fn as_i64(value: &JsonValue, shot_id: &str, field: &str) -> Result<i64, ShotDiagnostic> {
     match value {
+        JsonValue::Int(integer) => Ok(*integer),
+        // Float-form tokens (fraction/exponent) must convert exactly:
+        // `i64::MAX as f64` rounds up to 2^63, so the upper bound is strict.
         JsonValue::Number(number)
             if number.fract() == 0.0
                 && *number >= i64::MIN as f64
-                && *number <= i64::MAX as f64 =>
+                && *number < 9_223_372_036_854_775_808.0 =>
         {
             Ok(*number as i64)
         }
@@ -961,6 +1481,7 @@ fn convert_keyframe_value(
     field: &str,
 ) -> Result<KeyframeValue, ShotDiagnostic> {
     match value {
+        JsonValue::Int(integer) => Ok(KeyframeValue::Scalar(*integer as f64)),
         JsonValue::Number(number) => Ok(KeyframeValue::Scalar(*number)),
         JsonValue::Array(items) => {
             let mut numbers = Vec::with_capacity(items.len());
@@ -981,11 +1502,43 @@ fn convert_keyframe_value(
 /// pipeline: strict JSON, version dispatch, forbidden-key and schema-shape
 /// checks). Semantic validation is [`validate_shot`]'s job.
 pub fn parse_shot_json(raw: &str) -> Result<ShotDocument, ShotDiagnostic> {
-    let mut parser = JsonParser::new(raw);
-    let root = parser.parse_value("")?;
+    parse_shot_json_with_limits(raw, &ShotValidationLimits::default())
+}
+
+fn parse_shot_json_with_limits(
+    raw: &str,
+    limits: &ShotValidationLimits,
+) -> Result<ShotDocument, ShotDiagnostic> {
+    // Byte ceiling first: an oversized document is rejected before the
+    // parser allocates any JSON tree proportional to its size.
+    if raw.len() > limits.max_json_bytes {
+        return Err(ShotDiagnostic::new(
+            lenient_shot_id(raw),
+            "$",
+            ShotErrorCode::ResourceLimitExceeded,
+            format!(
+                "shot JSON is {} bytes, exceeding the limit of {} bytes",
+                raw.len(),
+                limits.max_json_bytes
+            ),
+            "shrink or split the shot JSON so it stays within max_json_bytes",
+        ));
+    }
+    let mut parser = JsonParser::new_with_limits(raw, limits);
+    // Parser diagnostics carry no shot id yet; backfill the leniently
+    // recovered one so every diagnostic names the exact shot.
+    let with_shot_id = |mut diagnostic: ShotDiagnostic| {
+        if diagnostic.shot_id.is_empty() {
+            diagnostic.shot_id = sanitize_shot_text(&lenient_shot_id(raw));
+        }
+        diagnostic
+    };
+    let root = parser.parse_value("").map_err(&with_shot_id)?;
     parser.skip_ws();
     if parser.pos != parser.bytes.len() {
-        return Err(parser.error("", "trailing characters after the JSON document"));
+        return Err(with_shot_id(
+            parser.error("", "trailing characters after the JSON document"),
+        ));
     }
     let shot_id = extract_shot_id(&root, raw);
     if let Some((path, key)) = &parser.duplicate {
@@ -1015,7 +1568,11 @@ pub fn parse_shot_json(raw: &str) -> Result<ShotDocument, ShotDiagnostic> {
         }
     };
     // Step 2: version dispatch before any v1 schema work.
-    let version_ok = matches!(object_get(&root, "schemaVersion"), Some(JsonValue::Number(n)) if *n == 1.0 && n.fract() == 0.0);
+    let version_ok = match object_get(&root, "schemaVersion") {
+        Some(JsonValue::Int(1)) => true,
+        Some(JsonValue::Number(n)) => *n == 1.0 && n.fract() == 0.0,
+        _ => false,
+    };
     if !version_ok {
         return Err(ShotDiagnostic::new(
             shot_id.clone(),
