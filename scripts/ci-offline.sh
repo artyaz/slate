@@ -71,6 +71,8 @@ run_smoke() {
     if ! env -u SLATE_PROVIDER_API_KEY \
             SLATE_RUN_MODE=offline \
             SLATE_STORAGE_DIR="${TMP_DIR}" \
+            SLATE_DATABASE_PATH="${TMP_DIR}/slate.sqlite" \
+            SLATE_ARTIFACTS_DIR="${TMP_DIR}/artifacts" \
             cargo run -p slate-app -- smoke >"$1" 2>"$2"; then
         cat "$2" >&2 || true
         fail "offline smoke test failed (see stderr above)"
