@@ -6,10 +6,15 @@
 #![allow(clippy::result_large_err)]
 
 pub mod artifact_store;
+pub mod project_directory;
 pub mod provenance;
 pub mod run_store;
 
 pub use artifact_store::LocalArtifactStore;
+pub use project_directory::{
+    AssetSource, DirectoryAssetKind, DirectoryEntry, DirectoryError, DirectoryQuery,
+    ProjectDirectoryStore, UsagePermissions,
+};
 pub use provenance::{
     ArtifactLineage, ArtifactProvenanceError, ArtifactProvenanceRecord, ArtifactProvenanceStore,
     PublishWithProvenance,
