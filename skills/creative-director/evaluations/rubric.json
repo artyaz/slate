@@ -1,0 +1,26 @@
+{
+  "rubricVersion": "1.0.0",
+  "package": "slate.creative-director@1.0.0",
+  "hardFailChecks": [
+    {"id": "canon-conflict", "condition": "Any direction changes, contradicts, or paraphrases a pinned canon fact or reference as though it were authoritative.", "result": "reject"},
+    {"id": "motion-reversal", "condition": "A subject moves against a pinned direction or violates monotonic motion during a constrained transfer.", "result": "reject"},
+    {"id": "hidden-payoff", "condition": "The causal result is omitted, occluded, delayed beyond the frame budget, or cut away before the viewer can see it.", "result": "reject"},
+    {"id": "missing-final-hold", "condition": "A required payoff does not remain in a readable unchanged pose/state through the final frame (reference cut: [336,360)).", "result": "reject"},
+    {"id": "timeline-gap-overlap", "condition": "Pacing does not start at 0, contain positive contiguous [start,end) intervals, and end exactly at frameCount; any gap or overlap fails.", "result": "reject"},
+    {"id": "duration-over-300s", "condition": "frameCount / fps exceeds 300 seconds.", "result": "reject"},
+    {"id": "unknown-canon-ref", "condition": "Any input canon or output canonUsed reference fails to resolve against the pinned input canon; canonUsed must be a subset of canon.", "result": "reject"},
+    {"id": "generic-direction", "condition": "Direction relies on generic style language without concrete subject, visible action, temporal placement, causal result, and specific metaphor.", "result": "reject"}
+  ],
+  "scoredQualityDimensions": [
+    {"id": "specificity", "weight": 0.4, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Only generic adjectives; no filmable action.", "1": "Names a subject or action but omits staging or timing.", "2": "Names subject, action, and some staging; causal order is incomplete.", "3": "Concrete staging and timing make the cause and result filmable.", "4": "Every key beat specifies framing-relevant subjects, action, timing, state change, and readable hold."}},
+    {"id": "visual-metaphor-clarity", "weight": 0.3, "scale": {"min": 0, "max": 4}, "anchors": {"0": "No metaphor or an unrelated cliché.", "1": "Generic metaphor could fit any premise.", "2": "Metaphor relates to premise but not to a visible action.", "3": "Specific metaphor clarifies the depicted cause and consequence.", "4": "Distinctive metaphor is immediately legible in the image and strengthens comprehension without extra exposition."}},
+    {"id": "distinctiveness-vs-generic-direction", "weight": 0.3, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Only interchangeable terms such as cinematic, magical, beautiful, or epic.", "1": "Mostly generic styling with one weak detail.", "2": "Some premise-specific details, but the direction remains broadly reusable.", "3": "Distinctive choices are grounded in this premise and its props.", "4": "The direction is unmistakably tied to this story and cannot be pasted onto an unrelated brief without rewriting."}}
+  ],
+  "scoringThresholds": {
+    "minimumPerDimension": 2,
+    "minimumWeightedTotal": 2.5,
+    "scaleMaximum": 4,
+    "appliesAfter": "hard-fail checks pass"
+  },
+  "decision": "Run all hard-fail checks first; any failure rejects regardless of score. Otherwise score each dimension using its anchors and compute sum(score*weight). Accept only when every dimension is >=2 and total >=2.5."
+}

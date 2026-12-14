@@ -1,0 +1,29 @@
+{
+  "key": "explainer-input-to-output-gauge",
+  "input": {
+    "kind": "explainer",
+    "premise": "Input-to-Output Gauge: show that the incoming bead reaches the basin and triggers a clear one-segment indicator response.",
+    "audience": "First-time viewers who should understand input, transfer, contact, and changed output state at a glance.",
+    "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "sound:contact-click@1", "sound:relay-tone@1"],
+    "fps": 24,
+    "frameCount": 360
+  },
+  "output": {
+    "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "sound:contact-click@1", "sound:relay-tone@1"],
+    "fps": 24,
+    "frameCount": 360,
+    "shortDirection": {
+      "intent": "Teach the input-to-output relationship without labels: the bead is the input, basin contact is the trigger, and one lit gauge segment is the output.",
+      "hook": "Show the cobalt bead poised at the chute and an empty one-segment gauge in the usual bench position; the unlit segment makes the pending output legible.",
+      "payoff": "The bead moves left-to-right and contacts the basin at frame 228 with a click. At the cut on 240, the gauge's single segment changes from off matte gray to lit amber; hold that changed state unchanged for frames 336–359.",
+      "metaphor": "A simple input-output instrument: a physical arrival completes a circuit and lights one output segment.",
+      "palette": ["cobalt bead #1E56D9", "matte-gray chute, basin, gauge housing and unlit segment #6E737B", "amber lit gauge segment #E89B2D"],
+      "pacing": [
+        {"start": 0, "end": 120, "beat": "Locked opening tableau: bead poised above the chute; local one-segment gauge is visibly empty and off."},
+        {"start": 120, "end": 240, "beat": "Hard cut at 120. Show the complete left-to-right transfer; bead contacts the basin at 228, click at contact, then visibly rests."},
+        {"start": 240, "end": 360, "beat": "Hard cut at 240. The single gauge segment lights amber after contact with relay tone; keep the bead and changed indicator state readable and hold unchanged at 336–359."}
+      ],
+      "constraints": ["Replace the flower locally with a single-segment gauge, instantiated by Chunk 0 as a short-local asset without mutating project canon; the story cut remains unaffected.", "Preserve the established left-to-right motion rule: bead x increases monotonically during [120,228), then remains fixed in the basin.", "Use hard cuts only at frames 120 and 240; pacing covers [0,360) exactly with no gap or overlap.", "The gauge is off before the basin contact and visibly lights at frame 240; do not hide its change or cut before viewers can read it.", "Hold the lit segment through frame 359; keep the bead visible in the final composition.", "Keep untimed Chunk 0 asset/canon resolution out of the edit (zero screen time); begin timed picture at frame 0 with the opening tableau beat [0,120). No setup frames, speech, or captions."]
+    }
+  }
+}
