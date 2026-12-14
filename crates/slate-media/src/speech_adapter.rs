@@ -6,7 +6,8 @@
 //! lines through a replaceable [`SpeechBackend`], stores each clip as
 //! an `audio/wav` artifact, and caches it under a SHA-256 key over
 //! every synthesis-affecting input: project, speaker, voice identity
-//! and revision, model revision, delivery, and line text. The key
+//! and revision, model revision, base pitch, speaking rate, language,
+//! delivery, and line text. The key
 //! deliberately excludes `chunk_id` and `line_id`, so the same line
 //! spoken by the same voice reuses its clip across chunks, while
 //! rewriting one line's text or delivery regenerates only that clip.
@@ -36,7 +37,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -441,7 +442,7 @@ impl SpeechBackend for RecordedSpeechBackend {
             });
         }
         let duration_ms = recorded_duration_ms(&job.line_text, job.voice.speaking_rate_wpm);
-        if duration_ms / 1000 > MAX_SYNTH_DURATION_SECS {
+        if duration_ms > 300_000 {
             return Err(synthesis_failed(
                 format!("synthesized duration {duration_ms}ms exceeds 300s bound"),
                 false,
@@ -558,6 +559,34 @@ async fn drain_bounded_counted<R: tokio::io::AsyncRead + Unpin>(
     (retained, total)
 }
 
+/// Join a drain task bounded by the process deadline. On timeout the
+/// drain task is aborted (its pipe end is dropped) so a descendant
+/// process inheriting stdout/stderr can never hang the adapter past
+/// the deadline; the elapsed error is returned to the caller.
+async fn join_drain_bounded(
+    task: Option<tokio::task::JoinHandle<(Vec<u8>, u64)>>,
+    deadline: tokio::time::Instant,
+) -> Result<(Vec<u8>, u64), tokio::time::error::Elapsed> {
+    match task {
+        None => Ok((Vec::new(), 0)),
+        Some(mut task) => match tokio::time::timeout_at(deadline, &mut task).await {
+            Ok(joined) => Ok(joined.unwrap_or_default()),
+            Err(elapsed) => {
+                task.abort();
+                let _ = (&mut task).await;
+                Err(elapsed)
+            }
+        },
+    }
+}
+
+fn local_speech_timeout_error(timeout_secs: u64) -> SoundError {
+    synthesis_failed(
+        format!("local speech process timed out after {timeout_secs}s"),
+        true,
+    )
+}
+
 /// Opt-in local CLI/ONNX speech bridge (e.g. Kokoro). The executable
 /// must accept [`build_local_speech_args`] and write mono 16-bit PCM
 /// WAV to stdout. Spawned directly (no shell) with `-nostdin`, stdin
@@ -605,6 +634,10 @@ impl SpeechBackend for LocalCommandSpeechBackend {
             ));
         }
         let args = build_local_speech_args(job);
+        // The deadline starts at spawn and bounds the process wait AND
+        // both pipe-drain joins, so a descendant inheriting stdout or
+        // stderr after the direct child exits can never hang us past it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_secs);
         let mut command = Command::new(&self.config.executable);
         command
             .args(&args)
@@ -628,16 +661,11 @@ impl SpeechBackend for LocalCommandSpeechBackend {
         let mut stderr_task = child.stderr.take().map(|mut stderr| {
             tokio::spawn(async move { drain_bounded_counted(&mut stderr, MAX_STDERR_BYTES).await })
         });
-        let deadline = Instant::now() + Duration::from_secs(self.config.timeout_secs);
         let status = loop {
             if job.cancellation.is_cancelled() {
                 let _ = child.kill().await;
-                if let Some(task) = &mut stdout_task {
-                    let _ = task.await;
-                }
-                if let Some(task) = &mut stderr_task {
-                    let _ = task.await;
-                }
+                let _ = join_drain_bounded(stdout_task.take(), deadline).await;
+                let _ = join_drain_bounded(stderr_task.take(), deadline).await;
                 return Err(SoundError::Cancelled);
             }
             match child.try_wait() {
@@ -645,43 +673,34 @@ impl SpeechBackend for LocalCommandSpeechBackend {
                 Ok(None) => {}
                 Err(e) => {
                     let _ = child.kill().await;
-                    if let Some(task) = &mut stdout_task {
-                        let _ = task.await;
-                    }
-                    if let Some(task) = &mut stderr_task {
-                        let _ = task.await;
-                    }
+                    let _ = join_drain_bounded(stdout_task.take(), deadline).await;
+                    let _ = join_drain_bounded(stderr_task.take(), deadline).await;
                     return Err(synthesis_failed(
                         format!("waiting on local speech process failed: {e}"),
                         true,
                     ));
                 }
             }
-            if Instant::now() >= deadline {
+            if tokio::time::Instant::now() >= deadline {
                 let _ = child.kill().await;
-                if let Some(task) = &mut stdout_task {
-                    let _ = task.await;
-                }
-                if let Some(task) = &mut stderr_task {
-                    let _ = task.await;
-                }
-                return Err(synthesis_failed(
-                    format!(
-                        "local speech process timed out after {}s",
-                        self.config.timeout_secs
-                    ),
-                    true,
-                ));
+                let _ = join_drain_bounded(stdout_task.take(), deadline).await;
+                let _ = join_drain_bounded(stderr_task.take(), deadline).await;
+                return Err(local_speech_timeout_error(self.config.timeout_secs));
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
-        let (stdout, stdout_total) = match stdout_task.take() {
-            Some(task) => task.await.unwrap_or_default(),
-            None => (Vec::new(), 0),
+        let (stdout, stdout_total) = match join_drain_bounded(stdout_task.take(), deadline).await {
+            Ok(joined) => joined,
+            Err(_) => {
+                if let Some(task) = stderr_task.take() {
+                    task.abort();
+                }
+                return Err(local_speech_timeout_error(self.config.timeout_secs));
+            }
         };
-        let (stderr, _) = match stderr_task.take() {
-            Some(task) => task.await.unwrap_or_default(),
-            None => (Vec::new(), 0),
+        let (stderr, _) = match join_drain_bounded(stderr_task.take(), deadline).await {
+            Ok(joined) => joined,
+            Err(_) => return Err(local_speech_timeout_error(self.config.timeout_secs)),
         };
         if stdout_total > self.config.max_output_bytes as u64 {
             return Err(synthesis_failed(
@@ -769,12 +788,16 @@ impl SpeechLineRequest {
 
 /// Deterministic SHA-256 cache key over every synthesis-affecting
 /// input. `chunk_id` and `line_id` are excluded by design.
+#[allow(clippy::too_many_arguments)]
 pub fn speech_cache_key(
     project_id: &ProjectId,
     speaker_id: &SpeakerId,
     voice_id: &str,
     voice_revision: VoiceRevision,
     model_revision: &str,
+    base_pitch_hz: u32,
+    speaking_rate_wpm: u32,
+    language: &str,
     delivery: &str,
     line_text: &str,
 ) -> String {
@@ -784,6 +807,11 @@ pub fn speech_cache_key(
     push_field(&mut seed, voice_id);
     push_field(&mut seed, &voice_revision.revision().value().to_string());
     push_field(&mut seed, model_revision);
+    // Canonicalized integer fields (decimal form of the u32 value), so
+    // any pitch or rate change yields a distinct key and regeneration.
+    push_field(&mut seed, &base_pitch_hz.to_string());
+    push_field(&mut seed, &speaking_rate_wpm.to_string());
+    push_field(&mut seed, language);
     push_field(&mut seed, delivery);
     push_field(&mut seed, line_text);
     sha256_hex(seed.as_bytes())
@@ -858,9 +886,10 @@ impl CacheState {
 
 /// Speech synthesis with voice resolution, persistent artifact
 /// storage, and a bounded FIFO in-memory cache. Bound to one
-/// project like [`crate::PcmSoundMixer`]: clips are stored under
-/// `(project_id, run_id)` from each request (project scope when the
-/// request carries no run).
+/// project like [`crate::PcmSoundMixer`]: clips are shared project
+/// cache artifacts stored with a project-wide grant (`run_id: None`,
+/// still strictly scoped to `project_id`), so a later run in the same
+/// project can read a cache hit synthesized by an earlier run.
 pub struct CachingSpeechAdapter<B, S> {
     backend: B,
     store: S,
@@ -935,6 +964,9 @@ impl<B: SpeechBackend, S: ArtifactStore> CachingSpeechAdapter<B, S> {
             &voice.voice_id,
             voice.voice_revision,
             &voice.model_revision,
+            voice.base_pitch_hz,
+            voice.speaking_rate_wpm,
+            &voice.language,
             &request.delivery,
             &request.line_text,
         ))
@@ -1007,6 +1039,9 @@ impl<B: SpeechBackend, S: ArtifactStore> CachingSpeechAdapter<B, S> {
             &voice.voice_id,
             voice.voice_revision,
             &voice.model_revision,
+            voice.base_pitch_hz,
+            voice.speaking_rate_wpm,
+            &voice.language,
             &request.delivery,
             &request.line_text,
         );
@@ -1079,7 +1114,7 @@ impl<B: SpeechBackend, S: ArtifactStore> CachingSpeechAdapter<B, S> {
         }
         // Measured duration comes from the stored bytes themselves.
         let duration_ms = decoded.frames() as u64 * 1000 / u64::from(decoded.sample_rate_hz.max(1));
-        if duration_ms / 1000 > MAX_SYNTH_DURATION_SECS {
+        if duration_ms > 300_000 {
             return Err(synthesis_failed(
                 format!("synthesized duration {duration_ms}ms exceeds 300s bound"),
                 false,
@@ -1097,7 +1132,10 @@ impl<B: SpeechBackend, S: ArtifactStore> CachingSpeechAdapter<B, S> {
                 media_type: "audio/wav".to_string(),
                 grant: NewArtifactGrant {
                     project_id: self.project_id.clone(),
-                    run_id: request.run_id.clone(),
+                    // Shared project speech cache: project-wide grant so
+                    // any run in this project can read a cache hit, while
+                    // other projects remain rejected by the store.
+                    run_id: None,
                     producing_stage: stage,
                 },
             })

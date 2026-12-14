@@ -458,6 +458,9 @@ fn cache_key_depends_on_all_synthesis_inputs_but_not_chunk() {
         "voice-narrator",
         voice_rev(3),
         "kokoro-local-v1",
+        120,
+        150,
+        "en",
         "calm",
         "Hello world",
     );
@@ -468,6 +471,9 @@ fn cache_key_depends_on_all_synthesis_inputs_but_not_chunk() {
             voice,
             voice_rev(rev),
             model,
+            120,
+            150,
+            "en",
             delivery,
             text,
         )
@@ -524,8 +530,263 @@ fn cache_key_depends_on_all_synthesis_inputs_but_not_chunk() {
             "voice-narrator",
             voice_rev(3),
             "kokoro-local-v1",
+            120,
+            150,
+            "en",
             "calm",
             "Hello world"
         )
     );
+}
+
+fn profile_with(pitch_hz: u32, rate_wpm: u32, language: &str) -> VoiceProfile {
+    VoiceProfile::new(
+        speaker("speaker-narrator"),
+        "voice-narrator",
+        voice_rev(3),
+        "kokoro-local-v1",
+        pitch_hz,
+        rate_wpm,
+        language,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pitch_rate_and_language_change_key_and_regenerate_clip() {
+    let project_id = project("proj-speech");
+    let narrator = speaker("speaker-narrator");
+    let base_key = speech_cache_key(
+        &project_id,
+        &narrator,
+        "voice-narrator",
+        voice_rev(3),
+        "kokoro-local-v1",
+        120,
+        150,
+        "en",
+        "calm",
+        "Same words here",
+    );
+    for (pitch, rate, language) in [(121u32, 150u32, "en"), (120, 151, "en"), (120, 150, "fr")] {
+        let key = speech_cache_key(
+            &project_id,
+            &narrator,
+            "voice-narrator",
+            voice_rev(3),
+            "kokoro-local-v1",
+            pitch,
+            rate,
+            language,
+            "calm",
+            "Same words here",
+        );
+        assert_ne!(
+            base_key, key,
+            "pitch {pitch} rate {rate} language {language} must change the cache key"
+        );
+    }
+
+    let (store, root) = test_store("voicefields");
+    let backend = RecordedSpeechBackend::new();
+    let probe = backend.clone();
+    let adapter = adapter(store.clone(), backend, MissingVoicePolicy::FailClosed);
+    let base = adapter
+        .synthesize_line(line("chunk:1", "line-1", "Same words here", "calm"))
+        .await
+        .unwrap();
+    assert!(!base.from_cache);
+    assert_eq!(base.cache_key, base_key);
+    assert_eq!(probe.total_calls(), 1);
+
+    // Each single-field profile change regenerates (no stale cache hit).
+    for (tag, profile) in [
+        ("pitch", profile_with(121, 150, "en")),
+        ("rate", profile_with(120, 151, "en")),
+        ("language", profile_with(120, 150, "fr")),
+    ] {
+        let variant_adapter = CachingSpeechAdapter::new(
+            probe.clone(),
+            store.clone(),
+            project("proj-speech"),
+            VoiceProfileRegistry::from_profiles(vec![profile]).unwrap(),
+            MissingVoicePolicy::FailClosed,
+        );
+        let outcome = variant_adapter
+            .synthesize_line(line("chunk:1", "line-1", "Same words here", "calm"))
+            .await
+            .unwrap();
+        assert!(!outcome.from_cache, "{tag} change must regenerate the clip");
+        assert_ne!(outcome.cache_key, base.cache_key, "{tag} change must rekey");
+        assert_ne!(
+            outcome.content_hash, base.content_hash,
+            "{tag} change must produce a new clip"
+        );
+    }
+    assert_eq!(probe.total_calls(), 4);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn cache_hit_is_readable_by_second_run_in_same_project_only() {
+    let (store, root) = test_store("multirun");
+    let backend = RecordedSpeechBackend::new();
+    let probe = backend.clone();
+    let adapter = adapter(store.clone(), backend, MissingVoicePolicy::FailClosed);
+
+    let run1 = SpeechLineRequest::new(
+        "chunk:1",
+        "line-1",
+        speaker("speaker-narrator"),
+        voice_rev(3),
+        "Shared across runs",
+        "calm",
+    )
+    .with_run_id(RunId::new("run-1".to_string()).unwrap());
+    let first = adapter.synthesize_line(run1).await.unwrap();
+    assert!(!first.from_cache);
+    assert_eq!(probe.total_calls(), 1);
+
+    let run2 = SpeechLineRequest::new(
+        "chunk:1",
+        "line-1",
+        speaker("speaker-narrator"),
+        voice_rev(3),
+        "Shared across runs",
+        "calm",
+    )
+    .with_run_id(RunId::new("run-2".to_string()).unwrap());
+    let hit = adapter.synthesize_line(run2).await.unwrap();
+    assert!(hit.from_cache, "second run in same project must cache-hit");
+    assert_eq!(hit.content_hash, first.content_hash);
+    assert_eq!(probe.total_calls(), 1, "cache hit must not synthesize");
+
+    let run2_auth = ReadAuthorization {
+        project_id: project("proj-speech"),
+        run_id: Some(RunId::new("run-2".to_string()).unwrap()),
+    };
+    let granted = store
+        .grant(&hit.artifact_ref, &run2_auth)
+        .await
+        .expect("run-2 grant on project-wide cache artifact");
+    assert_eq!(granted.project_id, project("proj-speech"));
+    assert_eq!(granted.run_id, None, "shared cache grant is project-wide");
+    let bytes = store
+        .read(&hit.artifact_ref, &run2_auth)
+        .await
+        .expect("run-2 read on cache hit");
+    assert!(decode_pcm16_wav(&bytes).is_ok());
+
+    let other_project_auth = ReadAuthorization {
+        project_id: project("project-b"),
+        run_id: Some(RunId::new("run-2".to_string()).unwrap()),
+    };
+    assert!(
+        matches!(
+            store.grant(&hit.artifact_ref, &other_project_auth).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ),
+        "another project must be rejected by grant"
+    );
+    assert!(
+        matches!(
+            store.read(&hit.artifact_ref, &other_project_auth).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ),
+        "another project must be rejected by read"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn duration_guard_is_exact_millisecond_300_seconds() {
+    let (store, root) = test_store("duration");
+    let backend = RecordedSpeechBackend::new();
+    let probe = backend.clone();
+    // 8 kHz mono: 300_000 ms = 2_400_000 frames; 300_001 ms = 2_400_008.
+    backend.register_recorded_clip(
+        "line-exact",
+        encode_pcm16_wav(&vec![7i16; 2_400_000], 1, 8_000),
+    );
+    backend.register_recorded_clip(
+        "line-over",
+        encode_pcm16_wav(&vec![7i16; 2_400_008], 1, 8_000),
+    );
+    let adapter = adapter(store.clone(), backend, MissingVoicePolicy::FailClosed);
+
+    let exact = adapter
+        .synthesize_line(line("chunk:1", "line-exact", "Exact bound words", "calm"))
+        .await
+        .unwrap();
+    assert_eq!(exact.duration_ms, 300_000, "300_000 ms must pass");
+
+    let err = adapter
+        .synthesize_line(line("chunk:1", "line-over", "Over bound words", "calm"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SoundError::SynthesisFailed { .. }),
+        "300_001 ms must be rejected, got {err:?}"
+    );
+    assert_eq!(probe.calls_for("line-over"), 1);
+    assert!(!adapter.cache_contains(&speech_cache_key(
+        &project("proj-speech"),
+        &speaker("speaker-narrator"),
+        "voice-narrator",
+        voice_rev(3),
+        "kokoro-local-v1",
+        120,
+        150,
+        "en",
+        "calm",
+        "Over bound words",
+    )));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_backend_pipe_drain_is_bounded_by_process_deadline() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (store, root) = test_store("pipedrain");
+    let _ = store;
+    let script = root.join("hanging-speech.sh");
+    std::fs::write(&script, "#!/bin/sh\nsleep 30 &\nexit 0\n").unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let backend =
+        LocalCommandSpeechBackend::new(LocalSpeechConfig::new(&script, 1, 1_048_576).unwrap());
+    let job = SpeechSynthesisJob {
+        project_id: project("proj-speech"),
+        run_id: None,
+        speaker_id: speaker("speaker-narrator"),
+        chunk_id: "chunk:1".to_string(),
+        line_id: "line-hang".to_string(),
+        line_text: "This drain must time out".to_string(),
+        delivery: "calm".to_string(),
+        voice: narrator_profile(),
+        used_fallback: false,
+        cancellation: CancellationToken::new(),
+    };
+    let started = std::time::Instant::now();
+    let err = backend.synthesize_pcm(&job).await.unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(
+            err,
+            SoundError::SynthesisFailed {
+                retryable: true,
+                ..
+            }
+        ),
+        "expected typed retryable timeout error, got {err:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "descendant holding stdout must not hang the drain join, took {elapsed:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
