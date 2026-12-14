@@ -5,18 +5,22 @@
 //! later trial proves it. The offline application does not depend on that
 //! decision. No domain rules live here.
 
-mod config;
-mod wiring;
-
-use config::Config;
+use slate_app::config::Config;
+use slate_app::production;
+use slate_app::wiring;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 Usage: slate-app <command>
 
 Commands:
-  smoke    Run the offline rehearsal smoke workflow (zero paid calls)
-  --help   Show this help
+  smoke                  Run the offline rehearsal smoke workflow (zero paid calls)
+  start --brief <path> --project-snapshot <path> --policy <path> --output <dir>
+                         Run the unattended fixture pipeline (never prompts)
+  inspect --run-id <id>  Print a structured recovery report for one run
+  cancel --run-id <id>   Persist cancellation for one run
+  resume --run-id <id>   Verify committed stages and execute only the rest
+  --help                 Show this help
 
 Environment:
   SLATE_RUN_MODE        offline (default) or live-capped
@@ -39,6 +43,9 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("smoke") => run_smoke().await,
+        Some(cmd @ ("start" | "inspect" | "cancel" | "resume")) => {
+            production::run(cmd, &args[1..]).await
+        }
         Some("--help") | Some("-h") | Some("help") => {
             print!("{USAGE}");
             ExitCode::SUCCESS
