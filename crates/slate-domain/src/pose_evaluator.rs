@@ -98,6 +98,24 @@ pub enum PoseEvalError {
     /// form at all, or a forward axis parallel to world up), so no
     /// screen-right axis exists.
     DegenerateCamera { shot_id: String },
+    /// A static (non-keyframed) numeric field that flows into the
+    /// evaluated pose — a node transform component, a camera field, or
+    /// an evaluated/world value that overflowed — is `NaN` or infinite.
+    /// `node_id` is `Some` for node fields and `None` for camera fields.
+    NonFiniteValue {
+        shot_id: String,
+        node_id: Option<String>,
+        field: &'static str,
+    },
+    /// A node's `parent_node_id` names no declared node (§4.1).
+    UnknownParentNode {
+        shot_id: String,
+        node_id: String,
+        parent_node_id: String,
+    },
+    /// Following `parent_node_id` links revisits a node (§4.1 requires
+    /// an acyclic parent graph); `node_id` is the repeated node.
+    NodeParentCycle { shot_id: String, node_id: String },
 }
 
 impl fmt::Display for PoseEvalError {
@@ -143,6 +161,20 @@ impl fmt::Display for PoseEvalError {
             Self::DegenerateCamera { shot_id } => {
                 write!(f, "camera of shot {shot_id} has no usable aim direction")
             }
+            Self::NonFiniteValue { shot_id, node_id, field } => match node_id {
+                Some(node_id) => write!(
+                    f,
+                    "field {field} of node {node_id} in shot {shot_id} must be finite"
+                ),
+                None => write!(f, "field {field} in shot {shot_id} must be finite"),
+            },
+            Self::UnknownParentNode { shot_id, node_id, parent_node_id } => write!(
+                f,
+                "node {node_id} in shot {shot_id} has undeclared parent {parent_node_id}"
+            ),
+            Self::NodeParentCycle { shot_id, node_id } => {
+                write!(f, "parent cycle involving node {node_id} in shot {shot_id}")
+            }
         }
     }
 }
@@ -161,7 +193,17 @@ pub struct EvaluatedScalarChannel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvaluatedNodePose {
     pub node_id: String,
+    /// Declared parent (`parentNodeId`), if any. Kept so callers can
+    /// walk the evaluated hierarchy without the source document.
+    pub parent_node_id: Option<String>,
+    /// Local transform: static `transform` overridden component-wise by
+    /// any `location` / `rotationEulerDeg` / `scale` channel.
     pub transform: Transform3D,
+    /// World-space origin: the parent's world transform composed with
+    /// this node's local `T(location) * R(rotationEulerDeg) * S(scale)`
+    /// (§4.1), recursively to the root. Equal to `transform.location`
+    /// for root-level nodes.
+    pub world_location: [f64; 3],
     pub petal_opening_angle_deg: Option<f64>,
     pub segment_lit: Option<f64>,
 }
@@ -205,6 +247,13 @@ impl EvaluatedFramePose {
     /// The evaluated location of one node, if declared.
     pub fn location_of(&self, node_id: &str) -> Option<[f64; 3]> {
         self.node(node_id).map(|n| n.transform.location)
+    }
+
+    /// The evaluated world-space location of one node (§4.1 composed
+    /// parent chain), if declared. Equal to [`Self::location_of`] for
+    /// root-level nodes.
+    pub fn world_location_of(&self, node_id: &str) -> Option<[f64; 3]> {
+        self.node(node_id).map(|n| n.world_location)
     }
 }
 
@@ -395,13 +444,15 @@ fn validate_channel(shot_id: &str, ch: &KeyframeChannel) -> Result<(), PoseEvalE
                 }
             }
         }
-        if ch.interpolation == Interpolation::Bezier {
-            if let Some(handle) = &key.handle_out {
-                check_shape(shot_id, ch, key.frame, handle, vec3)?;
-            }
-            if let Some(handle) = &key.handle_in {
-                check_shape(shot_id, ch, key.frame, handle, vec3)?;
-            }
+        // Handles carry absolute values with the value shape (§7), so
+        // any handle that is present — Bézier or not — must be correctly
+        // shaped and finite; a non-finite handle would poison every
+        // interpolated frame of the segment.
+        if let Some(handle) = &key.handle_out {
+            check_shape(shot_id, ch, key.frame, handle, vec3)?;
+        }
+        if let Some(handle) = &key.handle_in {
+            check_shape(shot_id, ch, key.frame, handle, vec3)?;
         }
     }
     Ok(())
@@ -414,25 +465,157 @@ fn check_shape(
     value: &KeyframeValue,
     vec3: bool,
 ) -> Result<(), PoseEvalError> {
-    let ok = if vec3 {
-        value.as_vec3().is_some()
+    // Shape first, then finiteness: every component of a correctly
+    // shaped value or Bézier handle must be finite (§1.1, §7), so no
+    // `NaN`/`±Inf` keyframe or handle can reach interpolation.
+    if vec3 {
+        match value.as_vec3() {
+            Some(components) if components.iter().all(|v| v.is_finite()) => Ok(()),
+            Some(_) => Err(invalid(shot_id, ch, frame, "value must be finite")),
+            None => Err(invalid(
+                shot_id,
+                ch,
+                frame,
+                "vec3 property needs a 3-component value",
+            )),
+        }
     } else {
-        value.as_scalar().is_some()
-    };
-    if ok {
+        match value.as_scalar() {
+            Some(v) if v.is_finite() => Ok(()),
+            Some(_) => Err(invalid(shot_id, ch, frame, "value must be finite")),
+            None => Err(invalid(
+                shot_id,
+                ch,
+                frame,
+                "scalar property needs one number",
+            )),
+        }
+    }
+}
+
+fn non_finite(shot_id: &str, node_id: Option<&str>, field: &'static str) -> PoseEvalError {
+    PoseEvalError::NonFiniteValue {
+        shot_id: shot_id.to_string(),
+        node_id: node_id.map(str::to_string),
+        field,
+    }
+}
+
+fn require_vec3_finite(
+    shot_id: &str,
+    node_id: Option<&str>,
+    field: &'static str,
+    value: [f64; 3],
+) -> Result<(), PoseEvalError> {
+    if value.iter().all(|v| v.is_finite()) {
         Ok(())
     } else {
-        Err(invalid(
-            shot_id,
-            ch,
-            frame,
-            if vec3 {
-                "vec3 property needs a 3-component value"
-            } else {
-                "scalar property needs one number"
-            },
-        ))
+        Err(non_finite(shot_id, node_id, field))
     }
+}
+
+/// Reject non-finite static node transforms and camera fields before
+/// any evaluation, so a public `ShotDocument` can never evaluate to a
+/// pose containing `NaN` or `±Inf` through an unkeyframed field.
+fn validate_static_finite(doc: &ShotDocument) -> Result<(), PoseEvalError> {
+    let shot_id = doc.shot_id.as_str();
+    for node in &doc.nodes {
+        let node_id = node.node_id.as_str();
+        require_vec3_finite(shot_id, Some(node_id), "location", node.transform.location)?;
+        require_vec3_finite(
+            shot_id,
+            Some(node_id),
+            "rotationEulerDeg",
+            node.transform.rotation_euler_deg,
+        )?;
+        require_vec3_finite(shot_id, Some(node_id), "scale", node.transform.scale)?;
+    }
+    let camera = &doc.camera;
+    require_vec3_finite(shot_id, None, "camera.location", camera.location)?;
+    if let Some(target) = camera.target {
+        require_vec3_finite(shot_id, None, "camera.target", target)?;
+    }
+    if let Some(rotation) = camera.rotation_euler_deg {
+        require_vec3_finite(shot_id, None, "camera.rotationEulerDeg", rotation)?;
+    }
+    for (field, value) in [
+        ("camera.lensMm", camera.lens_mm),
+        ("camera.sensorWidthMm", camera.sensor_width_mm),
+        ("camera.clipStart", camera.clip_start),
+        ("camera.clipEnd", camera.clip_end),
+    ] {
+        if !value.is_finite() {
+            return Err(non_finite(shot_id, None, field));
+        }
+    }
+    Ok(())
+}
+
+/// Rotate `point` by Euler XYZ degrees (§1.2): X first, then Y, then
+/// Z — i.e. `Rz * Ry * Rx * point`, matching `camera_forward`.
+fn rotate_euler_xyz_deg(point: [f64; 3], rotation_deg: [f64; 3]) -> [f64; 3] {
+    let (sx, cx) = rotation_deg[0].to_radians().sin_cos();
+    let (sy, cy) = rotation_deg[1].to_radians().sin_cos();
+    let (sz, cz) = rotation_deg[2].to_radians().sin_cos();
+    // Rx
+    let p = [
+        point[0],
+        cx * point[1] - sx * point[2],
+        sx * point[1] + cx * point[2],
+    ];
+    // Ry
+    let p = [cy * p[0] + sy * p[2], p[1], -sy * p[0] + cy * p[2]];
+    // Rz
+    [cz * p[0] - sz * p[1], sz * p[0] + cz * p[1], p[2]]
+}
+
+/// World location of node `index` (§4.1): walk the parent chain to the
+/// root, applying each ancestor's local transform as
+/// `ancestor.location + R_ancestor * (S_ancestor * p)` (component-wise
+/// scale, then XYZ rotation, then translation) from the immediate
+/// parent outward. Unknown parents and cycles are clean errors.
+fn world_location_of_index(
+    shot_id: &str,
+    index: usize,
+    node_ids: &[String],
+    parents: &[Option<String>],
+    transforms: &[Transform3D],
+    index_of: &std::collections::BTreeMap<&str, usize>,
+) -> Result<[f64; 3], PoseEvalError> {
+    let mut point = transforms[index].location;
+    let mut visited: BTreeSet<usize> = BTreeSet::new();
+    visited.insert(index);
+    let mut current = index;
+    while let Some(parent_id) = &parents[current] {
+        let parent_index = index_of.get(parent_id.as_str()).copied().ok_or_else(|| {
+            PoseEvalError::UnknownParentNode {
+                shot_id: shot_id.to_string(),
+                node_id: node_ids[current].clone(),
+                parent_node_id: parent_id.clone(),
+            }
+        })?;
+        if !visited.insert(parent_index) {
+            return Err(PoseEvalError::NodeParentCycle {
+                shot_id: shot_id.to_string(),
+                node_id: node_ids[parent_index].clone(),
+            });
+        }
+        let parent = transforms[parent_index];
+        let scaled = [
+            point[0] * parent.scale[0],
+            point[1] * parent.scale[1],
+            point[2] * parent.scale[2],
+        ];
+        let rotated = rotate_euler_xyz_deg(scaled, parent.rotation_euler_deg);
+        point = [
+            parent.location[0] + rotated[0],
+            parent.location[1] + rotated[1],
+            parent.location[2] + rotated[2],
+        ];
+        current = parent_index;
+    }
+    require_vec3_finite(shot_id, Some(&node_ids[index]), "worldLocation", point)?;
+    Ok(point)
 }
 
 /// One scalar component under one interpolation mode. `t` is clamped by
@@ -610,6 +793,7 @@ pub fn evaluate_shot_pose(
         }
         validate_channel(&doc.shot_id, ch)?;
     }
+    validate_static_finite(doc)?;
 
     let mut scalars = Vec::new();
     for ch in &doc.channels {
@@ -617,15 +801,23 @@ pub fn evaluate_shot_pose(
             ch.property,
             AnimProperty::PetalOpeningAngleDeg | AnimProperty::SegmentLit
         ) {
+            let value = eval_scalar(&doc.shot_id, ch, frame)?;
+            if !value.is_finite() {
+                return Err(non_finite(&doc.shot_id, Some(&ch.node_id), "scalarValue"));
+            }
             scalars.push(EvaluatedScalarChannel {
                 node_id: ch.node_id.clone(),
                 property: ch.property.clone(),
-                value: eval_scalar(&doc.shot_id, ch, frame)?,
+                value,
             });
         }
     }
 
-    let mut nodes = Vec::with_capacity(doc.nodes.len());
+    // First pass: local transforms and scalar fields per node. World
+    // locations need every node's evaluated transform, so they are
+    // composed in a second pass (§4.1).
+    let mut local: Vec<(Transform3D, Option<f64>, Option<f64>)> =
+        Vec::with_capacity(doc.nodes.len());
     for node in &doc.nodes {
         let mut transform = node.transform;
         let mut petal_opening_angle_deg = None;
@@ -652,9 +844,52 @@ pub fn evaluate_shot_pose(
                 }
             }
         }
+        // Finite inputs can still overflow interpolation arithmetic;
+        // never let a non-finite evaluated transform escape as `Ok`.
+        require_vec3_finite(
+            &doc.shot_id,
+            Some(&node.node_id),
+            "location",
+            transform.location,
+        )?;
+        require_vec3_finite(
+            &doc.shot_id,
+            Some(&node.node_id),
+            "rotationEulerDeg",
+            transform.rotation_euler_deg,
+        )?;
+        require_vec3_finite(&doc.shot_id, Some(&node.node_id), "scale", transform.scale)?;
+        for scalar in [petal_opening_angle_deg, segment_lit].into_iter().flatten() {
+            if !scalar.is_finite() {
+                return Err(non_finite(&doc.shot_id, Some(&node.node_id), "scalarValue"));
+            }
+        }
+        local.push((transform, petal_opening_angle_deg, segment_lit));
+    }
+
+    let node_ids_vec: Vec<String> = doc.nodes.iter().map(|n| n.node_id.clone()).collect();
+    let parents: Vec<Option<String>> = doc.nodes.iter().map(|n| n.parent_node_id.clone()).collect();
+    let transforms: Vec<Transform3D> = local.iter().map(|(t, _, _)| *t).collect();
+    let mut index_of: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (i, id) in node_ids_vec.iter().enumerate() {
+        index_of.entry(id.as_str()).or_insert(i);
+    }
+    let mut nodes = Vec::with_capacity(doc.nodes.len());
+    for (i, node) in doc.nodes.iter().enumerate() {
+        let world_location = world_location_of_index(
+            &doc.shot_id,
+            i,
+            &node_ids_vec,
+            &parents,
+            &transforms,
+            &index_of,
+        )?;
+        let (transform, petal_opening_angle_deg, segment_lit) = local[i];
         nodes.push(EvaluatedNodePose {
             node_id: node.node_id.clone(),
+            parent_node_id: node.parent_node_id.clone(),
             transform,
+            world_location,
             petal_opening_angle_deg,
             segment_lit,
         });
@@ -824,7 +1059,9 @@ fn check_contiguous_coverage(ordered: &[&ShotDocument]) -> Result<(), Continuity
 /// multi-shot sequence.
 ///
 /// For each shot (in chronological order) the subject node's evaluated
-/// location is projected onto that shot's camera right axis
+/// *world* location (§4.1 parent composition, via
+/// [`EvaluatedFramePose::world_location_of`]) is projected onto that
+/// shot's camera right axis
 /// (`right = normalize(cross(forward, world_up))`, world up `[0, 0, 1]`).
 /// The projected coordinate must never decrease (beyond a 1e-9
 /// numerical-noise tolerance) between consecutive
@@ -832,9 +1069,11 @@ fn check_contiguous_coverage(ordered: &[&ShotDocument]) -> Result<(), Continuity
 /// screen-right motion (`dot(displacement, cam_right) > 0`); a camera on
 /// the opposite side of the 180-degree line flips the projection and is
 /// rejected. Stationary shots (the subject waiting or resting) contribute
-/// a constant projection and pass. The subject's evaluated *local*
-/// location is projected, so this is exact for root-level subjects such
-/// as the benchmark bead.
+/// a constant projection and pass. Projecting world coordinates — not
+/// raw local ones — means a stationary child carried by a moving parent
+/// counts as moving, and a child moving right locally under a parent
+/// moving farther left counts as reversing. For root-level subjects
+/// such as the benchmark bead, world and local locations coincide.
 pub fn verify_left_to_right_continuity(
     shots: &[ShotDocument],
     subject_node_id: &str,
@@ -861,7 +1100,7 @@ pub fn verify_left_to_right_continuity(
         let mut last_screen = 0.0;
         for frame in start..end {
             let pose = evaluate_shot_pose(shot, frame)?;
-            let location = pose.location_of(subject_node_id).ok_or_else(|| {
+            let location = pose.world_location_of(subject_node_id).ok_or_else(|| {
                 ContinuityError::SubjectNotFound {
                     node_id: subject_node_id.to_string(),
                 }

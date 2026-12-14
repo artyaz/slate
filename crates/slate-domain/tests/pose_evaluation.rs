@@ -734,3 +734,340 @@ fn static_transform_and_scalars_without_channels() {
     assert_eq!(pose.nodes[0].petal_opening_angle_deg, None);
     assert!(pose.scalars.is_empty());
 }
+
+#[test]
+fn non_finite_keyframe_values_are_rejected() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        // Scalar property value.
+        let doc = single_channel_doc(
+            AnimProperty::PetalOpeningAngleDeg,
+            Interpolation::Linear,
+            vec![sc(0, 0.0), sc(50, bad)],
+        );
+        let err = evaluate_shot_pose(&doc, 25).expect_err("non-finite scalar must be rejected");
+        assert!(
+            matches!(err, PoseEvalError::InvalidKeyframeValue { .. }),
+            "{bad}: {err}"
+        );
+        // Vec3 property value, one bad component.
+        let doc = single_channel_doc(
+            AnimProperty::Location,
+            Interpolation::Linear,
+            vec![v3(0, [0.0, 0.0, 0.0]), v3(50, [1.0, bad, 3.0])],
+        );
+        let err = evaluate_shot_pose(&doc, 25).expect_err("non-finite vec3 must be rejected");
+        assert!(
+            matches!(err, PoseEvalError::InvalidKeyframeValue { .. }),
+            "{bad}: {err}"
+        );
+    }
+}
+
+#[test]
+fn non_finite_bezier_handles_are_rejected() {
+    // Scalar handleOut = NaN.
+    let mut k0 = sc(0, 0.0);
+    k0.handle_out = Some(KeyframeValue::Scalar(f64::NAN));
+    let mut k1 = sc(40, 100.0);
+    k1.handle_in = Some(KeyframeValue::Scalar(0.0));
+    let doc = single_channel_doc(
+        AnimProperty::PetalOpeningAngleDeg,
+        Interpolation::Bezier,
+        vec![k0, k1],
+    );
+    assert!(matches!(
+        evaluate_shot_pose(&doc, 10),
+        Err(PoseEvalError::InvalidKeyframeValue { .. })
+    ));
+    // Scalar handleIn = +Inf.
+    let mut k0 = sc(0, 0.0);
+    k0.handle_out = Some(KeyframeValue::Scalar(10.0));
+    let mut k1 = sc(40, 100.0);
+    k1.handle_in = Some(KeyframeValue::Scalar(f64::INFINITY));
+    let doc = single_channel_doc(
+        AnimProperty::PetalOpeningAngleDeg,
+        Interpolation::Bezier,
+        vec![k0, k1],
+    );
+    assert!(matches!(
+        evaluate_shot_pose(&doc, 10),
+        Err(PoseEvalError::InvalidKeyframeValue { .. })
+    ));
+    // Vec3 handle with a NaN component.
+    let mut k0 = v3(0, [0.0; 3]);
+    k0.handle_out = Some(KeyframeValue::Vec(vec![0.0, f64::NAN, 0.0]));
+    let doc = single_channel_doc(
+        AnimProperty::Location,
+        Interpolation::Bezier,
+        vec![k0, v3(40, [3.0; 3])],
+    );
+    assert!(matches!(
+        evaluate_shot_pose(&doc, 10),
+        Err(PoseEvalError::InvalidKeyframeValue { .. })
+    ));
+}
+
+#[test]
+fn non_finite_static_transforms_are_rejected() {
+    // Location, rotation, and scale components — even though the
+    // location channel below would override the static location.
+    for mutate in [
+        (|n: &mut SceneNode| n.transform.location[1] = f64::NAN) as fn(&mut SceneNode),
+        (|n: &mut SceneNode| n.transform.rotation_euler_deg[0] = f64::INFINITY),
+        (|n: &mut SceneNode| n.transform.scale[2] = f64::NEG_INFINITY),
+        (|n: &mut SceneNode| n.transform.scale[0] = f64::NAN),
+    ] {
+        let mut doc = single_channel_doc(
+            AnimProperty::Location,
+            Interpolation::Linear,
+            vec![v3(0, [0.0; 3]), v3(50, [1.0; 3])],
+        );
+        mutate(&mut doc.nodes[0]);
+        let err = evaluate_shot_pose(&doc, 10).expect_err("non-finite static transform");
+        assert!(matches!(err, PoseEvalError::NonFiniteValue { .. }), "{err}");
+    }
+}
+
+#[test]
+fn non_finite_camera_fields_are_rejected() {
+    let mutations: Vec<fn(&mut ShotDocument)> = vec![
+        |d| d.camera.location[0] = f64::NAN,
+        |d| d.camera.target = Some([0.0, f64::INFINITY, 0.0]),
+        |d| {
+            d.camera.target = None;
+            d.camera.rotation_euler_deg = Some([f64::NAN, 0.0, 0.0]);
+        },
+        |d| d.camera.lens_mm = f64::INFINITY,
+        |d| d.camera.sensor_width_mm = f64::NAN,
+        |d| d.camera.clip_start = f64::NEG_INFINITY,
+        |d| d.camera.clip_end = f64::NAN,
+    ];
+    for mutate in mutations {
+        let mut doc = single_channel_doc(
+            AnimProperty::Location,
+            Interpolation::Linear,
+            vec![v3(0, [0.0; 3]), v3(50, [1.0; 3])],
+        );
+        mutate(&mut doc);
+        let err = evaluate_shot_pose(&doc, 10).expect_err("non-finite camera must be rejected");
+        assert!(matches!(err, PoseEvalError::NonFiniteValue { .. }), "{err}");
+        // Continuity surfaces the same clean pose error, never a NaN dot.
+        let err = verify_left_to_right_continuity(&[doc], "node:a")
+            .expect_err("non-finite camera must fail continuity cleanly");
+        assert!(matches!(err, ContinuityError::Pose(_)), "{err}");
+    }
+}
+
+fn child_node(node_id: &str, parent: &str, location: [f64; 3]) -> SceneNode {
+    let mut n = node(node_id, location);
+    n.parent_node_id = Some(parent.to_string());
+    n
+}
+
+fn assert_vec3_near(actual: [f64; 3], expected: [f64; 3]) {
+    for c in 0..3 {
+        assert!(
+            (actual[c] - expected[c]).abs() < 1e-9,
+            "component {c}: {actual:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn world_location_composes_parent_scale_rotation_and_translation() {
+    // Parent: location [1,0,0], Rz=90deg, scale [2,1,1].
+    // Child local [1,0,0] -> scaled [2,0,0] -> rotated [0,2,0] -> +[1,0,0].
+    let mut parent = node("node:carrier", [1.0, 0.0, 0.0]);
+    parent.transform.rotation_euler_deg = [0.0, 0.0, 90.0];
+    parent.transform.scale = [2.0, 1.0, 1.0];
+    let child = child_node("node:child", "node:carrier", [1.0, 0.0, 0.0]);
+    // Grandchild local [0,1,0] -> child point [1,1,0] -> scaled [2,1,0]
+    // -> rotated [-1,2,0] -> +[1,0,0] = [0,2,0].
+    let grandchild = child_node("node:grandchild", "node:child", [0.0, 1.0, 0.0]);
+    let doc = shot_doc(
+        "shot:world",
+        0,
+        10,
+        camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]),
+        vec![parent, child, grandchild],
+        vec![],
+    );
+    let pose = evaluate_shot_pose(&doc, 0).unwrap();
+    assert_vec3_near(
+        pose.world_location_of("node:carrier").unwrap(),
+        [1.0, 0.0, 0.0],
+    );
+    assert_vec3_near(
+        pose.world_location_of("node:child").unwrap(),
+        [1.0, 2.0, 0.0],
+    );
+    assert_vec3_near(
+        pose.world_location_of("node:grandchild").unwrap(),
+        [0.0, 2.0, 0.0],
+    );
+    assert_eq!(pose.world_location_of("node:missing"), None);
+    assert_eq!(
+        pose.node("node:child").unwrap().parent_node_id,
+        Some("node:carrier".to_string())
+    );
+}
+
+#[test]
+fn stationary_child_of_left_to_right_parent_passes_continuity() {
+    // (a) Child local location never changes; the parent carries it
+    // left-to-right, so world-space continuity must pass.
+    let carrier = node("node:carrier", [-5.0, 0.0, 0.0]);
+    let child = child_node("node:child", "node:carrier", [0.5, 0.0, 0.0]);
+    let doc = shot_doc(
+        "shot:carry",
+        0,
+        100,
+        camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]),
+        vec![carrier, child],
+        vec![channel(
+            "node:carrier",
+            AnimProperty::Location,
+            Interpolation::Linear,
+            vec![v3(0, [-5.0, 0.0, 0.0]), v3(99, [5.0, 0.0, 0.0])],
+        )],
+    );
+    let pose0 = evaluate_shot_pose(&doc, 0).unwrap();
+    assert_eq!(pose0.location_of("node:child"), Some([0.5, 0.0, 0.0]));
+    assert_eq!(
+        pose0.world_location_of("node:child"),
+        Some([-4.5, 0.0, 0.0])
+    );
+    let pose99 = evaluate_shot_pose(&doc, 99).unwrap();
+    assert_eq!(pose99.location_of("node:child"), Some([0.5, 0.0, 0.0]));
+    assert_eq!(
+        pose99.world_location_of("node:child"),
+        Some([5.5, 0.0, 0.0])
+    );
+    verify_left_to_right_continuity(&[doc], "node:child")
+        .expect("stationary child carried left-to-right must pass");
+}
+
+#[test]
+fn child_moving_right_under_faster_left_parent_fails_continuity() {
+    // (b) Child moves right locally (+5) while the parent moves left
+    // farther (-20): world motion is right-to-left, a reversal.
+    let carrier = node("node:carrier", [10.0, 0.0, 0.0]);
+    let child = child_node("node:child", "node:carrier", [0.0; 3]);
+    let doc = shot_doc(
+        "shot:reverse",
+        0,
+        100,
+        camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]),
+        vec![carrier, child],
+        vec![
+            channel(
+                "node:carrier",
+                AnimProperty::Location,
+                Interpolation::Linear,
+                vec![v3(0, [10.0, 0.0, 0.0]), v3(99, [-10.0, 0.0, 0.0])],
+            ),
+            channel(
+                "node:child",
+                AnimProperty::Location,
+                Interpolation::Linear,
+                vec![v3(0, [0.0; 3]), v3(99, [5.0, 0.0, 0.0])],
+            ),
+        ],
+    );
+    assert_eq!(
+        evaluate_shot_pose(&doc, 99)
+            .unwrap()
+            .world_location_of("node:child"),
+        Some([-5.0, 0.0, 0.0])
+    );
+    let err = verify_left_to_right_continuity(&[doc], "node:child")
+        .expect_err("world right-to-left motion must fail continuity");
+    assert!(
+        matches!(
+            err,
+            ContinuityError::ScreenMotionReversed { .. }
+                | ContinuityError::ScreenDirectionReversed { .. }
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn root_level_subject_keeps_existing_continuity_behaviour() {
+    // (c) No parent: world == local, and rightward passes / leftward fails
+    // exactly as before world composition existed.
+    let rightward = single_channel_doc(
+        AnimProperty::Location,
+        Interpolation::Linear,
+        vec![v3(0, [-1.0, 0.0, 0.0]), v3(99, [1.0, 0.0, 0.0])],
+    );
+    let pose = evaluate_shot_pose(&rightward, 50).unwrap();
+    assert_eq!(pose.world_location_of("node:a"), pose.location_of("node:a"));
+    verify_left_to_right_continuity(&[rightward], "node:a").expect("root rightward passes");
+
+    let leftward = single_channel_doc(
+        AnimProperty::Location,
+        Interpolation::Linear,
+        vec![v3(0, [1.0, 0.0, 0.0]), v3(99, [-1.0, 0.0, 0.0])],
+    );
+    let err = verify_left_to_right_continuity(&[leftward], "node:a")
+        .expect_err("root leftward must fail");
+    assert!(
+        matches!(
+            err,
+            ContinuityError::ScreenMotionReversed { .. }
+                | ContinuityError::ScreenDirectionReversed { .. }
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn unknown_parent_and_parent_cycles_are_rejected() {
+    // Unknown parent.
+    let orphan = child_node("node:child", "node:ghost", [0.0; 3]);
+    let doc = shot_doc(
+        "shot:orphan",
+        0,
+        10,
+        camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]),
+        vec![orphan],
+        vec![],
+    );
+    let err = evaluate_shot_pose(&doc, 0).expect_err("unknown parent must be rejected");
+    assert!(
+        matches!(err, PoseEvalError::UnknownParentNode { .. }),
+        "{err}"
+    );
+    // Two-node cycle.
+    let a = child_node("node:a", "node:b", [0.0; 3]);
+    let b = child_node("node:b", "node:a", [1.0, 0.0, 0.0]);
+    let doc = shot_doc(
+        "shot:cycle",
+        0,
+        10,
+        camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]),
+        vec![a, b],
+        vec![],
+    );
+    let err = evaluate_shot_pose(&doc, 0).expect_err("parent cycle must be rejected");
+    assert!(
+        matches!(err, PoseEvalError::NodeParentCycle { .. }),
+        "{err}"
+    );
+    // Self-parent is a cycle of length one.
+    let s = child_node("node:self", "node:self", [0.0; 3]);
+    let doc = shot_doc(
+        "shot:self",
+        0,
+        10,
+        camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]),
+        vec![s],
+        vec![],
+    );
+    let err = evaluate_shot_pose(&doc, 0).expect_err("self-parent must be rejected");
+    assert!(
+        matches!(err, PoseEvalError::NodeParentCycle { .. }),
+        "{err}"
+    );
+}
