@@ -8,6 +8,7 @@
 pub mod artifact_store;
 pub mod project_directory;
 pub mod provenance;
+pub mod run_manifest;
 pub mod run_store;
 
 pub use artifact_store::LocalArtifactStore;
@@ -18,6 +19,11 @@ pub use project_directory::{
 pub use provenance::{
     ArtifactLineage, ArtifactProvenanceError, ArtifactProvenanceRecord, ArtifactProvenanceStore,
     PublishWithProvenance,
+};
+pub use run_manifest::{
+    LocalOverride, LocalOverrideEntry, ManifestError, ManifestSharedEntry, PinnedSharedEntry,
+    RequestedSharedAsset, ResolvedAsset, ResolvedManifestAsset, RunManifest, RunManifestStore,
+    SharedAssetRequest,
 };
 pub use run_store::LocalRunStore;
 
