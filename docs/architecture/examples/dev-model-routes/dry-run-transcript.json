@@ -1,0 +1,173 @@
+{
+  "transcriptId": "slate.dev-model-routes.dry-run.v1",
+  "schemaRef": "./dev-routes.v1.schema.json",
+  "configRef": "./default-routes.json",
+  "mode": "dry-run",
+  "liveDispatch": false,
+  "credentialReads": false,
+  "description": "Dry-run routing traces for dev-model-routes (SLA-31). No provider is contacted and no credential value is read; credential checks report simulated present/missing availability only. Cases (a)-(e) are the scenarios required by SLA-31. Case (d) states its routeConfigUsed inline because it illustrates a locally configured fallback; default-routes.json ships worker roles with fallbacks: [] (fail closed).",
+  "cases": [
+    {
+      "case": "a",
+      "caseId": "a-skill-change-to-gpt-astra",
+      "scenario": "A development skill package change is dispatched to the skill_author role.",
+      "role": "skill_author",
+      "taskKind": "skill-change",
+      "steps": [
+        { "step": "resolve-role", "result": "pass", "detail": "skill_author found in routes" },
+        { "step": "validate-provider-instance", "result": "pass", "detail": "exact match: providerInstanceId 'codex' is registered" },
+        { "step": "validate-model", "result": "pass", "detail": "exact match: model 'gpt-6.3-astra' on instance 'codex'" },
+        { "step": "validate-options", "result": "pass", "detail": "reasoningEffort 'high' is supported by codex/gpt-6.3-astra" },
+        { "step": "validate-capabilities", "result": "pass", "detail": "tool-use and structured-output supported" },
+        { "step": "validate-credential", "result": "pass", "detail": "env:CODEX_API_KEY simulated present; value not read" },
+        { "step": "dispatch-decision", "result": "pass", "detail": "dry-run: would dispatch to primary route; no live request sent" }
+      ],
+      "outcome": "routed",
+      "selectedRoute": {
+        "label": "GPT Astra",
+        "providerInstanceId": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoningEffort": "high",
+        "credentialRef": "env:CODEX_API_KEY"
+      },
+      "viaFallback": false,
+      "dispatched": false
+    },
+    {
+      "case": "b",
+      "caseId": "b-implementation-to-muse-ember",
+      "scenario": "An implementation task is dispatched to the implementer role.",
+      "role": "implementer",
+      "taskKind": "implementation",
+      "steps": [
+        { "step": "resolve-role", "result": "pass", "detail": "implementer found in routes" },
+        { "step": "validate-provider-instance", "result": "pass", "detail": "exact match: providerInstanceId 'muse' is registered" },
+        { "step": "validate-model", "result": "pass", "detail": "exact match: model 'muse-ember-1.1' on instance 'muse'" },
+        { "step": "validate-options", "result": "pass", "detail": "reasoningEffort 'high' is supported by muse/muse-ember-1.1" },
+        { "step": "validate-capabilities", "result": "pass", "detail": "tool-use and structured-output supported" },
+        { "step": "validate-credential", "result": "pass", "detail": "env:MUSE_API_KEY simulated present; value not read" },
+        { "step": "dispatch-decision", "result": "pass", "detail": "dry-run: would dispatch to primary route; no live request sent" }
+      ],
+      "outcome": "routed",
+      "selectedRoute": {
+        "label": "Muse Ember",
+        "providerInstanceId": "muse",
+        "model": "muse-ember-1.1",
+        "reasoningEffort": "high",
+        "credentialRef": "env:MUSE_API_KEY"
+      },
+      "viaFallback": false,
+      "dispatched": false
+    },
+    {
+      "case": "c",
+      "caseId": "c-independent-review-to-reviewer-route",
+      "scenario": "Work authored by the implementer (Muse Ember) is sent for independent review.",
+      "role": "reviewer",
+      "taskKind": "independent-review",
+      "authorRoute": {
+        "providerInstanceId": "muse",
+        "model": "muse-ember-1.1",
+        "authorRole": "implementer"
+      },
+      "steps": [
+        { "step": "resolve-role", "result": "pass", "detail": "reviewer found in routes" },
+        { "step": "validate-provider-instance", "result": "pass", "detail": "exact match: providerInstanceId 'antigravity' is registered" },
+        { "step": "validate-model", "result": "pass", "detail": "exact match: model 'gemini-4-neon' on instance 'antigravity'" },
+        { "step": "validate-options", "result": "pass", "detail": "no reasoningEffort configured for the reviewer primary route" },
+        { "step": "validate-capabilities", "result": "pass", "detail": "tool-use and structured-output supported" },
+        { "step": "validate-credential", "result": "pass", "detail": "env:ANTIGRAVITY_API_KEY simulated present; value not read" },
+        { "step": "validate-reviewer-independence", "result": "pass", "detail": "independence 'distinct-route': reviewer antigravity/gemini-4-neon differs from author route muse/muse-ember-1.1" },
+        { "step": "dispatch-decision", "result": "pass", "detail": "dry-run: would dispatch to reviewer primary route; no live request sent" }
+      ],
+      "outcome": "routed",
+      "selectedRoute": {
+        "label": "Neon (independent reviewer)",
+        "providerInstanceId": "antigravity",
+        "model": "gemini-4-neon",
+        "credentialRef": "env:ANTIGRAVITY_API_KEY",
+        "independence": "distinct-route",
+        "mustDifferFromAuthorRoute": true
+      },
+      "viaFallback": false,
+      "dispatched": false
+    },
+    {
+      "case": "d",
+      "caseId": "d-unavailable-primary-with-configured-fallback",
+      "scenario": "The implementer primary route is unavailable before dispatch (simulated missing credential) and the role configures an explicit fallback. Only that listed fallback may be selected.",
+      "role": "implementer",
+      "taskKind": "implementation",
+      "routeConfigUsed": {
+        "providerInstanceId": "muse",
+        "model": "muse-ember-1.1",
+        "reasoningEffort": "high",
+        "credentialRef": "env:MUSE_API_KEY",
+        "fallbacks": [
+          {
+            "label": "GPT Astra",
+            "providerInstanceId": "codex",
+            "model": "gpt-6.3-astra",
+            "reasoningEffort": "high",
+            "credentialRef": "env:CODEX_API_KEY"
+          }
+        ]
+      },
+      "steps": [
+        { "step": "resolve-role", "result": "pass", "detail": "implementer found in routes" },
+        { "step": "validate-provider-instance", "result": "pass", "detail": "exact match: providerInstanceId 'muse' is registered" },
+        { "step": "validate-model", "result": "pass", "detail": "exact match: model 'muse-ember-1.1' on instance 'muse'" },
+        { "step": "validate-options", "result": "pass", "detail": "reasoningEffort 'high' is supported by muse/muse-ember-1.1" },
+        { "step": "validate-capabilities", "result": "pass", "detail": "tool-use and structured-output supported" },
+        { "step": "validate-credential", "result": "fail", "detail": "env:MUSE_API_KEY simulated missing; primary route unavailable BEFORE dispatch, nothing sent" },
+        { "step": "fallback-selection", "result": "pass", "detail": "fallbacks[0] codex/gpt-6.3-astra is explicitly configured for this role; no unlisted provider considered" },
+        { "step": "validate-fallback-route", "result": "pass", "detail": "exact providerInstanceId 'codex', exact model 'gpt-6.3-astra', reasoningEffort 'high', env:CODEX_API_KEY simulated present" },
+        { "step": "dispatch-decision", "result": "pass", "detail": "dry-run: would dispatch to fallbacks[0]; primary skip and reason recorded; no live request sent" }
+      ],
+      "outcome": "routed-via-configured-fallback",
+      "selectedRoute": {
+        "label": "GPT Astra",
+        "providerInstanceId": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoningEffort": "high",
+        "credentialRef": "env:CODEX_API_KEY"
+      },
+      "viaFallback": true,
+      "fallbackIndex": 0,
+      "primarySkippedReason": "primary route unavailable before dispatch: credential env:MUSE_API_KEY simulated missing",
+      "silentSwitch": false,
+      "dispatched": false
+    },
+    {
+      "case": "e",
+      "caseId": "e-unavailable-route-without-fallback",
+      "scenario": "The tester primary route is unavailable before dispatch and fallbacks[] is empty (as shipped in default-routes.json). Resolution must fail closed; no other provider may be substituted.",
+      "role": "tester",
+      "taskKind": "testing",
+      "steps": [
+        { "step": "resolve-role", "result": "pass", "detail": "tester found in routes" },
+        { "step": "validate-provider-instance", "result": "pass", "detail": "exact match: providerInstanceId 'muse' is registered" },
+        { "step": "validate-model", "result": "pass", "detail": "exact match: model 'muse-ember-1.1' on instance 'muse'" },
+        { "step": "validate-options", "result": "pass", "detail": "reasoningEffort 'high' is supported by muse/muse-ember-1.1" },
+        { "step": "validate-capabilities", "result": "pass", "detail": "tool-use and structured-output supported" },
+        { "step": "validate-credential", "result": "fail", "detail": "env:MUSE_API_KEY simulated missing; route unavailable BEFORE dispatch, nothing sent" },
+        { "step": "fallback-selection", "result": "fail", "detail": "fallbacks[] is empty; no configured fallback exists and no unlisted provider may be substituted" },
+        { "step": "dispatch-decision", "result": "fail", "detail": "fail closed: RouteUnavailable returned, zero dispatch attempts" }
+      ],
+      "outcome": "error",
+      "selectedRoute": null,
+      "viaFallback": false,
+      "silentSwitch": false,
+      "error": {
+        "errorType": "RouteUnavailable",
+        "code": "ROUTE_UNAVAILABLE",
+        "role": "tester",
+        "reason": "primary route unavailable before dispatch and no configured fallback is available",
+        "dispatched": false,
+        "failClosed": true,
+        "nextSafeOperation": "set env:MUSE_API_KEY (or configure an explicit fallbacks[] entry for tester), then re-run dispatch"
+      },
+      "dispatched": false
+    }
+  ]
+}
