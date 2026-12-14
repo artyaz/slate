@@ -3495,6 +3495,7 @@ dependencies = [
  "slate-domain",
  "slate-ports",
  "slate-storage",
+ "slate-workflow",
  "tokio",
 ]
 
