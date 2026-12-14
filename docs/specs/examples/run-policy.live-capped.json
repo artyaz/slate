@@ -31,7 +31,7 @@
         "deny": ["provider.live", "publish"]
       },
       "sound": {
-        "allow": ["media.ffmpeg", "provider.live"],
+        "allow": ["media.ffmpeg", "provider.live", "audio.recorded"],
         "deny": ["publish"]
       }
     },
@@ -49,7 +49,7 @@
         "deny": ["publish"]
       },
       "mix-encode": {
-        "allow": ["media.ffmpeg", "provider.live"],
+        "allow": ["media.ffmpeg", "provider.live", "audio.recorded"],
         "deny": ["publish"]
       }
     }
