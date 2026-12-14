@@ -11,7 +11,7 @@
       "id": "explainer-visible-gauge",
       "example": "explainer-input-to-output-gauge",
       "expected": "accept",
-      "assertions": ["local:gauge@1 is short-local only", "flower@1 remains in input canon and project canon is not mutated", "contact at frame 228 causes gauge segment to light at frame 240", "lit state is visibly held through frame 359", "pacing covers [0,360) contiguously"]
+      "assertions": ["the gauge is a Chunk 0 instantiated short-local asset", "the input contains only shared project canon refs and project canon is not mutated", "contact at frame 228 causes the gauge segment to light at frame 240", "lit state is visibly held through frame 359", "pacing covers [0,360) contiguously"]
     },
     {
       "id": "reject-reversal",

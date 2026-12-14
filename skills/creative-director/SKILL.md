@@ -16,7 +16,7 @@ Turn a story or explainer premise into a short-specific visual direction that an
 
 Input `canon` contains pinned project references. Return the exact references used in `canonUsed`; do not rewrite, rename, re-version, paraphrase, or silently drop a cited rule. Canon is project-wide and read-only. Every new decision belongs only in `shortDirection`: framing suggestions, color emphasis, beat staging, and short-local substitutions.
 
-A local override has short scope. For the gauge explainer, `local:gauge@1` takes the flower's place for this short only. Keep `flower@1` intact as project canon, and do not imply the override changed the project directory, the story cut, or another short. This package cannot publish or mutate any project data.
+A local override has short scope. For the gauge explainer, Chunk 0 instantiates a single-segment gauge as a short-local asset to take the flower's place for this short only. Keep project canon intact, and do not imply the local asset changed the project directory, the story cut, or another short. This package cannot publish or mutate any project data.
 
 ## Anti-cliché rules
 
