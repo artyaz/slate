@@ -139,9 +139,14 @@ constraint (including its `ClaimPhase`), won by exactly one caller through a
 transactional compare-and-swap, so concurrent deliveries and concurrent recovery
 cannot both dispatch paid work. `mark_dispatched` flips `Preparing` to
 `Dispatched` atomically right before dispatch; `release_undispatched_claim`
-succeeds only while still `Preparing`, and spend settlement is an idempotent
-terminal transition by `ReservationId` (exact replay returns the stored record,
-conflicting replay fails), so retries after timeouts apply no delta twice.
+succeeds only while still `Preparing`, spend reservations are keyed per
+`AttemptId` (each retry reserves fresh; `mark_dispatched` requires an active
+reservation for the attempt), unknown outcomes are resolved durably through
+`reconcile_unknown_attempt`, and spend settlement is an idempotent transition
+by `ReservationId` whose only terminal states are `Settled` and `Released`
+(`UnknownOutcomeRetained` stays held and countable until reconciliation
+settles it; exact replay returns the stored record, conflicting replay
+fails), so retries after timeouts apply no delta twice.
 The artifact store writes bytes to a temporary file, hashes them, verifies the
 hash, fsyncs, and renames into a content-addressed immutable path. It never
 overwrites an existing blob and exposes no delete operation. Blob bytes are

@@ -34,7 +34,8 @@ Module ownership and dependency rules are in
    let recovery reclaim it) with no provider reconciliation. Once the phase
    is `Dispatched`, a paid call may have happened: lease expiry or a crash
    maps the claim to reconciliation (`OutcomeUnknown`), and the workflow
-   reconciles by `RequestKey` or provider job ID and resubmits only when
+   reconciles by `RequestKey` or provider job ID through
+   `reconcile_unknown_attempt` (section 3) and resubmits only when
    idempotency is verified. Expiry of a `Dispatched` claim never by itself
    authorizes a blind redispatch.
 4. **Cancellation is future drop.** Adapters must stop issuing new external calls
@@ -213,13 +214,23 @@ pub struct PinnedSkillRef {
     pub version: String,
     pub content_hash: ContentHash,
 }
-/// Spend reservation states owned by the domain spend rules.
+/// Spend reservation states owned by the domain spend rules. Only
+/// `Settled` and `Released` are terminal. `Reserved` (the active held
+/// state) and `UnknownOutcomeRetained` are both non-terminal and both
+/// count against every spend cap while held: `UnknownOutcomeRetained`
+/// means a paid request may have happened, the outcome is not yet known,
+/// and the run has stopped resumably, but once reconciliation resolves
+/// the outcome the reservation can still settle to `Settled` or be
+/// `Released` through `settle_spend`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReservationState {
     Reserved,
     Settled { actual_micros: u64 },
     Released,
-    /// A paid request may have happened. Retain the reservation. Stop resumably.
+    /// A paid request may have happened. Non-terminal: the reservation
+    /// stays held (and counted against caps) until reconciliation
+    /// resolves the outcome and `settle_spend` moves it to `Settled`
+    /// or `Released`.
     UnknownOutcomeRetained,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +239,11 @@ pub struct CostEstimate { pub amount_micros: u64, pub currency: String }
 pub struct SpendReservation {
     pub reservation_id: String,
     pub request_key: RequestKey,
+    /// The attempt this reservation funds. Reservations are keyed by
+    /// `attempt_id` (section 3): every retry attempt reserves its own
+    /// fresh reservation, so a settled or released reservation from a
+    /// prior failed attempt is never reused by a later attempt.
+    pub attempt_id: AttemptId,
     pub run_id: RunId,
     pub stage: StageId,
     pub subject: SubjectKey,
@@ -375,21 +391,52 @@ pub enum SpendSettlement {
     Released,
     RetainUnknownOutcome,
 }
+/// Durable resolution of an attempt whose outcome was unknown. Recorded
+/// by `reconcile_unknown_attempt` as an append-only row linked to the
+/// `attempt_id` it resolves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReconciliationResolution {
+    /// The paid call did execute and succeed: these artifacts are the
+    /// result, and `settled_minor` is the actual cost in minor units to
+    /// settle the attempt's reservation with.
+    ConfirmedSuccess { artifact_refs: Vec<ArtifactRef>, settled_minor: u64 },
+    /// The paid call provably never executed (for example, the provider
+    /// confirms it never received the request): a fresh retry attempt
+    /// may claim the `RequestKey` again.
+    ConfirmedNotExecuted,
+    /// The paid call did execute and fail with this provider error code:
+    /// a fresh retry attempt may claim the `RequestKey` again.
+    ConfirmedFailed { error_code: String },
+}
+/// One append-only reconciliation row. Replaying the identical
+/// resolution for the same `(request_key, attempt_id)` returns the
+/// stored record unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconciliationRecord {
+    pub request_key: RequestKey,
+    pub attempt_id: AttemptId,
+    pub resolution: ReconciliationResolution,
+}
 #[derive(Debug)]
 pub enum RunStoreError {
     NotFound { run_id: RunId },
     /// Expected revision did not match. Reload and retry the transition.
     Conflict { expected: Revision, actual: Revision },
-    /// Same RequestKey already reserved with different terms.
-    ReservationConflict { request_key: RequestKey },
+    /// Same `attempt_id` already reserved with different terms.
+    ReservationConflict { attempt_id: AttemptId },
     /// Dispatch claim is not in the phase or ownership the caller expected
     /// (the claim form of `Conflict`): releasing a claim already in phase
     /// `Dispatched`, marking dispatched twice, or acting on a fenced lease.
     ClaimConflict { request_key: RequestKey, reason: String },
     /// `settle_spend` replay conflicts with the stored terminal state for
-    /// this reservation: a different `actual_micros`, or a different
-    /// terminal settlement such as `Released` after `Settled`.
+    /// this reservation (`Settled` or `Released`): a different
+    /// `actual_micros`, or a different terminal settlement such as
+    /// `Released` after `Settled`.
     SettlementConflict { reservation_id: String },
+    /// A different reconciliation resolution is already recorded for
+    /// this `(request_key, attempt_id)` (the `Conflict` outcome for
+    /// reconciliation): the stored record stands and nothing changes.
+    ReconciliationConflict { request_key: RequestKey, attempt_id: AttemptId },
     DomainRejected { rule: String },
     StorageFailed { reason: String },
 }
@@ -436,7 +483,14 @@ pub trait RunStore: Send + Sync {
         -> Result<AttemptRecord, RunStoreError>;
     /// Atomically transition this lease's claim from `Preparing` to
     /// `Dispatched`, immediately before invoking the external adapter and
-    /// after `record_attempt` and `reserve_spend` are durable. From this
+    /// after `record_attempt` and `reserve_spend` are durable. As part of
+    /// the same transition the store verifies that an active (`Reserved`)
+    /// spend reservation exists for this lease's `attempt_id` — every
+    /// attempt, including every retry under the same `RequestKey`, must
+    /// hold its own fresh reservation before it may dispatch — and fails
+    /// with `ClaimConflict` (changing nothing) when none exists, when the
+    /// reservation for that `attempt_id` is already settled or released,
+    /// or when paid mode is active but no reservation was made. From this
     /// point the claim can no longer be released as undispatched, and a
     /// crash with no recorded outcome reads as `OutcomeUnknown`. Fails with
     /// `ClaimConflict` if the claim is already `Dispatched` or the lease has
@@ -458,29 +512,61 @@ pub trait RunStore: Send + Sync {
     async fn release_undispatched_claim(
         &self, lease: &DispatchLease,
     ) -> Result<(), RunStoreError>;
-    /// Record the terminal outcome for a claimed attempt. This clears the
-    /// dispatch claim (success, proven pre-dispatch failure, or retained
-    /// unknown outcome) so a later claim reads the recorded state above. A
-    /// `Preparing` claim with no dispatched call is released with
-    /// `release_undispatched_claim` instead of recorded here.
+    /// Record the outcome for a claimed attempt. `Succeeded` and proven
+    /// `Failed` outcomes clear the dispatch claim so a later claim reads
+    /// the recorded state above. An `UnknownOutcome` outcome does NOT
+    /// resolve the claim: the attempt stays `UnknownOutcome`, the claim
+    /// keeps reading `OutcomeUnknown`, and no later attempt may dispatch
+    /// for the `RequestKey` until `reconcile_unknown_attempt` durably
+    /// resolves it. A `Preparing` claim with no dispatched call is released
+    /// with `release_undispatched_claim` instead of recorded here.
     async fn update_attempt(
         &self, attempt_id: &AttemptId, outcome: AttemptOutcome,
     ) -> Result<AttemptRecord, RunStoreError>;
+    /// Durably reconcile an attempt recorded as `UnknownOutcome` (or a
+    /// `Dispatched` claim recovered with no outcome). Records an
+    /// append-only `ReconciliationRecord` linked to `attempt_id` and, in
+    /// the same transaction, updates the `RequestKey` claim state:
+    /// `ConfirmedSuccess` makes later claims read `AlreadyCompleted`,
+    /// while `ConfirmedNotExecuted` and `ConfirmedFailed` clear the claim
+    /// so a fresh retry attempt may claim the key again under a new
+    /// `AttemptId`. Replaying the identical resolution for the same
+    /// `(key, attempt_id)` returns `Ok(existing)` with no second effect;
+    /// a conflicting resolution fails with `ReconciliationConflict` (the
+    /// `Conflict` outcome for reconciliation) and changes nothing. The
+    /// caller then settles the unknown attempt's reservation with
+    /// `settle_spend` (`Settled` at the confirmed cost, or `Released`),
+    /// which is permitted from `UnknownOutcomeRetained`.
+    async fn reconcile_unknown_attempt(
+        &self, key: &RequestKey, attempt_id: &AttemptId,
+        resolution: ReconciliationResolution,
+    ) -> Result<ReconciliationRecord, RunStoreError>;
     /// Reconciliation source after a crash: all attempts for one request key.
     async fn list_attempts(
         &self, run_id: &RunId, request_key: &RequestKey,
     ) -> Result<Vec<AttemptRecord>, RunStoreError>;
-    /// Idempotent by RequestKey: reserving twice returns the first reservation.
+    /// Idempotent per `attempt_id`: reserving twice for the same attempt
+    /// returns the first reservation, while a second reserve for the same
+    /// `attempt_id` with different terms fails with `ReservationConflict`.
+    /// A retry under a new `AttemptId` for the same `RequestKey` always
+    /// creates its own fresh reservation; a prior attempt's settled or
+    /// released reservation is never reused.
     async fn reserve_spend(
         &self, reservation: SpendReservation,
     ) -> Result<SpendReservation, RunStoreError>;
-    /// Settle one reservation exactly once, as an idempotent state
-    /// transition keyed by `ReservationId` (`reservation_id`). From state
-    /// `Reserved`, apply the terminal settlement (`Settled { actual_micros }`,
-    /// `Released`, or `RetainUnknownOutcome`) and return the stored record.
-    /// Settlement is safe to retry after a storage timeout: replaying the
-    /// exact same terminal settlement returns `Ok(existing)` with the stored
-    /// `SpendReservation` and applies no accounting delta a second time.
+    /// Settle one reservation as an idempotent compare-and-swap keyed by
+    /// `ReservationId` (`reservation_id`). Allowed transitions: from
+    /// `Reserved` to `Settled { actual_micros }`, `Released`, or
+    /// `UnknownOutcomeRetained` (via `SpendSettlement::RetainUnknownOutcome`);
+    /// and from `UnknownOutcomeRetained` to `Settled { actual_micros }` or
+    /// `Released` once reconciliation has resolved the outcome. Only
+    /// `Settled` and `Released` are terminal; while a reservation sits in
+    /// `Reserved` or `UnknownOutcomeRetained` it stays held and counts
+    /// against every spend cap. Settlement is safe to retry after a
+    /// storage timeout: replaying the exact same settlement returns
+    /// `Ok(existing)` with the stored `SpendReservation` and applies no
+    /// accounting delta a second time (including replaying
+    /// `RetainUnknownOutcome` against an already-retained reservation).
     /// Submitting a conflicting terminal transition instead (a different
     /// `actual_micros`, or `Released` after `Settled`, or any settlement
     /// after a different terminal state) fails with `SettlementConflict`
@@ -488,8 +574,9 @@ pub trait RunStore: Send + Sync {
     async fn settle_spend(
         &self, reservation_id: &str, settlement: SpendSettlement,
     ) -> Result<SpendReservation, RunStoreError>;
+    /// Load the reservation funding one attempt, by its `attempt_id`.
     async fn load_reservation(
-        &self, request_key: &RequestKey,
+        &self, attempt_id: &AttemptId,
     ) -> Result<Option<SpendReservation>, RunStoreError>;
 }
 ```
@@ -524,15 +611,29 @@ fenced, so its `mark_dispatched` and release both fail with
 expired `Dispatched` claim with no recorded outcome reads as
 `OutcomeUnknown`, `release_undispatched_claim` on it always fails with
 `ClaimConflict`, and the next caller must reconcile by `RequestKey` or
-provider job ID before any resubmission. Only a recorded terminal outcome
-(`update_attempt`) clears a `Dispatched` claim: success makes later claims
-read `AlreadyCompleted`, a proven failure lets a retry claim again under a
-new `AttemptId`, and an unknown outcome stays retained until reconciliation
-proves what happened.
+provider job ID before any resubmission. Only a recorded `Succeeded` or
+proven `Failed` outcome (`update_attempt`) clears a `Dispatched` claim:
+success makes later claims read `AlreadyCompleted`, and a proven failure
+lets a retry claim again under a new `AttemptId`. An `UnknownOutcome`
+outcome is not a resolution: the claim keeps reading `OutcomeUnknown`
+until `reconcile_unknown_attempt` durably records a
+`ReconciliationResolution` for that attempt — `ConfirmedSuccess` makes
+later claims read `AlreadyCompleted`, while `ConfirmedNotExecuted` and
+`ConfirmedFailed` clear the claim so a fresh retry attempt may claim the
+key again. Every retry attempt reserves spend under its own `AttemptId`
+(`reserve_spend` is idempotent per `attempt_id`, never per `RequestKey`
+alone), and `mark_dispatched` refuses to dispatch unless an active
+(`Reserved`) reservation exists for that attempt, so a retry can never
+ride on a prior attempt's already-settled or released reservation.
 
-Spend-settlement notes. `settle_spend` is the terminal transition out of
-`Reserved`, keyed by `ReservationId`, so a retry after a storage timeout is
-well-defined: replaying the settlement that is already stored returns the
+Spend-settlement notes. `settle_spend` is an idempotent compare-and-swap
+keyed by `ReservationId`: from `Reserved` it may move to `Settled`,
+`Released`, or `UnknownOutcomeRetained` (via
+`SpendSettlement::RetainUnknownOutcome`), and from
+`UnknownOutcomeRetained` — a non-terminal held state that still counts
+against every spend cap — it may still move to `Settled` or `Released`
+once reconciliation resolves the outcome. Only `Settled` and `Released`
+are terminal. Replaying the settlement that is already stored returns the
 stored `SpendReservation` unchanged (`Ok(existing)`, no second accounting
 delta), while a different terminal settlement for the same reservation
 fails with `SettlementConflict` and changes nothing. Terminal states never
@@ -1202,11 +1303,11 @@ waiting for an interactive prompt. No invalid result is ever published.
 | Stale checkpoint writer | `RunStoreError::Conflict` | Reload the run. Retry the transition against the new revision, or stop if inputs moved. |
 | Missing asset, provider unavailable before dispatch | `RenderDiagnosticKind::MissingAsset`, `RoleRunnerError::ProviderUnavailable` | Use only an allowed substitute. Otherwise stop resumably with an actionable reason. |
 | Schema failure, failed preview | `RoleRunnerError::SchemaRejected { repairable: true }` | Repair the smallest invalid part within the configured cap. A repeated failure publishes nothing. |
-| Crash after a paid request | `RoleOutcome::UnknownOutcome`, `DispatchClaim::OutcomeUnknown`, or a `Dispatched`-phase claim with no recorded outcome | Reconcile by `RequestKey` or provider job ID. Replay only with verified idempotency. If unknowable, retain the reservation, mark cost unknown, stop resumably. Lease expiry of a `Dispatched` claim alone never authorizes redispatch. |
+| Crash after a paid request | `RoleOutcome::UnknownOutcome`, `DispatchClaim::OutcomeUnknown`, or a `Dispatched`-phase claim with no recorded outcome | Reconcile by `RequestKey` or provider job ID and record the result with `reconcile_unknown_attempt`. Replay only with verified idempotency. If unknowable, retain the reservation (`UnknownOutcomeRetained`), mark cost unknown, stop resumably; the hold stays non-terminal and counted against caps until a later reconciliation settles it. Lease expiry of a `Dispatched` claim alone never authorizes redispatch. |
 | Crash or local failure before dispatch | Claim still in phase `Preparing`; `release_undispatched_claim` succeeds, or its lease expired unclaimed | No external call was made: release the claim, or let recovery reclaim the key under a new lease. No provider reconciliation. Releasing (or marking dispatched) any other phase fails with `ClaimConflict`. |
 | Concurrent delivery or recovery for same `RequestKey` | `DispatchClaim::AlreadyInFlight` or `AlreadyCompleted` | Do not dispatch, do not record a new attempt. The in-flight holder (or the recorded completion) owns the work; wait, reload, or reconcile. |
 | Role input or skill outside scoped context | `RoleRunnerError::UnauthorizedContext` from `validate_scoped_request` | Fail closed before skill resolution and before dispatch. Zero resolutions, zero provider calls, zero tool handlers. Fix the workflow input construction; never widen `allowed_refs` or `allowed_skill_refs` to fit the input. |
-| Spend settlement retried after a storage timeout | `Ok(existing)` replay, or `RunStoreError::SettlementConflict` | Replaying the stored terminal settlement returns the stored reservation with no second delta. A conflicting terminal settlement changes nothing; treat it as already settled and reconcile the caller's books from the stored record. |
+| Spend settlement retried after a storage timeout | `Ok(existing)` replay, or `RunStoreError::SettlementConflict` | Replaying the stored settlement returns the stored reservation with no second delta. A conflicting terminal settlement changes nothing; treat it as already settled and reconcile the caller's books from the stored record. A reservation held in `UnknownOutcomeRetained` is not terminal: after `reconcile_unknown_attempt` resolves the outcome, `settle_spend` can still move it to `Settled` or `Released`. |
 | Budget exhausted, tool denied, retries exhausted | `BudgetExceeded`, `Denied`, repeated `SchemaRejected` | Deny the action. Preserve the checkpoint. Return a reason and the next safe operation. |
 | Corrupt or missing output frame | `HashMismatch`, `OutputCorrupt`, domain coverage rejection | Rebuild only the missing or corrupt work. Never rerun unaffected dialogue or frames. |
 | Decoded film disagrees with plan | `EncoderError::VerificationFailed`, `MissingAudioTrack` | Do not publish. Keep the checkpoint before encode. Report expected vs decoded values. |
@@ -1215,17 +1316,23 @@ Idempotency rules that bind all ports:
 
 1. `RequestKey` is derived deterministically from run, stage, subject, and
    input revision before dispatch. The same work always derives the same key.
-2. `reserve_spend` is idempotent by `RequestKey`. A second reserve with the
-   same key returns the existing reservation. `settle_spend` is idempotent
-   by `ReservationId` as a terminal transition: from `Reserved` it applies
-   the settlement once; replaying the exact same terminal settlement
-   (`Settled { actual_micros }`, `Released`, or `RetainedUnknown`) returns
-   `Ok(existing)` — the stored `SpendReservation` — and applies no
+2. `reserve_spend` is idempotent per `attempt_id`. A second reserve for the
+   same attempt returns the existing reservation; a retry under a new
+   `AttemptId` for the same `RequestKey` always gets its own fresh
+   reservation, never a prior attempt's settled or released one, and
+   `mark_dispatched` refuses to dispatch without an active (`Reserved`)
+   reservation for that attempt's `attempt_id`. `settle_spend` is idempotent
+   by `ReservationId`: from `Reserved` it applies `Settled { actual_micros }`,
+   `Released`, or `RetainUnknownOutcome` (state `UnknownOutcomeRetained`)
+   once, and from `UnknownOutcomeRetained` it can still apply `Settled` or
+   `Released` after reconciliation. Replaying the exact same settlement
+   returns `Ok(existing)` — the stored `SpendReservation` — and applies no
    accounting delta again, so a retry after a storage timeout is safe. A
    conflicting terminal transition (different `actual_micros`, `Released`
    after `Settled`, or any settlement after a different terminal state)
    returns `Err(RunStoreError::SettlementConflict)` and changes nothing.
-   Terminal states never transition again.
+   Only `Settled` and `Released` are terminal; `UnknownOutcomeRetained`
+   stays held and counted against caps until reconciliation settles it.
 3. `ArtifactStore::put` reuses immutable blob bytes by content hash and
    records the caller's own `(ProjectId, ContentHash)` grant. Identical
    bytes from a second project reuse the bytes and gain that project's
@@ -1237,7 +1344,11 @@ Idempotency rules that bind all ports:
    immediately before that call. `AlreadyCompleted` or `AlreadyInFlight`
    means must-not-dispatch; `OutcomeUnknown` (an expired or crashed
    `Dispatched` claim with no outcome) means reconcile by `RequestKey`
-   first, and `release_undispatched_claim` on it fails with
+   first — durably, through `reconcile_unknown_attempt`, whose
+   `ConfirmedSuccess` resolution makes later claims read
+   `AlreadyCompleted` and whose `ConfirmedNotExecuted` and
+   `ConfirmedFailed` resolutions permit a fresh retry claim — and
+   `release_undispatched_claim` on it fails with
    `ClaimConflict`. A claim still in `Preparing` — released explicitly, or
    reclaimed by recovery after its lease expires — was never dispatched,
    so reclaiming it needs no reconciliation and the fenced old lease can
@@ -1303,8 +1414,12 @@ Pure functions, in-memory values, no fixtures on disk. Minimum cases:
 - Permissions: empty allowlist denies every tool. A `publish` request against a
   read-only allowlist is denied by the domain check alone.
 - Spend: reserve then settle with actual cost. Reserve then retain unknown
-  outcome. Overspend beyond the reservation is rejected. Settlement replay:
-  settling again with the same terminal settlement returns the stored
+  outcome (`UnknownOutcomeRetained`, non-terminal, still counted against
+  caps), reconcile, then settle to `Settled` or `Released`. Overspend beyond
+  the reservation is rejected. A retry attempt under the same `RequestKey`
+  reserves independently per `attempt_id` and never reuses a settled or
+  released reservation. Settlement replay:
+  settling again with the same settlement returns the stored
   reservation unchanged (no second delta); settling with a different
   `actual_micros`, or `Released` after `Settled`, is a `SettlementConflict`.
 - Publication: an outline missing ordered beats with source IDs cannot pass
@@ -1318,7 +1433,7 @@ signature change breaks the fake loudly instead of silently.
 
 | Fake | Implements | Behaviour |
 | -- | -- | -- |
-| `InMemoryRunStore` | `RunStore` | HashMaps behind a mutex. Same CAS semantics: stale `expected_revision` returns `Conflict`. Same idempotent `reserve_spend` by `RequestKey` and idempotent terminal `settle_spend` by `ReservationId` (exact replay returns the stored record; conflicting terminal settlement returns `SettlementConflict`). Same atomic `try_claim_dispatch`: a claim map keyed by `RequestKey` (with its `ClaimPhase`) lets exactly one caller win `Acquired` in phase `Preparing`; losers get `AlreadyInFlight`, `AlreadyCompleted`, or `OutcomeUnknown` exactly as the SQLite store returns; expired `Preparing` claims are reclaimable, expired `Dispatched` claims read `OutcomeUnknown`; `mark_dispatched` flips the phase atomically and `release_undispatched_claim` succeeds only in `Preparing` (else `ClaimConflict`). |
+| `InMemoryRunStore` | `RunStore` | HashMaps behind a mutex. Same CAS semantics: stale `expected_revision` returns `Conflict`. Same idempotent `reserve_spend` per `attempt_id` (a retry under a new `AttemptId` gets a fresh reservation) and idempotent `settle_spend` by `ReservationId` (exact replay returns the stored record; conflicting terminal settlement returns `SettlementConflict`; `UnknownOutcomeRetained` is non-terminal and can still settle after `reconcile_unknown_attempt`). Same durable `reconcile_unknown_attempt`: identical replay returns the stored record, conflicting resolution returns `ReconciliationConflict`. Same atomic `try_claim_dispatch`: a claim map keyed by `RequestKey` (with its `ClaimPhase`) lets exactly one caller win `Acquired` in phase `Preparing`; losers get `AlreadyInFlight`, `AlreadyCompleted`, or `OutcomeUnknown` exactly as the SQLite store returns; expired `Preparing` claims are reclaimable, expired `Dispatched` claims read `OutcomeUnknown`; `mark_dispatched` flips the phase atomically and `release_undispatched_claim` succeeds only in `Preparing` (else `ClaimConflict`). |
 | `InMemoryArtifactStore` | `ArtifactStore` | Two maps, mirroring production: hash to shared immutable bytes, and `(ProjectId, ContentHash)` to `ArtifactGrant`. `put` hashes with a test-only hashing helper (dev-dependency, never in `slate-domain`), reuses existing bytes, and always records the caller's own grant. `read` and `grant` enforce the caller's grant only. No filesystem. |
 | `RecordedRoleRunner<O>` | `RoleRunner<O>` | Map from `RequestKey` to a scripted outcome: `Validated` output plus usage, a repairable `SchemaRejected`, a rate limit, or `UnknownOutcome`. Runs `validate_scoped_request` (closed-`RoleInput` containment plus `allowed_skill_refs` membership) before resolving any skill, returning, or recording anything, so unauthorized input or an unauthorized skill fails with `UnauthorizedContext`, resolves nothing, and records no dispatch. Captures every accepted `RoleRequest` for containment assertions. |
 | `FakeRenderer` | `Renderer` | Deterministic bytes per frame index. Scriptable per range: success, `MissingAsset`, `TimedOut`, or a manifest with one corrupt frame. Spawns no process. |
@@ -1354,8 +1469,16 @@ production adapters are never constructed.
    `ClaimConflict`.
 2. **Unknown paid outcome.** The recorded runner returns `UnknownOutcome` for
    shot B. Assertions: the spend reservation is retained with state
-   `UnknownOutcomeRetained`. Cost is recorded as unknown, not zero. The run
+   `UnknownOutcomeRetained` (non-terminal, still counted against caps).
+   Cost is recorded as unknown, not zero. The run
    stops resumably. A second submission never happens (call count stays 1).
+   **Reconciliation variant:** reconciliation then proves shot B never
+   executed. Assertions: `reconcile_unknown_attempt` with
+   `ConfirmedNotExecuted` permits a fresh retry claim; the retained
+   reservation settles to `Released` via `settle_spend`; the retry reserves
+   spend under its own new `AttemptId` and dispatches exactly once more.
+   A `ConfirmedSuccess` variant instead makes later claims read
+   `AlreadyCompleted` and settles the retained reservation to `Settled`.
 3. **Verified completion commits atomically.** A stage output is verified,
    then committed. Assertions: checkpoint and provenance appear together. A
    `HashMismatch` output produces no checkpoint and no publish.
@@ -1430,10 +1553,17 @@ production adapters are never constructed.
 The same `RunStore` and `ArtifactStore` test cases run against
 `InMemoryRunStore` in workflow tests and against the SQLite and filesystem
 implementations in `slate-storage` tests. One trait, two implementations, one
-behaviour specification. Cases cover: CAS conflict, idempotent reserve,
-idempotent terminal settlement (exact replay returns the stored record
+behaviour specification. Cases cover: CAS conflict, idempotent reserve
+per `attempt_id` (retry under a new `AttemptId` gets a fresh reservation;
+`mark_dispatched` without an active reservation for the attempt fails),
+idempotent settlement (exact replay returns the stored record
 with no second delta; conflicting terminal settlement returns
-`SettlementConflict`), atomic dispatch claim (concurrent claimants,
+`SettlementConflict`; settlement from non-terminal
+`UnknownOutcomeRetained` to `Settled` or `Released` after reconciliation),
+durable reconciliation (identical replay returns the stored record;
+conflicting resolution returns `ReconciliationConflict`;
+`ConfirmedSuccess` reads `AlreadyCompleted`, `ConfirmedNotExecuted` and
+`ConfirmedFailed` permit a fresh claim), atomic dispatch claim (concurrent claimants,
 exactly one `Acquired`; `mark_dispatched` flips `Preparing` to
 `Dispatched` exactly once; `release_undispatched_claim` succeeds only in
 `Preparing` and fails with `ClaimConflict` once `Dispatched`; expired
