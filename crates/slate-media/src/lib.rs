@@ -4,12 +4,18 @@
 
 #![deny(warnings)]
 
+pub mod ffmpeg_encoder;
 pub mod process_config;
 
 use sha2::{Digest, Sha256};
 use slate_domain::*;
 use slate_ports::*;
 
+pub use ffmpeg_encoder::{
+    build_ffmpeg_args, encode_pcm16_wav_mono, encode_sine_tone_wav, encode_solid_color_png,
+    sort_and_verify_frame_records, FfmpegVideoEncoder, RecordsEncodeRequest,
+    DEFAULT_ENCODE_TIMEOUT_SECS, MAX_ENCODE_TIMEOUT_SECS,
+};
 pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
 
 /// Practical ceiling on frames materialized by one offline render call.
