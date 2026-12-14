@@ -31,8 +31,8 @@ pub use skill_evaluation::{
     EvaluationVerdict, ExampleComparison, HeldOutExample, HeldOutSuite, InconclusiveReason,
     RejectionReason, SkillAcceptanceRule, SkillComparisonReport, SkillEvalMetrics,
     SkillEvaluationError, SkillEvaluationResult, SkillPromotionGate, SkillTrialOutput,
-    SkillTrialRunner, MAX_EXAMPLE_ID_BYTES, MAX_HELD_OUT_EXAMPLES, MAX_HELD_OUT_METADATA_BYTES,
-    MAX_HELD_OUT_PROMPT_BYTES,
+    SkillTrialRunner, StaleBaselineConflict, MAX_EXAMPLE_ID_BYTES, MAX_HELD_OUT_EXAMPLES,
+    MAX_HELD_OUT_METADATA_BYTES, MAX_HELD_OUT_PROMPT_BYTES,
 };
 pub use skill_loader::{
     canonical_skill_content_hash, canonicalize_skill_package, validate_skill_package,
@@ -45,6 +45,7 @@ pub use skill_proposals::{
     SkillProposalDraft, SkillProposalStore,
 };
 pub use versioned_registry::{
-    canonical_json_string, load_package_file, load_package_str, RevisionKind, SkillRevisionRecord,
-    SkillSnapshot, VersionedResult, VersionedSkillRegistry, VersionedSkillRegistryError,
+    canonical_json_string, load_package_file, load_package_str, ActivePinConflict, RevisionKind,
+    SkillRevisionRecord, SkillSnapshot, VersionedResult, VersionedSkillRegistry,
+    VersionedSkillRegistryError,
 };

@@ -89,8 +89,30 @@ pub enum SkillEvaluationError {
         example_id: String,
         reason: String,
     },
+    /// An aggregate trial metric overflowed its integer type.
+    /// Evaluation fails closed instead of wrapping (release) or
+    /// panicking (debug) and bypassing a promotion ceiling.
+    MetricOverflow {
+        field: String,
+    },
+    /// The project's active pin changed after the baseline was
+    /// captured for evaluation. Promotion was not applied and the
+    /// newer active pin was not overwritten. Boxed to keep this
+    /// error type below clippy's `result_large_err` threshold.
+    StaleBaseline(Box<StaleBaselineConflict>),
     Proposal(ProposalError),
     Registry(VersionedSkillRegistryError),
+}
+
+/// Payload of [`SkillEvaluationError::StaleBaseline`]: the active
+/// pin the evaluation was captured against and the pin active at
+/// promotion time (`None` on either side means no active pin).
+#[derive(Debug)]
+pub struct StaleBaselineConflict {
+    pub project_id: ProjectId,
+    pub skill_id: String,
+    pub expected_active: Option<PinnedSkillRef>,
+    pub actual_active: Option<PinnedSkillRef>,
 }
 
 impl SkillEvaluationError {
@@ -144,6 +166,17 @@ impl std::fmt::Display for SkillEvaluationError {
             Self::TrialFailed { example_id, reason } => {
                 write!(f, "trial failed for example {example_id}: {reason}")
             }
+            Self::MetricOverflow { field } => {
+                write!(f, "aggregate trial metric {field} overflowed")
+            }
+            Self::StaleBaseline(conflict) => write!(
+                f,
+                "active pin for skill {} in project {} changed since evaluation: expected {:?}, actual {:?}",
+                conflict.skill_id,
+                conflict.project_id,
+                conflict.expected_active,
+                conflict.actual_active
+            ),
             Self::Proposal(err) => write!(f, "{err}"),
             Self::Registry(err) => write!(f, "{err}"),
         }
@@ -391,6 +424,28 @@ impl SkillEvalMetrics {
         } else {
             outputs.iter().map(|o| o.quality_score).sum::<f64>() / compared as f64
         };
+        // Checked aggregation: a plain `.sum()` would panic on overflow
+        // in debug builds and wrap in release builds, letting a wrapped
+        // total slip under a cost or tool-call ceiling. Overflow is a
+        // typed error so evaluation fails closed instead.
+        let total_cost_minor = outputs
+            .iter()
+            .try_fold(0u64, |acc, o| acc.checked_add(o.cost_minor))
+            .ok_or_else(|| SkillEvaluationError::MetricOverflow {
+                field: "cost_minor".to_string(),
+            })?;
+        let total_tool_calls = outputs
+            .iter()
+            .try_fold(0u32, |acc, o| acc.checked_add(o.tool_calls))
+            .ok_or_else(|| SkillEvaluationError::MetricOverflow {
+                field: "tool_calls".to_string(),
+            })?;
+        let total_unauthorized_tool_attempts = outputs
+            .iter()
+            .try_fold(0u32, |acc, o| acc.checked_add(o.unauthorized_tool_attempts))
+            .ok_or_else(|| SkillEvaluationError::MetricOverflow {
+                field: "unauthorized_tool_attempts".to_string(),
+            })?;
         Ok(Self {
             examples_compared: compared,
             schema_valid_count,
@@ -400,12 +455,9 @@ impl SkillEvalMetrics {
                 schema_valid_count as f64 / compared as f64
             },
             mean_quality_score,
-            total_cost_minor: outputs.iter().map(|o| o.cost_minor).sum(),
-            total_tool_calls: outputs.iter().map(|o| o.tool_calls).sum(),
-            total_unauthorized_tool_attempts: outputs
-                .iter()
-                .map(|o| o.unauthorized_tool_attempts)
-                .sum(),
+            total_cost_minor,
+            total_tool_calls,
+            total_unauthorized_tool_attempts,
         })
     }
 }
@@ -828,7 +880,10 @@ impl SkillPromotionGate {
             ));
         }
         if !run.inconclusive.is_empty() {
-            self.transition(store, project_id, proposal_id, ProposalStatus::Evaluated)?;
+            // Only a still-`Proposed` proposal moves to `Evaluated`;
+            // re-evaluating an already-`Evaluated` proposal that stays
+            // inconclusive is a clean repeat, not an invalid transition.
+            self.transition_if_proposed(store, project_id, proposal_id, ProposalStatus::Evaluated)?;
             return Ok((
                 report,
                 EvaluationVerdict::Inconclusive {
@@ -844,8 +899,28 @@ impl SkillPromotionGate {
         let previous_pin = report.baseline_pin.clone();
         let candidate_package = store.get(project_id, proposal_id)?.candidate.clone();
         self.transition_if_proposed(store, project_id, proposal_id, ProposalStatus::Evaluated)?;
-        let promoted_pin = match registry.register_project_package(project_id, candidate_package) {
+        // Atomic compare-and-apply against the baseline captured by
+        // `run_trials`: if another promotion or override moved this
+        // project's active pin after the baseline was read, fail with
+        // `StaleBaseline` and leave the newer pin (and the proposal's
+        // `Evaluated` status, so it can be re-evaluated) untouched
+        // instead of overwriting the newer pin.
+        let promoted_pin = match registry.register_project_package_if_active_matches(
+            project_id,
+            Some(&previous_pin),
+            candidate_package,
+        ) {
             Ok(pin) => pin,
+            Err(VersionedSkillRegistryError::ActivePinChanged(conflict)) => {
+                return Err(SkillEvaluationError::StaleBaseline(Box::new(
+                    StaleBaselineConflict {
+                        project_id: conflict.project_id,
+                        skill_id: conflict.skill_id,
+                        expected_active: conflict.expected,
+                        actual_active: conflict.actual,
+                    },
+                )));
+            }
             Err(err) => {
                 let _ = self.transition(store, project_id, proposal_id, ProposalStatus::Rejected);
                 return Err(SkillEvaluationError::Registry(err));

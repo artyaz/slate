@@ -663,3 +663,195 @@ fn held_out_suite_overlapping_motivation_examples_is_rejected() {
     );
     assert_eq!(registry.active_ref(&proj, ENV_SKILL).unwrap(), baseline_pin);
 }
+
+fn interrupter_package() -> SkillPackage {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&env_raw()).expect("built-in package parses");
+    value["version"] = serde_json::json!("1.2.0");
+    let marker = "INTERRUPTER RULE: a newer pin installed after evaluation began.";
+    value["instructions"] = serde_json::json!(format!(
+        "{marker} {}",
+        value["instructions"].as_str().unwrap_or_default()
+    ));
+    load_package_str(&serde_json::to_string(&value).expect("value serializes"))
+        .expect("interrupter package is valid Contract v1")
+}
+
+/// Runner that installs a different active pin mid-evaluation: on the
+/// first candidate trial it registers the interrupter package for the
+/// same project and skill, simulating a promotion or override that
+/// lands between the baseline capture in `run_trials` and the
+/// promotion apply step.
+struct PinChangingRunner {
+    inner: ScriptedRunner,
+    registry: VersionedSkillRegistry,
+    proj: ProjectId,
+    interrupt: SkillPackage,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+impl slate_agents::SkillTrialRunner for PinChangingRunner {
+    fn run_trial(
+        &self,
+        package: &SkillPackage,
+        example: &HeldOutExample,
+    ) -> Result<SkillTrialOutput, SkillEvaluationError> {
+        if package.pinned_ref.version == CANDIDATE_VERSION
+            && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.registry
+                .register_project_package(&self.proj, self.interrupt.clone())
+                .expect("interrupter pin registers cleanly");
+        }
+        self.inner.run_trial(package, example)
+    }
+}
+
+#[test]
+fn promotion_fails_cleanly_when_active_pin_changes_after_evaluation() {
+    let (registry, store, proj, proposal_id, baseline_pin) = setup("project-alpha");
+    let gate = SkillPromotionGate::new(rule()).unwrap();
+    let interrupt = interrupter_package();
+    let interrupter_pin = interrupt.pinned_ref.clone();
+    let runner = PinChangingRunner {
+        inner: passing_runner(&baseline_pin.version),
+        registry: registry.clone(),
+        proj: proj.clone(),
+        interrupt,
+        fired: std::sync::atomic::AtomicBool::new(false),
+    };
+    let err = gate
+        .evaluate_and_apply(
+            &registry,
+            &store,
+            &proj,
+            &proposal_id,
+            &suite(&["held-1", "held-2"]),
+            &runner,
+        )
+        .expect_err("promotion against a stale baseline must fail");
+    match &err {
+        SkillEvaluationError::StaleBaseline(conflict) => {
+            assert_eq!(&conflict.project_id, &proj);
+            assert_eq!(conflict.skill_id, ENV_SKILL);
+            assert_eq!(conflict.expected_active.as_ref(), Some(&baseline_pin));
+            assert_eq!(conflict.actual_active.as_ref(), Some(&interrupter_pin));
+        }
+        other => panic!("expected StaleBaseline, got {other:?}"),
+    }
+    // The newer pin installed mid-evaluation is NOT overwritten by the
+    // candidate, and the proposal is not marked promoted or rejected.
+    assert_eq!(
+        registry.active_ref(&proj, ENV_SKILL).unwrap(),
+        interrupter_pin
+    );
+    assert_ne!(
+        registry.active_ref(&proj, ENV_SKILL).unwrap().version,
+        CANDIDATE_VERSION
+    );
+    assert_eq!(
+        store.get(&proj, &proposal_id).unwrap().status,
+        ProposalStatus::Evaluated
+    );
+}
+
+#[test]
+fn overflowing_aggregate_trial_metrics_fail_closed() {
+    let cost_overflow = SkillTrialOutput::new(true, 0.75, u64::MAX / 2 + 10, 3, 0, None).unwrap();
+    let tool_overflow = SkillTrialOutput::new(true, 0.75, 550, u32::MAX / 2 + 10, 0, None).unwrap();
+    let unauthorized_overflow =
+        SkillTrialOutput::new(true, 0.75, 550, 3, u32::MAX / 2 + 10, None).unwrap();
+    let scenarios: [(&str, SkillTrialOutput, &str); 3] = [
+        ("cost_minor", cost_overflow, "cost_minor"),
+        ("tool_calls", tool_overflow, "tool_calls"),
+        (
+            "unauthorized_tool_attempts",
+            unauthorized_overflow,
+            "unauthorized_tool_attempts",
+        ),
+    ];
+    for (name, candidate_out, field) in scenarios {
+        let (registry, store, proj, proposal_id, baseline_pin) = setup("project-alpha");
+        let gate = SkillPromotionGate::new(rule()).unwrap();
+        let runner = ScriptedRunner::new(&baseline_pin.version)
+            .add(
+                &baseline_pin.version,
+                "held-1",
+                output(true, 0.50, 500, 2, 0),
+            )
+            .add(
+                &baseline_pin.version,
+                "held-2",
+                output(true, 0.50, 500, 2, 0),
+            )
+            .add(CANDIDATE_VERSION, "held-1", candidate_out.clone())
+            .add(CANDIDATE_VERSION, "held-2", candidate_out);
+        let err = gate
+            .evaluate_and_apply(
+                &registry,
+                &store,
+                &proj,
+                &proposal_id,
+                &suite(&["held-1", "held-2"]),
+                &runner,
+            )
+            .expect_err(&format!("{name} overflow must error"));
+        assert!(
+            matches!(
+                &err,
+                SkillEvaluationError::MetricOverflow { field: f } if f == field
+            ),
+            "{name} scenario expected MetricOverflow({field}), got {err:?}"
+        );
+        assert_eq!(
+            registry.active_ref(&proj, ENV_SKILL).unwrap(),
+            baseline_pin,
+            "{name} overflow must not move the pin"
+        );
+        assert_eq!(
+            store.get(&proj, &proposal_id).unwrap().status,
+            ProposalStatus::Proposed,
+            "{name} overflow must not finalize the proposal"
+        );
+    }
+}
+
+#[test]
+fn repeated_inconclusive_evaluation_succeeds_twice() {
+    let (registry, store, proj, proposal_id, baseline_pin) = setup("project-alpha");
+    let gate = SkillPromotionGate::new(rule()).unwrap();
+    let runner = ScriptedRunner::new(&baseline_pin.version)
+        .add(
+            &baseline_pin.version,
+            "held-1",
+            output(true, 0.50, 500, 2, 0),
+        )
+        .add(
+            &baseline_pin.version,
+            "held-2",
+            output(true, 0.50, 500, 2, 0),
+        )
+        .add(CANDIDATE_VERSION, "held-1", output(true, 0.51, 500, 2, 0))
+        .add(CANDIDATE_VERSION, "held-2", output(true, 0.51, 500, 2, 0));
+    for _ in 0..2 {
+        let (_, verdict) = gate
+            .evaluate_and_apply(
+                &registry,
+                &store,
+                &proj,
+                &proposal_id,
+                &suite(&["held-1", "held-2"]),
+                &runner,
+            )
+            .expect("repeated inconclusive evaluation must succeed");
+        assert!(
+            matches!(verdict, EvaluationVerdict::Inconclusive { .. }),
+            "got {verdict:?}"
+        );
+        assert_eq!(registry.active_ref(&proj, ENV_SKILL).unwrap(), baseline_pin);
+        assert_eq!(
+            store.get(&proj, &proposal_id).unwrap().status,
+            ProposalStatus::Evaluated
+        );
+    }
+}
