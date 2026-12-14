@@ -7,11 +7,13 @@
 
 #![forbid(unsafe_code)]
 
+mod chunk_planner;
 mod identity;
 mod shot;
 mod time;
 mod timeline;
 
+pub use chunk_planner::*;
 pub use identity::*;
 pub use shot::*;
 pub use time::*;
