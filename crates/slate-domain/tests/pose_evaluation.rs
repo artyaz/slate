@@ -9,10 +9,10 @@
 //! crate stays zero-dependency.
 
 use slate_domain::{
-    camera_right_axis, evaluate_sequence_pose, evaluate_shot_pose, verify_contact_gated_payoff,
-    verify_left_to_right_continuity, AnimProperty, CameraDef, ContinuityError, EvaluatedFramePose,
-    FrameInterval, Interpolation, Keyframe, KeyframeChannel, KeyframeValue, PoseEvalError,
-    Resolution, SceneNode, ShotDocument, Transform3D,
+    camera_forward_axis, camera_right_axis, evaluate_sequence_pose, evaluate_shot_pose,
+    verify_contact_gated_payoff, verify_left_to_right_continuity, AnimProperty, CameraDef,
+    ContinuityError, EvaluatedFramePose, FrameInterval, Interpolation, Keyframe, KeyframeChannel,
+    KeyframeValue, PoseEvalError, Resolution, SceneNode, ShotDocument, Transform3D,
 };
 
 const BEAD: &str = "node:bead";
@@ -327,6 +327,17 @@ fn contact_gated_payoff_rejects_early_opening_and_broken_hold() {
             ContinuityError::PetalNotMonotonicAfterContact { .. }
                 | ContinuityError::FinalHoldViolated { .. }
         ),
+        "{err}"
+    );
+
+    // Hold broken upward: 75 -> 76 is monotone non-decreasing, so it
+    // specifically exercises the final-hold drift rejection branch.
+    let mut shots = benchmark_shots();
+    shots[2].channels[1].keyframes[6].value = KeyframeValue::Scalar(76.0);
+    let err = verify_contact_gated_payoff(&shots, CONTACT_FRAME, HOLD_START, FLOWER_HUB)
+        .expect_err("upward hold drift must be rejected");
+    assert!(
+        matches!(err, ContinuityError::FinalHoldViolated { .. }),
         "{err}"
     );
 
@@ -1070,4 +1081,84 @@ fn unknown_parent_and_parent_cycles_are_rejected() {
         matches!(err, PoseEvalError::NodeParentCycle { .. }),
         "{err}"
     );
+}
+
+#[test]
+fn duplicate_node_identifiers_are_rejected() {
+    let doc = shot_doc(
+        "shot:dup-node",
+        0,
+        10,
+        camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]),
+        vec![node("node:a", [0.0; 3]), node("node:a", [1.0, 0.0, 0.0])],
+        vec![],
+    );
+    let err = evaluate_shot_pose(&doc, 0).expect_err("duplicate node id must be rejected");
+    assert_eq!(
+        err,
+        PoseEvalError::DuplicateNode {
+            shot_id: "shot:dup-node".to_string(),
+            node_id: "node:a".to_string(),
+        },
+        "{err}"
+    );
+}
+
+#[test]
+fn interpolation_between_extreme_keyframes_does_not_overflow() {
+    let doc = single_channel_doc(
+        AnimProperty::PetalOpeningAngleDeg,
+        Interpolation::Linear,
+        vec![sc(i64::MIN, 0.0), sc(i64::MAX, 100.0)],
+    );
+    let value = evaluate_shot_pose(&doc, 0)
+        .unwrap()
+        .petal_opening_angle_deg("node:a")
+        .unwrap();
+    assert!(value.is_finite(), "{value}");
+    assert!((value - 50.0).abs() < 1e-9, "{value}");
+}
+
+#[test]
+fn camera_forward_axis_rejects_non_finite_inputs() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        // Each of the six location/target components.
+        for component in 0..6 {
+            let mut cam = camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]);
+            if component < 3 {
+                cam.location[component] = bad;
+            } else if let Some(target) = &mut cam.target {
+                target[component - 3] = bad;
+            }
+            let err =
+                camera_forward_axis(&cam).expect_err("non-finite camera input must be rejected");
+            assert!(
+                matches!(err, PoseEvalError::DegenerateCamera { .. }),
+                "{bad} component {component}: {err}"
+            );
+            assert!(
+                matches!(
+                    camera_right_axis(&cam),
+                    Err(PoseEvalError::DegenerateCamera { .. })
+                ),
+                "{bad} component {component}: right axis must also reject"
+            );
+        }
+        // Rotation-aimed camera with a non-finite rotation component.
+        let mut cam = camera([0.0, -3.0, 0.0], [0.0, 0.0, 0.0]);
+        cam.target = None;
+        cam.rotation_euler_deg = Some([bad, 0.0, 0.0]);
+        let err = camera_forward_axis(&cam).expect_err("non-finite rotation must be rejected");
+        assert!(
+            matches!(err, PoseEvalError::DegenerateCamera { .. }),
+            "{bad}: {err}"
+        );
+    }
+    // Finite inputs whose difference overflows to a non-finite length
+    // must also be rejected rather than returning a non-finite axis.
+    let cam = camera([1e308, 0.0, 0.0], [-1e308, 0.0, 0.0]);
+    assert!(matches!(
+        camera_forward_axis(&cam),
+        Err(PoseEvalError::DegenerateCamera { .. })
+    ));
 }

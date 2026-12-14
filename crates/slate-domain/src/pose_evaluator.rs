@@ -62,6 +62,8 @@ pub enum PoseEvalError {
         node_id: String,
         property: String,
     },
+    /// Two declared nodes share the same `node_id`.
+    DuplicateNode { shot_id: String, node_id: String },
     /// A channel targets a node the shot does not declare.
     UnknownNodeRef {
         shot_id: String,
@@ -135,6 +137,10 @@ impl fmt::Display for PoseEvalError {
             Self::DuplicateChannel { shot_id, node_id, property } => write!(
                 f,
                 "duplicate channel {node_id}.{property} in shot {shot_id}"
+            ),
+            Self::DuplicateNode { shot_id, node_id } => write!(
+                f,
+                "duplicate node {node_id} in shot {shot_id}"
             ),
             Self::UnknownNodeRef { shot_id, node_id, property } => write!(
                 f,
@@ -657,7 +663,9 @@ fn segment_index(ch: &KeyframeChannel, frame: i64) -> usize {
 fn segment_t(ch: &KeyframeChannel, i: usize, frame: i64) -> f64 {
     let f0 = ch.keyframes[i].frame;
     let f1 = ch.keyframes[i + 1].frame;
-    (frame - f0) as f64 / (f1 - f0) as f64
+    // `i128` subtraction: `i64::MAX - i64::MIN` overflows `i64` (panics in
+    // debug, wraps in release) for extreme strictly-increasing keyframes.
+    (frame as i128 - f0 as i128) as f64 / (f1 as i128 - f0 as i128) as f64
 }
 
 fn eval_scalar(shot_id: &str, ch: &KeyframeChannel, frame: i64) -> Result<f64, PoseEvalError> {
@@ -774,7 +782,15 @@ pub fn evaluate_shot_pose(
             end_frame,
         });
     }
-    let node_ids: BTreeSet<&str> = doc.nodes.iter().map(|n| n.node_id.as_str()).collect();
+    let mut node_ids: BTreeSet<&str> = BTreeSet::new();
+    for node in &doc.nodes {
+        if !node_ids.insert(node.node_id.as_str()) {
+            return Err(PoseEvalError::DuplicateNode {
+                shot_id: doc.shot_id.clone(),
+                node_id: node.node_id.clone(),
+            });
+        }
+    }
     let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     for ch in &doc.channels {
         if !seen.insert((ch.node_id.as_str(), ch.property.as_str())) {
@@ -950,6 +966,9 @@ fn camera_forward(
         shot_id: camera_id.to_string(),
     };
     if let Some(target) = target {
+        if !location.iter().all(|v| v.is_finite()) || !target.iter().all(|v| v.is_finite()) {
+            return Err(degenerate());
+        }
         let d = [
             target[0] - location[0],
             target[1] - location[1],
@@ -959,15 +978,26 @@ fn camera_forward(
         if len == 0.0 || !len.is_finite() {
             return Err(degenerate());
         }
-        return Ok([d[0] / len, d[1] / len, d[2] / len]);
+        let forward = [d[0] / len, d[1] / len, d[2] / len];
+        if !forward.iter().all(|v| v.is_finite()) {
+            return Err(degenerate());
+        }
+        return Ok(forward);
     }
     if let Some(rot) = rotation {
+        if !rot.iter().all(|v| v.is_finite()) {
+            return Err(degenerate());
+        }
         // Euler XYZ (X first, then Y, then Z — §1.2) applied to the v1
         // forward axis [0, 1, 0]; the result is already unit length.
         let (sx, cx) = rot[0].to_radians().sin_cos();
         let (sy, cy) = rot[1].to_radians().sin_cos();
         let (sz, cz) = rot[2].to_radians().sin_cos();
-        return Ok([sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy]);
+        let forward = [sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy];
+        if !forward.iter().all(|v| v.is_finite()) {
+            return Err(degenerate());
+        }
+        return Ok(forward);
     }
     Err(degenerate())
 }
@@ -989,12 +1019,27 @@ fn right_from_forward(camera_id: &str, forward: [f64; 3]) -> Result<[f64; 3], Po
 /// Unit forward axis of a declared camera (`target` aim, or the Euler
 /// aim rotated from `[0, 1, 0]`).
 pub fn camera_forward_axis(camera: &CameraDef) -> Result<[f64; 3], PoseEvalError> {
-    camera_forward(
+    let degenerate = || PoseEvalError::DegenerateCamera {
+        shot_id: camera.camera_id.clone(),
+    };
+    if !camera.location.iter().all(|v| v.is_finite()) {
+        return Err(degenerate());
+    }
+    if let Some(target) = camera.target {
+        if !target.iter().all(|v| v.is_finite()) {
+            return Err(degenerate());
+        }
+    }
+    let forward = camera_forward(
         &camera.camera_id,
         camera.location,
         camera.target,
         camera.rotation_euler_deg,
-    )
+    )?;
+    if !forward.iter().all(|v| v.is_finite()) {
+        return Err(degenerate());
+    }
+    Ok(forward)
 }
 
 /// Unit screen-right axis of a declared camera:
