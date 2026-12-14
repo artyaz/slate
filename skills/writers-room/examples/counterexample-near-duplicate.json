@@ -1,0 +1,109 @@
+{
+  "pitches": [
+    {
+      "key": "near-duplicate-narrative",
+      "profile": "slate.writer-narrative",
+      "strategy": "Show a quiet bead waiting, rolling, and waking the flower.",
+      "hook": "A cobalt bead waits above the chute while the flower is closed.",
+      "payoff": "The bead clicks into the basin and the flower opens.",
+      "beats": [
+        {
+          "start": 0,
+          "end": 120,
+          "beat": "A cobalt bead waits above the chute; the flower is closed."
+        },
+        {
+          "start": 120,
+          "end": 240,
+          "beat": "The bead rolls left-to-right into the basin and clicks at frame 228."
+        },
+        {
+          "start": 240,
+          "end": 360,
+          "beat": "The flower opens and remains open for the ending."
+        }
+      ],
+      "durationFrames": 360,
+      "canonUsed": [
+        "proj:last-drop-world@1",
+        "set:workshop-chute@1",
+        "camera:vertical-9x16@1",
+        "motion-ltr@1",
+        "chute@2",
+        "basin@1",
+        "bead@3",
+        "flower@1",
+        "sound:room-tone@1",
+        "sound:bead-roll@1",
+        "sound:contact-click@1",
+        "sound:bloom-chime@1"
+      ],
+      "requiredAssets": [
+        "vertical 9:16 locked camera",
+        "workshop chute set",
+        "cobalt bead",
+        "receiving basin",
+        "five-petal mechanical flower",
+        "room tone",
+        "bead-roll foley",
+        "contact click at frame 228",
+        "bloom chime"
+      ]
+    },
+    {
+      "key": "near-duplicate-visual",
+      "profile": "slate.writer-visual",
+      "strategy": "Show a still bead waiting, traveling, and making the flower bloom.",
+      "hook": "A blue bead rests above the chute while the flower remains shut.",
+      "payoff": "The bead makes a click in the basin and the flower blooms.",
+      "beats": [
+        {
+          "start": 0,
+          "end": 120,
+          "beat": "A blue bead rests above the chute; the flower is shut."
+        },
+        {
+          "start": 120,
+          "end": 240,
+          "beat": "The bead travels left-to-right into the basin and clicks at frame 228."
+        },
+        {
+          "start": 240,
+          "end": 360,
+          "beat": "The flower blooms and stays open at the end."
+        }
+      ],
+      "durationFrames": 360,
+      "canonUsed": [
+        "proj:last-drop-world@1",
+        "set:workshop-chute@1",
+        "camera:vertical-9x16@1",
+        "motion-ltr@1",
+        "chute@2",
+        "basin@1",
+        "bead@3",
+        "flower@1",
+        "sound:room-tone@1",
+        "sound:bead-roll@1",
+        "sound:contact-click@1",
+        "sound:bloom-chime@1"
+      ],
+      "requiredAssets": [
+        "vertical 9:16 locked camera",
+        "workshop chute set",
+        "cobalt bead",
+        "receiving basin",
+        "five-petal mechanical flower",
+        "room tone",
+        "bead-roll foley",
+        "contact click at frame 228",
+        "bloom chime"
+      ]
+    }
+  ],
+  "annotation": {
+    "hardFailCheck": "near-duplicate-paraphrase",
+    "failedRule": "The pair reuses the same three-beat order, hook staging, transfer action, click placement, payoff, and final pose. Changes are synonym substitutions only; neither profile has a distinct structural strategy or staging logic.",
+    "exactSimilarityDistinctionCheck": "Compare hook, payoff, causal beat order, and per-beat actions after normalizing synonyms. Reject when all remain equivalent and no profile-specific structural or causal choice differs."
+  }
+}

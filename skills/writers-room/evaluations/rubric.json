@@ -1,0 +1,99 @@
+{
+  "version": "1.0.0",
+  "hardFailChecks": [
+    {
+      "id": "peer-leakage",
+      "condition": "Any writer input, context, instruction, or draft trace contains another writer's pitch, notes, scores, or summary before all independent pitches are complete.",
+      "result": "reject"
+    },
+    {
+      "id": "near-duplicate-paraphrase",
+      "condition": "Two profiles share the same hook staging, causal beat order, key actions, and payoff structure after synonym normalization, with no meaningful profile-specific structural or causal distinction.",
+      "result": "reject"
+    },
+    {
+      "id": "off-brief-violation",
+      "condition": "A pitch contradicts shortDirection or omits a required event/hold, reverses a required motion, or adds unrequested narration, characters, captions, objects, or story claims.",
+      "result": "reject"
+    },
+    {
+      "id": "canon-conflict",
+      "condition": "A pitch contradicts pinned canon, includes unknown or duplicate references in canonUsed, lists a supplied reference in canonUsed that it does not rely on, or omits a supplied canon reference that its beats/payoff rely on.",
+      "result": "reject"
+    },
+    {
+      "id": "timeline-invalid",
+      "condition": "durationFrames differs from frameCount; fps or frameCount is not a positive integer; frameCount/fps exceeds 300 seconds; or beats do not cover [0, frameCount) as contiguous, nonempty integer half-open intervals.",
+      "result": "reject"
+    }
+  ],
+  "scoredQualityDimensions": [
+    {
+      "id": "profile-distinction",
+      "weight": 0.3,
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
+      "anchors": {
+        "0": "Interchangeable paraphrase with no distinct profile strategy.",
+        "1": "Profile named, but pitch follows a generic or shared structure.",
+        "2": "Some profile-specific emphasis, with substantial structural overlap.",
+        "3": "Clear strategy, hook, and staging choices distinguish this profile.",
+        "4": "Distinct causal emphasis and structure make the pitch unmistakably profile-specific while honoring the same brief."
+      }
+    },
+    {
+      "id": "filmable-specificity",
+      "weight": 0.25,
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
+      "anchors": {
+        "0": "No actionable image or event.",
+        "1": "Names a subject or mood without filmable staging.",
+        "2": "Some concrete actions, but timing or visible state changes are vague.",
+        "3": "Specific subjects, actions, and timing make the beats filmable.",
+        "4": "Every beat gives precise visual action, state, timing, and readable staging."
+      }
+    },
+    {
+      "id": "causal-payoff-clarity",
+      "weight": 0.25,
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
+      "anchors": {
+        "0": "Required cause or payoff is absent or unintelligible.",
+        "1": "Cause and result are mentioned but disconnected or hidden.",
+        "2": "Causal order is mostly present but the contact or result is hard to read.",
+        "3": "Cause, contact, consequence, and final hold are clear.",
+        "4": "The pitch makes every causal transition unmistakable and gives the viewer time to read the payoff."
+      }
+    },
+    {
+      "id": "feasibility-and-constraint-fit",
+      "weight": 0.2,
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
+      "anchors": {
+        "0": "Requires impossible or explicitly forbidden production choices.",
+        "1": "Depends on unsupported assets, canon changes, or budget overruns.",
+        "2": "Mostly feasible but includes unresolved production assumptions.",
+        "3": "Uses available assets and respects duration, motion, sound, and brief constraints.",
+        "4": "Fully feasible with explicit, economical staging that preserves every relevant constraint."
+      }
+    }
+  ],
+  "scoringThresholds": {
+    "minimumPerDimension": 2,
+    "minimumWeightedTotal": 2.5,
+    "scaleMaximum": 4,
+    "appliesAfter": "all hard-fail checks pass"
+  },
+  "decision": "Run all hard-fail checks before scoring. Reject if any hard-fail check fails and record no post-hard-fail quality score. Otherwise score each dimension using its anchors and compute sum(score*weight); accept only when every dimension is at least 2 and the weighted total is at least 2.5."
+}

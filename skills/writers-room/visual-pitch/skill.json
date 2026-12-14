@@ -1,0 +1,71 @@
+{
+  "id": "slate.writer-visual",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [],
+  "instructions": "Develop a filmable, wordless pitch from only the supplied shortDirection, pinned canon, fps, and frameCount. Prioritize kinetic imagery, composition, spatial cause-and-effect, and a visual metaphor that needs no narration. Make direction, contact, consequence, and the final hold readable in the image; use concrete framing and movement rather than generic style language. Preserve all supplied constraints, motion direction, timing, shot boundaries, and canon. Do not add characters, speech, captions, or props absent from the brief. Return canonUsed as the exact subset of supplied canon references actually relied on. Return strategy, hook, payoff, beats, durationFrames, and requiredAssets. Beats must be contiguous integer half-open frame ranges covering exactly [0, frameCount); durationFrames must equal frameCount. The reference cut is 360 frames at 24 fps; those frame timings apply only to the reference cut, and other valid durations must scale proportionally while retaining causal order and required events. Never exceed 300 seconds. Return data only; this package grants no tools or permissions.",
+  "input": {
+    "shortDirection": {
+      "intent": "text",
+      "hook": "text",
+      "payoff": "text",
+      "metaphor": "text",
+      "palette": "text[]",
+      "pacing": "beat[]",
+      "constraints": "text[]"
+    },
+    "canon": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "strategy": "text",
+    "hook": "text",
+    "payoff": "text",
+    "beats": "beat[]",
+    "durationFrames": "positiveInteger",
+    "requiredAssets": "text[]"
+  },
+  "examples": [
+    {
+      "key": "visual-last-drop",
+      "input": {
+        "shortDirection": {
+          "intent": "Make one small arrival feel consequential through a wordless arc.",
+          "hook": "A cobalt bead balances above the gray chute while the five-petal flower hangs closed; the narrow gap creates a quiet question.",
+          "payoff": "The bead travels left-to-right, clicks into the basin at frame 228, and the flower opens after the cut at 240; hold the open pose on frames 336–359.",
+          "metaphor": "Arrival becomes a tiny act of care.",
+          "palette": ["cobalt bead #1E56D9", "matte-gray set #6E737B", "amber petals #E89B2D"],
+          "pacing": [
+            {"start": 0, "end": 120, "beat": "Locked opening tableau; bead poised, flower closed, path visible."},
+            {"start": 120, "end": 240, "beat": "Hard cut at 120; bead rolls left-to-right and contacts basin at 228 with click."},
+            {"start": 240, "end": 360, "beat": "Hard cut at 240; flower opens, then holds fully open from 336 through 359."}
+          ],
+          "constraints": ["Use only hard cuts at 120 and 240.", "Bead x increases monotonically during transfer and never reverses.", "Click exactly at basin contact, frame 228.", "No dialogue or captions.", "Hold the final open pose on frames 336–359."]
+        },
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "strategy": "Turn the set's geometry into a wordless causal diagram: the chute's diagonal launches the cobalt bead across negative space into the basin, and the flower's amber response completes the visual metaphor.",
+        "hook": "Compose the locked first shot so the chute forms a strong diagonal from the poised bead toward the basin while the closed flower sits clearly in the same vertical field.",
+        "payoff": "Keep the bead's left-to-right path and basin contact visible; the click lands at frame 228, then the amber petals open after the cut at 240 and hold unchanged on 336–359.",
+        "beats": [
+          {"start": 0, "end": 120, "beat": "Use the still tableau as a map: bead at the chute entrance, the uninterrupted descending route, basin, and closed flower all legible in one locked composition."},
+          {"start": 120, "end": 240, "beat": "After the hard cut at 120, let the cobalt bead supply the kinetic line, moving continuously left-to-right; preserve the whole route and show contact at 228 with the synced click."},
+          {"start": 240, "end": 360, "beat": "After the hard cut at 240, contrast the gray still set with five amber petals opening; frame the result clearly and hold the unchanged open shape on 336–359."}
+        ],
+        "durationFrames": 360,
+        "requiredAssets": ["vertical 9:16 locked camera", "workshop chute set", "cobalt bead", "receiving basin", "five-petal mechanical flower", "bead-roll foley", "contact click at frame 228", "room tone", "bloom chime"]
+      }
+    }
+  ],
+  "evaluations": [
+    {"id": "wordless-spatial-causality", "given": "A valid shortDirection, pinned canon, fps, and frameCount.", "expect": "Composition and visible movement communicate cause and effect without relying on narration, captions, or generic style adjectives."},
+    {"id": "kinetic-direction-and-contact", "given": "A direction requiring left-to-right transfer and a contact click.", "expect": "The complete path stays readable, x increases monotonically, and the sound cue coincides with contact."},
+    {"id": "concrete-final-image", "given": "A direction with a specified payoff and final hold.", "expect": "The consequence has a filmable composition and a readable unchanged final pose."}
+  ]
+}

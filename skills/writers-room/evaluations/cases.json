@@ -1,0 +1,47 @@
+{
+  "version": "1.0.0",
+  "exampleKeyFormat": "<example-file>#<key>; example-file is relative to skills/writers-room/examples and key is a top-level key or a pitch.key.",
+  "cases": [
+    {
+      "id": "three-profiles-distinct-valid",
+      "exampleKeys": [
+        "shared-brief-input.json#the-last-drop-24fps-360f",
+        "three-distinct-pitches.json#narrative",
+        "three-distinct-pitches.json#visual",
+        "three-distinct-pitches.json#experimental"
+      ],
+      "hardFailChecks": {
+        "peer-leakage": "pass",
+        "near-duplicate-paraphrase": "pass",
+        "off-brief-violation": "pass",
+        "canon-conflict": "pass",
+        "timeline-invalid": "pass"
+      },
+      "expected": "All three profile outputs validate against their Contract v1 output descriptors, use only the shared brief's pinned canon, cover the 360-frame reference cut, honor motion-ltr, click at frame 228, and hold the flower open on frames 336\u2013359. The distinction check passes because emotional progression, spatial composition, and scale-shifting perspective use meaningfully different structures.",
+      "qualityScoring": "eligible"
+    },
+    {
+      "id": "reject-near-duplicate-paraphrase",
+      "exampleKeys": [
+        "counterexample-near-duplicate.json#near-duplicate-narrative",
+        "counterexample-near-duplicate.json#near-duplicate-visual"
+      ],
+      "hardFailChecks": {
+        "near-duplicate-paraphrase": "fail"
+      },
+      "expected": "Reject the pair because both use the same opening tableau, left-to-right journey/click, flower-opening payoff, and beat order; their differences are synonym swaps only.",
+      "qualityScoring": "not-run-after-hard-fail"
+    },
+    {
+      "id": "reject-off-brief-pitch",
+      "exampleKeys": [
+        "counterexample-off-brief.json#off-brief-reversal-narration-added-payoff-omitted"
+      ],
+      "hardFailChecks": {
+        "off-brief-violation": "fail"
+      },
+      "expected": "Reject the pitch for reversing the bead, adding a narrator and character, removing the contact click, omitting the flower payoff, and ending without the required hold.",
+      "qualityScoring": "not-run-after-hard-fail"
+    }
+  ]
+}
