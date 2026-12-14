@@ -35,6 +35,7 @@ struct FakeRunStore {
     completed: Mutex<HashMap<String, (AttemptId, Vec<ArtifactRef>)>>,
     attempts: Mutex<HashMap<String, AttemptRecord>>,
     reservations: Mutex<HashMap<String, SpendReservation>>,
+    fail_next_settle: Mutex<bool>,
 }
 
 fn claim_err(key: &RequestKey, why: &str) -> RunStoreError {
@@ -265,6 +266,15 @@ impl RunStore for FakeRunStore {
             return Err(claim_err(&lease.request_key, "no reserved spend"));
         }
         active.phase = ClaimPhase::Dispatched;
+        drop(claims);
+        if let Some(att) = self
+            .attempts
+            .lock()
+            .unwrap()
+            .get_mut(lease.attempt_id.as_str())
+        {
+            att.state = AttemptState::Dispatched;
+        }
         Ok(())
     }
     async fn release_undispatched_claim(&self, lease: &DispatchLease) -> Result<(), RunStoreError> {
@@ -283,8 +293,11 @@ impl RunStore for FakeRunStore {
     ) -> Result<AttemptRecord, RunStoreError> {
         let claims = self.claims.lock().unwrap();
         match claims.get(lease.request_key.as_str()) {
-            Some(a) if a.attempt_id == lease.attempt_id && a.lease_token == lease.lease_token => {}
-            _ => return Err(claim_err(&lease.request_key, "stale lease")),
+            Some(a)
+                if a.attempt_id == lease.attempt_id
+                    && a.lease_token == lease.lease_token
+                    && a.phase == ClaimPhase::Dispatched => {}
+            _ => return Err(claim_err(&lease.request_key, "stale or undispatched lease")),
         }
         drop(claims);
         let mut attempts = self.attempts.lock().unwrap();
@@ -293,6 +306,12 @@ impl RunStore for FakeRunStore {
                 reason: "no attempt".into(),
             }
         })?;
+        if att.state != AttemptState::Dispatched {
+            return Err(claim_err(
+                &lease.request_key,
+                "attempt not in dispatched state",
+            ));
+        }
         match &outcome {
             AttemptOutcome::Succeeded {
                 output_artifacts, ..
@@ -390,6 +409,17 @@ impl RunStore for FakeRunStore {
         reservation_id: &str,
         settlement: SpendSettlement,
     ) -> Result<SpendReservation, RunStoreError> {
+        let should_fail = {
+            let mut flag = self.fail_next_settle.lock().unwrap();
+            let value = *flag;
+            *flag = false;
+            value
+        };
+        if should_fail {
+            return Err(RunStoreError::StorageFailed {
+                reason: "injected settle failure".into(),
+            });
+        }
         let mut map = self.reservations.lock().unwrap();
         let res = map
             .get_mut(reservation_id)
@@ -584,11 +614,24 @@ fn smoke_request() -> (SmokeRequest, PinnedSkillRef) {
 async fn offline_smoke_succeeds_with_fakes_and_zero_paid_calls() {
     let store = Arc::new(FakeRunStore::default());
     let artifacts = Arc::new(FakeArtifactStore::default());
-    // The fake runner needs the transcript blob to exist for verify().
+    // The fake runner needs the transcript blob to exist for verify(), and
+    // granted to this project/run for the workflow's transcript check.
     let transcript_hash = fake_hash(b"offline-smoke-transcript");
     artifacts.blobs.lock().unwrap().insert(
         transcript_hash.as_str().to_string(),
         b"offline-smoke-transcript".to_vec(),
+    );
+    artifacts.grants.lock().unwrap().insert(
+        (
+            "proj-smoke".to_string(),
+            transcript_hash.as_str().to_string(),
+        ),
+        ArtifactGrant {
+            project_id: ProjectId::new("proj-smoke".to_string()).unwrap(),
+            hash: transcript_hash.clone(),
+            run_id: Some(RunId::new("run-smoke-1".to_string()).unwrap()),
+            producing_stage: StageId::new("smoke-outline".to_string()).unwrap(),
+        },
     );
     let calls = Arc::new(Mutex::new(Vec::new()));
     let roles = FakeRoleRunner {
@@ -1015,4 +1058,167 @@ async fn invalid_output_and_role_errors_do_not_strand_claim() {
             "reservation stranded: {reservations:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn premise_change_attempt_and_reservation_ids_do_not_collide() {
+    let store = Arc::new(FakeRunStore::default());
+    let artifacts = seeded_artifacts();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let roles = roles_with(&store, &artifacts, &calls, 0, 360, None);
+    let (mut request, _skill) = smoke_request();
+    run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap();
+    request.premise = b"Premise B: a red kite over a dry basin.".to_vec();
+    run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    // Premise-bound ids: both attempts and both reservations survive as
+    // distinct records (the old run-scoped ids overwrote each other).
+    let attempts = store.attempts.lock().unwrap();
+    assert_eq!(attempts.len(), 2, "attempts collided: {attempts:?}");
+    let attempt_ids: Vec<String> = attempts.keys().cloned().collect();
+    drop(attempts);
+    let reservations = store.reservations.lock().unwrap();
+    assert_eq!(
+        reservations.len(),
+        2,
+        "reservations collided: {reservations:?}"
+    );
+    for reservation in reservations.values() {
+        assert!(attempt_ids.contains(&reservation.attempt_id.as_str().to_string()));
+    }
+}
+
+#[tokio::test]
+async fn cross_project_transcript_fails_before_succeeded_is_recorded() {
+    let store = Arc::new(FakeRunStore::default());
+    // Transcript blob exists but is granted to no one for this project/run.
+    let artifacts = Arc::new(FakeArtifactStore::default());
+    let transcript_hash = fake_hash(b"offline-smoke-transcript");
+    artifacts.blobs.lock().unwrap().insert(
+        transcript_hash.as_str().to_string(),
+        b"offline-smoke-transcript".to_vec(),
+    );
+    artifacts.grants.lock().unwrap().insert(
+        (
+            "proj-foreign".to_string(),
+            transcript_hash.as_str().to_string(),
+        ),
+        ArtifactGrant {
+            project_id: ProjectId::new("proj-foreign".to_string()).unwrap(),
+            hash: transcript_hash,
+            run_id: Some(RunId::new("run-foreign".to_string()).unwrap()),
+            producing_stage: StageId::new("smoke-outline".to_string()).unwrap(),
+        },
+    );
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let roles = roles_with(&store, &artifacts, &calls, 0, 360, None);
+    let (request, _skill) = smoke_request();
+    let err = run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("unauthorized") || err.to_string().contains("not granted"),
+        "got: {err}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let (any_succeeded, any_failed) = {
+        let attempts = store.attempts.lock().unwrap();
+        (
+            attempts
+                .values()
+                .any(|a| a.state == AttemptState::Succeeded),
+            attempts.values().any(|a| a.state == AttemptState::Failed),
+        )
+    };
+    assert!(!any_succeeded, "Succeeded must not be recorded");
+    assert!(any_failed);
+    assert!(
+        store.completed.lock().unwrap().is_empty(),
+        "request must not be completed"
+    );
+    let cp = store
+        .load_checkpoint(
+            &request.run_id,
+            &StageId::new("smoke-outline".to_string()).unwrap(),
+            &smoke_subject(&fake_hash(
+                b"The Last Drop: a blue bead lands in a basin and a flower opens.",
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(cp.is_none(), "no checkpoint may be committed");
+}
+
+#[tokio::test]
+async fn settle_failure_leaves_attempt_uncompleted_and_reservation_reserved() {
+    let store = Arc::new(FakeRunStore::default());
+    *store.fail_next_settle.lock().unwrap() = true;
+    let artifacts = seeded_artifacts();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let roles = roles_with(&store, &artifacts, &calls, 0, 360, None);
+    let (request, _skill) = smoke_request();
+    let err = run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("injected settle failure"),
+        "got: {err}"
+    );
+    // Never AlreadyCompleted: no Succeeded attempt, no completed claim.
+    let attempts = store.attempts.lock().unwrap();
+    assert!(
+        !attempts
+            .values()
+            .any(|a| a.state == AttemptState::Succeeded),
+        "attempt left succeeded despite settle failure: {attempts:?}"
+    );
+    drop(attempts);
+    assert!(store.completed.lock().unwrap().is_empty());
+    // Reservation is still Reserved (settleable on recovery), not stranded
+    // behind a terminal success.
+    let reservations = store.reservations.lock().unwrap();
+    assert_eq!(reservations.len(), 1);
+    assert!(reservations
+        .values()
+        .all(|r| r.state == ReservationState::Reserved));
+}
+
+#[tokio::test]
+async fn already_completed_recovery_settles_stranded_reservation() {
+    let store = Arc::new(FakeRunStore::default());
+    let artifacts = seeded_artifacts();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let roles = roles_with(&store, &artifacts, &calls, 0, 360, None);
+    let (request, _skill) = smoke_request();
+    run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap();
+    // Simulate the legacy crash state: attempt completed, checkpoint
+    // missing, reservation still Reserved.
+    store.checkpoints.lock().unwrap().clear();
+    {
+        let mut reservations = store.reservations.lock().unwrap();
+        for reservation in reservations.values_mut() {
+            reservation.state = ReservationState::Reserved;
+        }
+    }
+    let summary = run_offline_smoke(&*store, &*artifacts, &roles, &request)
+        .await
+        .unwrap();
+    assert_eq!(summary.paid_calls, 0);
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "recovery must not re-dispatch"
+    );
+    let reservations = store.reservations.lock().unwrap();
+    assert!(reservations.values().all(|r| r.state
+        == ReservationState::Settled {
+            actual_minor: MinorUnits::new(0)
+        }));
 }

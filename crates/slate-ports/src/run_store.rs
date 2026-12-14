@@ -87,6 +87,7 @@ impl RunRecord {
 pub struct RunScope {
     run_id: RunId,
     project_id: ProjectId,
+    short_id: ShortId,
     pinned_skill_refs: Vec<PinnedSkillRef>,
 }
 impl RunScope {
@@ -94,6 +95,7 @@ impl RunScope {
         Self {
             run_id: record.run_id().clone(),
             project_id: record.project_id().clone(),
+            short_id: record.short_id().clone(),
             pinned_skill_refs: record.pinned_skill_refs().to_vec(),
         }
     }
@@ -102,6 +104,9 @@ impl RunScope {
     }
     pub fn project_id(&self) -> &ProjectId {
         &self.project_id
+    }
+    pub fn short_id(&self) -> &ShortId {
+        &self.short_id
     }
     pub fn pinned_skill_refs(&self) -> &[PinnedSkillRef] {
         &self.pinned_skill_refs

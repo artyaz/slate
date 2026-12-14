@@ -100,6 +100,31 @@ where
                 reason: "no recorded transcript for this request key (offline runner)".to_string(),
             });
         };
+        // The scripted transcript must be readable by this project/run;
+        // a transcript minted for another project or run is never returned.
+        let auth = ReadAuthorization {
+            project_id: request.context.project_id.clone(),
+            run_id: Some(request.run_id.clone()),
+        };
+        match self.artifacts.grant(&transcript_ref, &auth).await {
+            Ok(grant)
+                if grant.hash == transcript_ref.hash
+                    && grant.project_id == request.context.project_id
+                    && (grant.run_id.is_none()
+                        || grant.run_id.as_ref() == Some(&request.run_id)) => {}
+            Ok(_) => {
+                return Err(RoleRunnerError::UnauthorizedContext {
+                    reason: "scripted transcript grant does not match requesting project/run"
+                        .to_string(),
+                });
+            }
+            Err(_) => {
+                return Err(RoleRunnerError::UnauthorizedContext {
+                    reason: "scripted transcript is not granted to the requesting project/run"
+                        .to_string(),
+                });
+            }
+        }
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(request.request_key.clone());
         }
@@ -359,5 +384,185 @@ mod tests {
             matches!(err, RoleRunnerError::Cancelled),
             "expected Cancelled, got {err:?}"
         );
+    }
+
+    /// Artifact fake whose grants are scoped to an exact project/run.
+    #[derive(Clone, Default)]
+    struct ScopedArtifacts {
+        grants: Arc<Mutex<HashMap<String, ArtifactGrant>>>,
+    }
+    #[allow(async_fn_in_trait)]
+    impl ArtifactStore for ScopedArtifacts {
+        async fn put(&self, _p: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+            Err(ArtifactStoreError::StorageFailed {
+                reason: "unused".to_string(),
+            })
+        }
+        async fn verify(&self, a: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+            Ok(VerifiedArtifact {
+                artifact_ref: a.clone(),
+                size_bytes: a.size_bytes,
+            })
+        }
+        async fn read(
+            &self,
+            _a: &ArtifactRef,
+            _auth: &ReadAuthorization,
+        ) -> Result<Vec<u8>, ArtifactStoreError> {
+            Ok(vec![])
+        }
+        async fn grant(
+            &self,
+            a: &ArtifactRef,
+            auth: &ReadAuthorization,
+        ) -> Result<ArtifactGrant, ArtifactStoreError> {
+            let grants = self.grants.lock().unwrap();
+            let grant =
+                grants
+                    .get(a.hash.as_str())
+                    .ok_or_else(|| ArtifactStoreError::Unauthorized {
+                        hash: a.hash.clone(),
+                    })?;
+            if grant.project_id != auth.project_id
+                || (grant.run_id.is_some() && grant.run_id != auth.run_id)
+            {
+                return Err(ArtifactStoreError::Unauthorized {
+                    hash: a.hash.clone(),
+                });
+            }
+            Ok(grant.clone())
+        }
+    }
+
+    fn scenario() -> (FakeStore, RoleRequest, ArtifactRef, ArtifactRef) {
+        let hash = ContentHash::new("a".repeat(64)).unwrap();
+        let skill = PinnedSkillRef {
+            skill_id: "director".to_string(),
+            version: "1".to_string(),
+            content_hash: hash.clone(),
+        };
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let run_id = RunId::new("run-1".to_string()).unwrap();
+        let record = RunRecord::new(
+            run_id.clone(),
+            project.clone(),
+            ShortId::new("short-1".to_string()).unwrap(),
+            Revision::new(1),
+            Revision::new(1),
+            Revision::new(0),
+            StageStatus::Pending,
+            RunLifecycle::Active,
+            vec![skill.clone()],
+        );
+        let store = FakeStore::default();
+        *store.record.lock().unwrap() = Some(record);
+        let premise_ref = ArtifactRef {
+            hash: ContentHash::new("b".repeat(64)).unwrap(),
+            size_bytes: 3,
+            media_type: "text/plain".to_string(),
+            producing_stage: StageId::new("smoke".to_string()).unwrap(),
+        };
+        let transcript_ref = ArtifactRef {
+            hash: ContentHash::new("c".repeat(64)).unwrap(),
+            size_bytes: 9,
+            media_type: "application/json".to_string(),
+            producing_stage: StageId::new("smoke".to_string()).unwrap(),
+        };
+        let request = RoleRequest {
+            request_key: RequestKey::new("k1".to_string()).unwrap(),
+            run_id,
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+            role: RoleKind::Director,
+            skill: skill.clone(),
+            context: ScopedContext {
+                project_id: project,
+                short_id: ShortId::new("short-1".to_string()).unwrap(),
+                allowed_refs: vec![premise_ref.clone()],
+                allowed_skill_refs: vec![skill],
+                premise: "p".to_string(),
+                audience: "a".to_string(),
+            },
+            allowed_tools: ToolAllowlist { tools: vec![] },
+            model_profile: ModelProfile {
+                profile_id: "p".to_string(),
+                provider: "offline".to_string(),
+                model: "m".to_string(),
+                fallback_profile_ids: vec![],
+                max_cost: CostEstimate {
+                    amount_minor: MinorUnits::new(0),
+                    currency: "USD".to_string(),
+                },
+            },
+            input: RoleInput::Outline(OutlineInput {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                brief_ref: premise_ref.clone(),
+                direction_refs: vec![],
+            }),
+            cancellation: CancellationToken::new(),
+        };
+        (store, request, premise_ref, transcript_ref)
+    }
+
+    #[tokio::test]
+    async fn scripted_transcript_from_another_project_is_rejected() {
+        let (store, request, premise_ref, transcript_ref) = scenario();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifacts = ScopedArtifacts::default();
+        artifacts.grants.lock().unwrap().insert(
+            premise_ref.hash.as_str().to_string(),
+            ArtifactGrant {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                hash: premise_ref.hash.clone(),
+                run_id: Some(RunId::new("run-1".to_string()).unwrap()),
+                producing_stage: stage.clone(),
+            },
+        );
+        // Transcript belongs to another project and run.
+        artifacts.grants.lock().unwrap().insert(
+            transcript_ref.hash.as_str().to_string(),
+            ArtifactGrant {
+                project_id: ProjectId::new("proj-other".to_string()).unwrap(),
+                hash: transcript_ref.hash.clone(),
+                run_id: Some(RunId::new("run-other".to_string()).unwrap()),
+                producing_stage: stage.clone(),
+            },
+        );
+        let runner = OfflineRecordedRoleRunner::<FakeStore, ScopedArtifacts, String>::new(
+            store.clone(),
+            artifacts.clone(),
+        )
+        .with_scripted(
+            &request.request_key,
+            "out".to_string(),
+            transcript_ref.clone(),
+        );
+        let err = runner.run_role(request.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+            "expected UnauthorizedContext, got {err:?}"
+        );
+        assert!(
+            runner.accepted_request_keys().is_empty(),
+            "rejected transcript must not be recorded as accepted"
+        );
+
+        // Positive control: the same transcript granted to this project/run
+        // is accepted.
+        artifacts.grants.lock().unwrap().insert(
+            transcript_ref.hash.as_str().to_string(),
+            ArtifactGrant {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                hash: transcript_ref.hash.clone(),
+                run_id: Some(RunId::new("run-1".to_string()).unwrap()),
+                producing_stage: stage,
+            },
+        );
+        let runner =
+            OfflineRecordedRoleRunner::<FakeStore, ScopedArtifacts, String>::new(store, artifacts)
+                .with_scripted(&request.request_key, "out".to_string(), transcript_ref);
+        let outcome = runner.run_role(request).await.unwrap();
+        assert!(matches!(outcome, RoleOutcome::Validated { .. }));
     }
 }

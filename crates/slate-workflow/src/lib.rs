@@ -251,7 +251,14 @@ where
         .list_attempts(&request.run_id, &request_key)
         .await?;
     let attempt_number = prior_attempts.len() + 1;
-    let attempt_id = AttemptId::new(format!("{}-attempt-{}", request.run_id, attempt_number))?;
+    // Premise-bound attempt identity: the premise hash is part of the id, so
+    // a changed premise on the same run can never collide with (or reuse)
+    // the prior premise's attempt record.
+    let attempt_id = AttemptId::new(format!(
+        "{}-attempt-{}-{attempt_number}",
+        request.run_id,
+        premise_ref.hash.as_str()
+    ))?;
     let claim = run_store
         .try_claim_dispatch(
             &ownership,
@@ -264,7 +271,8 @@ where
     let lease = match claim {
         DispatchClaim::Acquired(lease) => lease,
         DispatchClaim::AlreadyCompleted {
-            output_artifacts, ..
+            attempt_id: completed_attempt_id,
+            output_artifacts,
         } => {
             let first = output_artifacts.first().cloned().ok_or_else(|| {
                 WorkflowError::Message("completed claim carried no artifacts".to_string())
@@ -281,6 +289,21 @@ where
                         },
                     )
                     .await?;
+            }
+            // Settle a still-Reserved reservation idempotently: a crash
+            // between attempt success and settlement must never strand the
+            // spend reservation on the recovery path.
+            if let Some(reservation) = run_store.load_reservation(&completed_attempt_id).await? {
+                if reservation.state == ReservationState::Reserved {
+                    run_store
+                        .settle_spend(
+                            &reservation.reservation_id,
+                            SpendSettlement::Settled {
+                                actual_minor: MinorUnits::new(0),
+                            },
+                        )
+                        .await?;
+                }
             }
             // Recover a missing checkpoint (crash between attempt success
             // and checkpoint commit) before reporting success.
@@ -323,7 +346,11 @@ where
         }
     };
 
-    let reservation_id = format!("{}-reservation-{attempt_number}", request.run_id);
+    let reservation_id = format!(
+        "{}-reservation-{}-{attempt_number}",
+        request.run_id,
+        premise_ref.hash.as_str()
+    );
     let prepared = async {
         run_store
             .record_attempt(
@@ -500,6 +527,45 @@ where
         )));
     }
 
+    // Authorize the returned transcript for this project/run BEFORE any
+    // success is recorded: a cross-project transcript fails the attempt
+    // and can never complete the request.
+    let transcript_auth = ReadAuthorization {
+        project_id: request.project_id.clone(),
+        run_id: Some(request.run_id.clone()),
+    };
+    match artifacts.grant(&transcript_ref, &transcript_auth).await {
+        Ok(grant)
+            if grant.hash == transcript_ref.hash && grant.project_id == request.project_id => {}
+        Ok(_) => {
+            let _ = fail_attempt(
+                run_store,
+                &lease,
+                &reservation_id,
+                "TRANSCRIPT_UNAUTHORIZED",
+                SpendSettlement::Settled {
+                    actual_minor: MinorUnits::new(0),
+                },
+            )
+            .await;
+            return Err(WorkflowError::Message(
+                "role runner returned a transcript not granted to this project/run".to_string(),
+            ));
+        }
+        Err(e) => {
+            let _ = fail_attempt(
+                run_store,
+                &lease,
+                &reservation_id,
+                "TRANSCRIPT_UNAUTHORIZED",
+                SpendSettlement::Settled {
+                    actual_minor: MinorUnits::new(0),
+                },
+            )
+            .await;
+            return Err(WorkflowError::ArtifactStore(e));
+        }
+    }
     if let Err(e) = artifacts.verify(&transcript_ref).await {
         let _ = fail_attempt(
             run_store,
@@ -513,20 +579,23 @@ where
         .await;
         return Err(WorkflowError::ArtifactStore(e));
     }
+    // Settle spend BEFORE marking the attempt succeeded: if settlement
+    // fails, the attempt stays Dispatched (never AlreadyCompleted) with
+    // its reservation still Reserved and settleable on recovery.
+    run_store
+        .settle_spend(
+            &reservation_id,
+            SpendSettlement::Settled {
+                actual_minor: MinorUnits::new(0),
+            },
+        )
+        .await?;
     run_store
         .update_attempt(
             &lease,
             AttemptOutcome::Succeeded {
                 provider_job_id: None,
                 output_artifacts: vec![transcript_ref.clone()],
-            },
-        )
-        .await?;
-    run_store
-        .settle_spend(
-            &reservation_id,
-            SpendSettlement::Settled {
-                actual_minor: MinorUnits::new(0),
             },
         )
         .await?;

@@ -767,6 +767,27 @@ impl RunStore for LocalRunStore {
                 reason: "attempt already reconciled".to_string(),
             });
         }
+        // No outcome may be recorded before dispatch: the claim must have
+        // reached Dispatched and the attempt must still be in-flight there.
+        if inner.claims[lease.request_key.as_str()].phase != ClaimPhase::Dispatched {
+            return Err(RunStoreError::ClaimConflict {
+                request_key: lease.request_key.clone(),
+                reason: "update_attempt requires a Dispatched claim".to_string(),
+            });
+        }
+        let att_state = inner
+            .attempts
+            .get(lease.attempt_id.as_str())
+            .map(|a| a.state)
+            .ok_or_else(|| RunStoreError::StorageFailed {
+                reason: "attempt not recorded".to_string(),
+            })?;
+        if att_state != AttemptState::Dispatched {
+            return Err(RunStoreError::ClaimConflict {
+                request_key: lease.request_key.clone(),
+                reason: format!("attempt is not in a dispatchable in-flight state: {att_state:?}"),
+            });
+        }
         let att = inner
             .attempts
             .get_mut(lease.attempt_id.as_str())
@@ -1475,6 +1496,99 @@ mod tests {
             reopened.load_run(created.run_id()).await,
             Err(RunStoreError::StorageFailed { .. })
         ));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn update_attempt_succeeded_is_rejected_while_preparing() {
+        let path = temp_db("preparing-update");
+        let store = LocalRunStore::open(&path).unwrap();
+        let run = store.create_run(new_run()).await.unwrap();
+        let ownership = RequestOwnership {
+            run_id: run.run_id().clone(),
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+        };
+        let key = RequestKey::new("key-prep".to_string()).unwrap();
+        let claim = store
+            .try_claim_dispatch(
+                &ownership,
+                &key,
+                AttemptId::new("att-prep".to_string()).unwrap(),
+                WorkerId::new("w1".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        let lease = match claim {
+            DispatchClaim::Acquired(l) => l,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+        let artifact = ArtifactRef {
+            hash: ContentHash::new("a".repeat(64)).unwrap(),
+            size_bytes: 1,
+            media_type: "text/plain".to_string(),
+            producing_stage: StageId::new("smoke".to_string()).unwrap(),
+        };
+        // No recorded attempt yet: still rejected.
+        assert!(matches!(
+            store
+                .update_attempt(
+                    &lease,
+                    AttemptOutcome::Succeeded {
+                        provider_job_id: None,
+                        output_artifacts: vec![artifact.clone()],
+                    },
+                )
+                .await,
+            Err(RunStoreError::ClaimConflict { .. })
+        ));
+        store
+            .record_attempt(
+                &lease,
+                AttemptRecord {
+                    attempt_id: lease.attempt_id.clone(),
+                    request_key: key.clone(),
+                    run_id: ownership.run_id.clone(),
+                    stage: ownership.stage.clone(),
+                    subject: ownership.subject.clone(),
+                    input_revision: ownership.input_revision,
+                    provider_job_id: None,
+                    output_artifacts: vec![],
+                    state: AttemptState::IntentRecorded,
+                },
+            )
+            .await
+            .unwrap();
+        // Recorded but claim still Preparing: Succeeded must fail.
+        assert!(matches!(
+            store
+                .update_attempt(
+                    &lease,
+                    AttemptOutcome::Succeeded {
+                        provider_job_id: None,
+                        output_artifacts: vec![artifact],
+                    },
+                )
+                .await,
+            Err(RunStoreError::ClaimConflict { .. })
+        ));
+        let attempts = store.list_attempts(&ownership.run_id, &key).await.unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].state, AttemptState::IntentRecorded);
+        // Request is uncompleted: a fresh claim sees it still in flight.
+        let again = store
+            .try_claim_dispatch(
+                &ownership,
+                &key,
+                AttemptId::new("att-prep-2".to_string()).unwrap(),
+                WorkerId::new("w2".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(again, DispatchClaim::AlreadyInFlight { .. }));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

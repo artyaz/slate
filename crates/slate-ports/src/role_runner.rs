@@ -160,6 +160,12 @@ pub fn validate_scoped_request(
                 .into(),
         });
     }
+    if &request.context.short_id != run_scope.short_id() {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason: "role request context short does not match authoritative run scope short"
+                .into(),
+        });
+    }
     validate_scoped_input(&request.input, &request.context)?;
     if !request.context.allowed_skill_refs.contains(&request.skill) {
         return Err(RoleRunnerError::UnauthorizedContext {
@@ -201,6 +207,12 @@ where
     if record.project_id() != &request.context.project_id {
         return Err(RoleRunnerError::UnauthorizedContext {
             reason: "role request context project does not match authoritative run scope project"
+                .into(),
+        });
+    }
+    if record.short_id() != &request.context.short_id {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason: "role request context short does not match authoritative run scope short"
                 .into(),
         });
     }
@@ -335,4 +347,88 @@ where
     O: Send + std::fmt::Debug,
 {
     async fn run_role(&self, request: RoleRequest) -> Result<RoleOutcome<O>, RoleRunnerError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_store::{RunRecord, RunScope};
+
+    fn request_for(short_id: &str) -> (RunRecord, RoleRequest) {
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let run_id = RunId::new("run-a".to_string()).unwrap();
+        let skill = PinnedSkillRef {
+            skill_id: "director".to_string(),
+            version: "1".to_string(),
+            content_hash: ContentHash::new("a".repeat(64)).unwrap(),
+        };
+        let record = RunRecord::new(
+            run_id.clone(),
+            project.clone(),
+            ShortId::new("short-a".to_string()).unwrap(),
+            Revision::new(1),
+            Revision::new(1),
+            Revision::new(0),
+            StageStatus::Pending,
+            RunLifecycle::Active,
+            vec![skill.clone()],
+        );
+        let premise_ref = ArtifactRef {
+            hash: ContentHash::new("b".repeat(64)).unwrap(),
+            size_bytes: 3,
+            media_type: "text/plain".to_string(),
+            producing_stage: StageId::new("smoke".to_string()).unwrap(),
+        };
+        let request = RoleRequest {
+            request_key: RequestKey::new("k1".to_string()).unwrap(),
+            run_id,
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+            role: RoleKind::Director,
+            skill: skill.clone(),
+            context: ScopedContext {
+                project_id: project,
+                short_id: ShortId::new(short_id.to_string()).unwrap(),
+                allowed_refs: vec![premise_ref.clone()],
+                allowed_skill_refs: vec![skill],
+                premise: "p".to_string(),
+                audience: "a".to_string(),
+            },
+            allowed_tools: ToolAllowlist { tools: vec![] },
+            model_profile: ModelProfile {
+                profile_id: "p".to_string(),
+                provider: "offline".to_string(),
+                model: "m".to_string(),
+                fallback_profile_ids: vec![],
+                max_cost: CostEstimate {
+                    amount_minor: MinorUnits::new(0),
+                    currency: "USD".to_string(),
+                },
+            },
+            input: RoleInput::Outline(OutlineInput {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                brief_ref: premise_ref,
+                direction_refs: vec![],
+            }),
+            cancellation: CancellationToken::new(),
+        };
+        (record, request)
+    }
+
+    #[test]
+    fn mismatched_short_id_is_unauthorized() {
+        let (record, request) = request_for("short-b");
+        let scope = RunScope::from_loaded_record(&record);
+        assert_eq!(scope.short_id().as_str(), "short-a");
+        let err = validate_scoped_request(&request, &scope).unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+            "got: {err:?}"
+        );
+        // Positive control: the run's own short passes.
+        let (record, request) = request_for("short-a");
+        let scope = RunScope::from_loaded_record(&record);
+        validate_scoped_request(&request, &scope).unwrap();
+    }
 }

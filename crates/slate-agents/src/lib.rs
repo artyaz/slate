@@ -10,4 +10,7 @@ pub mod skill_loader;
 
 pub use policy::{check_tool_policy, enforce_default_deny};
 pub use role_runner::OfflineRecordedRoleRunner;
-pub use skill_loader::{validate_skill_package, InMemorySkillRegistry};
+pub use skill_loader::{
+    canonical_skill_content_hash, canonicalize_skill_package, validate_skill_package,
+    InMemorySkillRegistry,
+};

@@ -32,13 +32,77 @@ fn fake_ref(stage: &str, seed: &str) -> ArtifactRef {
     }
 }
 
+fn push_field(out: &mut String, field: &str) {
+    out.push_str(&field.len().to_string());
+    out.push(':');
+    out.push_str(field);
+}
+
+fn vec3_seed(v: [f32; 3]) -> String {
+    format!("{}:{}:{}", v[0].to_bits(), v[1].to_bits(), v[2].to_bits())
+}
+
+/// Every render-affecting input, deterministically serialized. Changing
+/// the camera, any object, any prop state, any asset, fps, or dimensions
+/// changes every frame hash.
+fn frame_seed(request: &RenderRequest, frame_index: u32) -> String {
+    let mut seed = String::new();
+    push_field(&mut seed, &request.scene.scene_id);
+    push_field(&mut seed, &request.scene.lighting_anchor);
+    push_field(&mut seed, &request.scene.objects.len().to_string());
+    for object in &request.scene.objects {
+        push_field(&mut seed, &object.object_id);
+        push_field(
+            &mut seed,
+            object.asset_ref.as_ref().map_or("", |r| r.hash.as_str()),
+        );
+        push_field(&mut seed, &vec3_seed(object.position));
+        push_field(&mut seed, &vec3_seed(object.rotation_euler));
+        push_field(&mut seed, &vec3_seed(object.scale));
+    }
+    push_field(&mut seed, &request.scene.prop_states.len().to_string());
+    for (key, value) in &request.scene.prop_states {
+        push_field(&mut seed, key);
+        push_field(&mut seed, value);
+    }
+    push_field(&mut seed, &request.assets.len().to_string());
+    for asset in &request.assets {
+        push_field(&mut seed, asset.hash.as_str());
+    }
+    push_field(&mut seed, &vec3_seed(request.camera.position));
+    push_field(&mut seed, &vec3_seed(request.camera.look_at));
+    push_field(&mut seed, &request.camera.lens_mm.to_bits().to_string());
+    push_field(&mut seed, &request.camera.aspect);
+    push_field(&mut seed, &request.fps.value().to_string());
+    push_field(&mut seed, &request.width.to_string());
+    push_field(&mut seed, &request.height.to_string());
+    push_field(&mut seed, &frame_index.to_string());
+    seed
+}
+
+/// Every synthesis-affecting input, deterministically serialized.
+fn speech_seed(request: &SpeechRequest) -> String {
+    let mut seed = String::new();
+    push_field(&mut seed, request.speaker.as_str());
+    push_field(&mut seed, &request.line_id);
+    push_field(&mut seed, &request.delivery);
+    push_field(
+        &mut seed,
+        &request.voice_revision.revision().value().to_string(),
+    );
+    push_field(&mut seed, &request.line_text);
+    seed
+}
+
 /// Deterministic offline renderer/sound/encoder fakes. Zero processes.
 #[derive(Clone, Debug, Default)]
-pub struct OfflineMediaAdapters;
+pub struct OfflineMediaAdapters {
+    synthesized: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+}
 
 impl OfflineMediaAdapters {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -82,10 +146,7 @@ impl Renderer for OfflineMediaAdapters {
         let frames = (request.frame_range.start()..request.frame_range.end())
             .map(|frame_index| FrameRecord {
                 frame_index,
-                artifact_ref: fake_ref(
-                    "offline-render",
-                    &format!("{}:{frame_index}", request.scene.scene_id),
-                ),
+                artifact_ref: fake_ref("offline-render", &frame_seed(&request, frame_index)),
             })
             .collect();
         Ok(FrameManifest {
@@ -103,20 +164,24 @@ impl SoundEngine for OfflineMediaAdapters {
         if request.cancellation.is_cancelled() {
             return Err(SoundError::Cancelled);
         }
+        let artifact_ref = fake_ref("offline-sound", &speech_seed(&request));
+        let cache_key = artifact_ref.hash.as_str().to_string();
+        let from_cache = {
+            let mut seen = self
+                .synthesized
+                .lock()
+                .map_err(|_| SoundError::SynthesisFailed {
+                    reason: "offline media cache lock poisoned".to_string(),
+                    retryable: false,
+                })?;
+            !seen.insert(cache_key)
+        };
         Ok(SpeechClip {
             request_key: request.request_key.clone(),
-            artifact_ref: fake_ref(
-                "offline-sound",
-                &format!(
-                    "{}:{}:{}",
-                    request.speaker.as_str(),
-                    request.line_id,
-                    request.delivery
-                ),
-            ),
+            artifact_ref,
             measured_duration_frames: 24,
             sample_rate_hz: 48_000,
-            from_cache: true,
+            from_cache,
         })
     }
 
@@ -328,5 +393,116 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind, RenderDiagnosticKind::InvalidScene);
         assert!(err.message.contains("MAX_RENDER_FRAMES"), "got: {err:?}");
+    }
+
+    fn render_request() -> RenderRequest {
+        RenderRequest {
+            request_key: RequestKey::new("k-frame".to_string()).unwrap(),
+            run_id: RunId::new("run-m".to_string()).unwrap(),
+            scene: ValidatedScene {
+                scene_id: "scene-1".to_string(),
+                objects: vec![SceneObject {
+                    object_id: "bead".to_string(),
+                    asset_ref: None,
+                    position: [0.0, 0.0, 0.0],
+                    rotation_euler: [0.0, 0.0, 0.0],
+                    scale: [1.0, 1.0, 1.0],
+                }],
+                lighting_anchor: "anchor".to_string(),
+                prop_states: vec![("flower".to_string(), "closed".to_string())],
+            },
+            assets: vec![],
+            camera: CameraSpec {
+                position: [0.0, 0.0, 5.0],
+                look_at: [0.0, 0.0, 0.0],
+                lens_mm: 35.0,
+                aspect: "9:16".to_string(),
+            },
+            frame_range: FrameRange::new(0, 4).unwrap(),
+            fps: Fps::new(24).unwrap(),
+            width: 540,
+            height: 960,
+            timeout_secs: 60,
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn frame_hash_depends_on_camera_and_prop_state() {
+        let adapters = OfflineMediaAdapters::new();
+        let base = adapters.render(render_request()).await.unwrap().frames[0]
+            .artifact_ref
+            .hash
+            .clone();
+        // Same scene and frame, different camera.
+        let mut moved = render_request();
+        moved.camera.position = [1.0, 0.0, 5.0];
+        let moved_hash = adapters.render(moved).await.unwrap().frames[0]
+            .artifact_ref
+            .hash
+            .clone();
+        assert_ne!(base, moved_hash, "camera change must change frame hash");
+        // Same scene and frame, different prop state.
+        let mut propped = render_request();
+        propped.scene.prop_states = vec![("flower".to_string(), "open".to_string())];
+        let prop_hash = adapters.render(propped).await.unwrap().frames[0]
+            .artifact_ref
+            .hash
+            .clone();
+        assert_ne!(base, prop_hash, "prop change must change frame hash");
+        // Same scene and frame, moved object.
+        let mut object_moved = render_request();
+        object_moved.scene.objects[0].position = [0.5, 0.0, 0.0];
+        let object_hash = adapters.render(object_moved).await.unwrap().frames[0]
+            .artifact_ref
+            .hash
+            .clone();
+        assert_ne!(base, object_hash, "object change must change frame hash");
+        // Identical inputs are deterministic.
+        let again = adapters.render(render_request()).await.unwrap().frames[0]
+            .artifact_ref
+            .hash
+            .clone();
+        assert_eq!(base, again);
+    }
+
+    fn speech_request() -> SpeechRequest {
+        SpeechRequest {
+            request_key: RequestKey::new("k-speech".to_string()).unwrap(),
+            speaker: SpeakerId::new("char:mira@1".to_string()).unwrap(),
+            voice_revision: VoiceRevision::new(Revision::new(1)),
+            line_id: "line-1".to_string(),
+            line_text: "The drop has landed.".to_string(),
+            delivery: "soft".to_string(),
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn speech_hash_depends_on_line_text_and_voice_revision() {
+        let adapters = OfflineMediaAdapters::new();
+        let first = adapters.synthesize_speech(speech_request()).await.unwrap();
+        assert!(!first.from_cache, "first synthesis must not be from cache");
+        let repeat = adapters.synthesize_speech(speech_request()).await.unwrap();
+        assert_eq!(repeat.artifact_ref.hash, first.artifact_ref.hash);
+        assert!(repeat.from_cache, "identical repeat must be from cache");
+
+        let mut edited = speech_request();
+        edited.line_text = "The drop has landed, softly.".to_string();
+        let edited_clip = adapters.synthesize_speech(edited).await.unwrap();
+        assert_ne!(edited_clip.artifact_ref.hash, first.artifact_ref.hash);
+        assert!(
+            !edited_clip.from_cache,
+            "changed line_text is a first synthesis of new inputs"
+        );
+
+        let mut revoiced = speech_request();
+        revoiced.voice_revision = VoiceRevision::new(Revision::new(2));
+        let revoiced_clip = adapters.synthesize_speech(revoiced).await.unwrap();
+        assert_ne!(revoiced_clip.artifact_ref.hash, first.artifact_ref.hash);
+        assert!(
+            !revoiced_clip.from_cache,
+            "changed voice_revision is a first synthesis of new inputs"
+        );
     }
 }

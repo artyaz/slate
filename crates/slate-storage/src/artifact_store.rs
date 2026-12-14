@@ -10,7 +10,7 @@ use crate::sha256_hex;
 use slate_domain::*;
 use slate_ports::*;
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,6 +53,51 @@ fn storage_err(reason: impl std::fmt::Display) -> ArtifactStoreError {
     ArtifactStoreError::StorageFailed {
         reason: reason.to_string(),
     }
+}
+
+/// Read a blob through a bounded reader: metadata length is checked against
+/// the expected size before any allocation, and at most `expected + 1`
+/// bytes are read, so an oversized/corrupt blob cannot exhaust memory.
+/// Hash and exact size are validated over the bytes actually read.
+fn read_blob_bounded(path: &Path, artifact: &ArtifactRef) -> Result<Vec<u8>, ArtifactStoreError> {
+    let file = std::fs::File::open(path).map_err(|_| ArtifactStoreError::NotFound {
+        hash: artifact.hash.clone(),
+    })?;
+    let metadata_len = file
+        .metadata()
+        .map_err(|e| storage_err(format!("artifact metadata failed: {e}")))?
+        .len();
+    if metadata_len != artifact.size_bytes {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: artifact.size_bytes,
+            actual: metadata_len,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(artifact.size_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(storage_err)?;
+    if bytes.len() as u64 > artifact.size_bytes {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: artifact.size_bytes,
+            actual: bytes.len() as u64,
+        });
+    }
+    let actual_hash = ContentHash::new(sha256_hex(&bytes))
+        .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
+    if actual_hash != artifact.hash {
+        return Err(ArtifactStoreError::HashMismatch {
+            expected: artifact.hash.clone(),
+            actual: actual_hash,
+        });
+    }
+    if bytes.len() as u64 != artifact.size_bytes {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: artifact.size_bytes,
+            actual: bytes.len() as u64,
+        });
+    }
+    Ok(bytes)
 }
 
 impl LocalArtifactStore {
@@ -362,23 +407,7 @@ impl ArtifactStore for LocalArtifactStore {
 
     async fn verify(&self, artifact: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
         let path = self.blob_path(&artifact.hash)?;
-        let bytes = std::fs::read(&path).map_err(|_| ArtifactStoreError::NotFound {
-            hash: artifact.hash.clone(),
-        })?;
-        let actual = ContentHash::new(sha256_hex(&bytes))
-            .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
-        if actual != artifact.hash {
-            return Err(ArtifactStoreError::HashMismatch {
-                expected: artifact.hash.clone(),
-                actual,
-            });
-        }
-        if bytes.len() as u64 != artifact.size_bytes {
-            return Err(ArtifactStoreError::SizeMismatch {
-                expected: artifact.size_bytes,
-                actual: bytes.len() as u64,
-            });
-        }
+        let bytes = read_blob_bounded(&path, artifact)?;
         Ok(VerifiedArtifact {
             artifact_ref: artifact.clone(),
             size_bytes: bytes.len() as u64,
@@ -391,27 +420,10 @@ impl ArtifactStore for LocalArtifactStore {
         auth: &ReadAuthorization,
     ) -> Result<Vec<u8>, ArtifactStoreError> {
         self.own_grant(&artifact.hash, auth)?;
-        // Single read: verify hash and length over these exact bytes and
-        // return them (no verify-then-reread TOCTOU window).
+        // Single bounded read: verify hash and length over these exact
+        // bytes and return them (no verify-then-reread TOCTOU window).
         let path = self.blob_path(&artifact.hash)?;
-        let bytes = std::fs::read(&path).map_err(|_| ArtifactStoreError::NotFound {
-            hash: artifact.hash.clone(),
-        })?;
-        let actual = ContentHash::new(sha256_hex(&bytes))
-            .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
-        if actual != artifact.hash {
-            return Err(ArtifactStoreError::HashMismatch {
-                expected: artifact.hash.clone(),
-                actual,
-            });
-        }
-        if bytes.len() as u64 != artifact.size_bytes {
-            return Err(ArtifactStoreError::SizeMismatch {
-                expected: artifact.size_bytes,
-                actual: bytes.len() as u64,
-            });
-        }
-        Ok(bytes)
+        read_blob_bounded(&path, artifact)
     }
 
     async fn grant(
@@ -610,6 +622,42 @@ mod tests {
             reopened.read(&artifact_ref, &auth).await.unwrap(),
             b"crash safe"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oversized_blob_is_rejected_without_returning_data() {
+        let dir = temp_dir("oversized");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: b"tiny".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        // Corrupt the blob into a much larger one on disk.
+        let blob = dir.join("blobs").join(artifact_ref.hash.as_str());
+        std::fs::write(&blob, vec![b'x'; 1_000_000]).unwrap();
+        assert!(matches!(
+            store.verify(&artifact_ref).await,
+            Err(ArtifactStoreError::SizeMismatch { .. })
+        ));
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert!(matches!(
+            store.read(&artifact_ref, &auth).await,
+            Err(ArtifactStoreError::SizeMismatch { .. })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
