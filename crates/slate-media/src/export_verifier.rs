@@ -13,8 +13,9 @@
 //! [`probe_and_verify_file`]) populate a `ProbedExport` from the real
 //! binaries: `ffprobe -v error -print_format json -show_format
 //! -show_streams -count_frames` for metadata and
-//! `ffmpeg -nostdin -v error -i <file> -f null -` to decode every
-//! frame, so a corrupt last frame or truncated tail is always caught.
+//! `ffmpeg -nostdin -v error -i <file> -map 0 -f null -` to decode
+//! every stream and every frame, so a corrupt last frame, truncated
+//! tail, or corrupt secondary stream is always caught.
 //! Both children run with an argument vector (never a shell),
 //! `-nostdin`, `kill_on_drop`, a bounded wall-clock timeout, and pipes
 //! drained to EOF under a retained-bytes cap. Files larger than
@@ -39,6 +40,9 @@ pub const DEFAULT_MAX_AV_DRIFT_MS: u64 = 100;
 pub const DEFAULT_MAX_SYNC_OFFSET_MS: u64 = 100;
 /// Default ceiling on one export file (512 MiB, mirroring the encoder).
 pub const DEFAULT_MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
+/// Floating-point tolerance for comparing the measured frame rate
+/// against the expected frame rate.
+const FPS_TOLERANCE: f64 = 0.01;
 /// Default wall-clock bound for the `ffprobe` run.
 pub const DEFAULT_VERIFY_PROBE_TIMEOUT_SECS: u64 = 120;
 /// Default wall-clock bound for the full-stream decode run.
@@ -82,6 +86,20 @@ pub enum ExportRejectionReason {
     FrameCountMismatch {
         actual_frames: u32,
         expected_frames: u32,
+    },
+    /// Measured video duration disagrees with the expected timeline
+    /// duration by more than the tolerance.
+    TimelineDurationMismatch {
+        actual_duration_ms: u64,
+        expected_duration_ms: u64,
+        tolerance_ms: u64,
+    },
+    /// Measured frame rate is missing or disagrees with the expected
+    /// frame rate (`actual_fps` is `None` when the probe reported no
+    /// frame rate).
+    FrameRateMismatch {
+        actual_fps: Option<Fps>,
+        expected_fps: Fps,
     },
     /// Full-stream decode reported errors, or the last frame did not
     /// decode (corrupt bitstream, truncated tail, corrupt last frame).
@@ -137,6 +155,30 @@ impl fmt::Display for ExportRejectionReason {
                 f,
                 "export frame count {actual_frames} does not match expected {expected_frames}"
             ),
+            Self::TimelineDurationMismatch {
+                actual_duration_ms,
+                expected_duration_ms,
+                tolerance_ms,
+            } => write!(
+                f,
+                "export video duration {actual_duration_ms} ms does not match expected timeline duration {expected_duration_ms} ms within tolerance {tolerance_ms} ms"
+            ),
+            Self::FrameRateMismatch {
+                actual_fps,
+                expected_fps,
+            } => match actual_fps {
+                Some(actual) => write!(
+                    f,
+                    "export frame rate {} fps does not match expected {} fps",
+                    actual.value(),
+                    expected_fps.value()
+                ),
+                None => write!(
+                    f,
+                    "export frame rate is missing, expected {} fps",
+                    expected_fps.value()
+                ),
+            },
             Self::CorruptFrame { detail } => {
                 write!(f, "export failed full-stream decode: {}", escaped(detail))
             }
@@ -208,6 +250,10 @@ pub struct ExpectedExportSpec {
     pub max_duration_ms: u64,
     pub max_av_drift_ms: u64,
     pub max_sync_offset_ms: u64,
+    /// Tolerance in milliseconds for the measured video duration
+    /// against [`ExpectedExportSpec::expected_duration_ms`]
+    /// (default: one frame at `fps`).
+    pub duration_tolerance_ms: u64,
 }
 impl ExpectedExportSpec {
     /// A soundtrack-bearing vertical export on the 300-second ceiling
@@ -222,6 +268,7 @@ impl ExpectedExportSpec {
             max_duration_ms: MAX_EXPORT_DURATION_MS,
             max_av_drift_ms: DEFAULT_MAX_AV_DRIFT_MS,
             max_sync_offset_ms: DEFAULT_MAX_SYNC_OFFSET_MS,
+            duration_tolerance_ms: 1000u64.div_ceil(u64::from(fps.value())),
         }
     }
     pub fn with_require_audio(mut self, require_audio: bool) -> Self {
@@ -235,6 +282,10 @@ impl ExpectedExportSpec {
     pub fn with_tolerances(mut self, max_av_drift_ms: u64, max_sync_offset_ms: u64) -> Self {
         self.max_av_drift_ms = max_av_drift_ms;
         self.max_sync_offset_ms = max_sync_offset_ms;
+        self
+    }
+    pub fn with_duration_tolerance_ms(mut self, duration_tolerance_ms: u64) -> Self {
+        self.duration_tolerance_ms = duration_tolerance_ms;
         self
     }
     /// Frame ceiling implied by `max_duration_ms` at this fps:
@@ -325,8 +376,11 @@ impl Default for ExportVerifierConfig {
 /// (more frames than `fps * 300`, or a video/container duration past
 /// 300 s by more than one frame — container rounding alone never
 /// rejects an exactly-at-ceiling file); exact frame coverage against
-/// the expected timeline; audio-vs-video duration drift; and A/V
-/// start-time synchronization.
+/// the expected timeline; measured video duration against
+/// [`ExpectedExportSpec::expected_duration_ms`] within
+/// `duration_tolerance_ms`; measured frame rate against the expected
+/// frame rate; audio-vs-video duration drift; and A/V start-time
+/// synchronization.
 pub fn verify_probed_export(
     probe: &ProbedExport,
     expected: &ExpectedExportSpec,
@@ -400,6 +454,32 @@ pub fn verify_probed_export(
         });
     }
 
+    // Measured video duration against the expected timeline:
+    // a correct frame count at the wrong rate (or padded containers)
+    // still disagrees with the timeline duration.
+    let expected_duration_ms = expected.expected_duration_ms();
+    if video_duration_ms.abs_diff(expected_duration_ms) > expected.duration_tolerance_ms {
+        reasons.push(ExportRejectionReason::TimelineDurationMismatch {
+            actual_duration_ms: video_duration_ms,
+            expected_duration_ms,
+            tolerance_ms: expected.duration_tolerance_ms,
+        });
+    }
+
+    // Measured frame rate against the expected frame rate.
+    let fps_matches = match probe.fps {
+        Some(actual) => {
+            (f64::from(actual.value()) - f64::from(expected.fps.value())).abs() <= FPS_TOLERANCE
+        }
+        None => false,
+    };
+    if !fps_matches {
+        reasons.push(ExportRejectionReason::FrameRateMismatch {
+            actual_fps: probe.fps,
+            expected_fps: expected.fps,
+        });
+    }
+
     // Audio/video duration match and start-time synchronization.
     if expected.require_audio && probe.audio_stream_count > 0 {
         let audio_duration_ms = probe.audio_duration_ms.unwrap_or(0);
@@ -439,7 +519,9 @@ pub fn verify_probed_export(
 
 /// Exact `ffmpeg` argument vector (excluding the binary itself) for
 /// the full-stream decode that populates `decode_errors` /
-/// `last_frame_decoded`: decode every stream to the null muxer.
+/// `last_frame_decoded`: `-map 0` decodes EVERY stream in the
+/// container to the null muxer, not just the default-selected
+/// video/audio streams, so corrupt secondary streams are caught too.
 pub fn build_decode_args(path: &Path) -> Vec<String> {
     vec![
         "-nostdin".to_string(),
@@ -447,6 +529,8 @@ pub fn build_decode_args(path: &Path) -> Vec<String> {
         "error".to_string(),
         "-i".to_string(),
         path.to_string_lossy().into_owned(),
+        "-map".to_string(),
+        "0".to_string(),
         "-f".to_string(),
         "null".to_string(),
         "-".to_string(),
@@ -1215,6 +1299,58 @@ mod tests {
         assert_eq!(spec(30, 9000).max_frames(), 9000);
         assert_eq!(spec(24, 7200).expected_duration_ms(), 300_000);
         assert_eq!(spec(24, 360).expected_duration_ms(), 15_000);
+        // Default duration tolerance is one frame at the spec fps.
+        assert_eq!(spec(24, 360).duration_tolerance_ms, 42);
+        assert_eq!(spec(30, 360).duration_tolerance_ms, 34);
+    }
+
+    #[test]
+    fn rejects_video_duration_disagreeing_with_expected_timeline() {
+        // 360 frames is the correct count for 15 s at 24 fps, but the
+        // measured video and audio durations are 20 s: the timeline
+        // duration check must reject even though the frame count and
+        // the A/V duration match each other.
+        let expected = spec(24, 360);
+        let probe = valid_probe(24, 360, 20_000);
+        let reasons = verify_probed_export(&probe, &expected).unwrap_err();
+        assert_eq!(
+            reasons,
+            vec![ExportRejectionReason::TimelineDurationMismatch {
+                actual_duration_ms: 20_000,
+                expected_duration_ms: 15_000,
+                tolerance_ms: 42,
+            }]
+        );
+    }
+
+    #[test]
+    fn rejects_frame_rate_disagreeing_with_spec() {
+        // 30 fps export against a 24 fps spec.
+        let expected = spec(24, 360);
+        let probe = valid_probe(30, 360, 15_000);
+        let reasons = verify_probed_export(&probe, &expected).unwrap_err();
+        assert_eq!(
+            reasons,
+            vec![ExportRejectionReason::FrameRateMismatch {
+                actual_fps: Fps::new(30).ok(),
+                expected_fps: Fps::new(24).unwrap(),
+            }]
+        );
+    }
+
+    #[test]
+    fn rejects_missing_measured_frame_rate() {
+        let expected = spec(24, 360);
+        let mut probe = valid_probe(24, 360, 15_000);
+        probe.fps = None;
+        let reasons = verify_probed_export(&probe, &expected).unwrap_err();
+        assert!(
+            reasons.contains(&ExportRejectionReason::FrameRateMismatch {
+                actual_fps: None,
+                expected_fps: Fps::new(24).unwrap(),
+            }),
+            "{reasons:?}"
+        );
     }
 
     #[test]
@@ -1242,11 +1378,16 @@ mod tests {
                 "error",
                 "-i",
                 "/tmp/movie file.mp4",
+                "-map",
+                "0",
                 "-f",
                 "null",
                 "-"
             ]
         );
+        // Every stream is decoded, not just the default-selected ones.
+        let map_at = args.iter().position(|arg| arg == "-map").unwrap();
+        assert_eq!(args[map_at + 1], "0");
     }
 
     #[test]
