@@ -16,6 +16,8 @@ miniz_oxide = "0.9.1"
 [dev-dependencies]
 tokio.workspace = true
 slate-storage.workspace = true
+slate-workflow.workspace = true
+sha2.workspace = true
 miniz_oxide = "0.9.1"
 
 [lints]

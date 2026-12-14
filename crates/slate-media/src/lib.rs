@@ -5,6 +5,7 @@
 #![deny(warnings)]
 
 pub mod audio_mixer;
+pub mod blender_compiler;
 pub mod dialogue_timing;
 pub mod export_verifier;
 pub mod ffmpeg_encoder;
@@ -24,6 +25,15 @@ pub use audio_mixer::{
     DEFAULT_MAX_RESAMPLED_SAMPLES, DEFAULT_MUSIC_DUCK_DB, DEFAULT_OUTPUT_CHANNELS,
     DEFAULT_RELEASE_MS, DEFAULT_SAMPLE_RATE_HZ, DEFAULT_SFX_DUCK_DB, MAX_RESAMPLED_SECONDS,
     MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ, MIX_STAGE,
+};
+pub use blender_compiler::{
+    blender_camera_name, blender_light_name, blender_material_name, blender_mesh_name,
+    blender_object_name, compile_into, to_blender_payload_json, AssetCatalog, BlenderCompileError,
+    BlenderObjectRegistry, BlenderSceneCompiler, CompileStats, CompiledBlenderManifest,
+    CompiledBlenderScene, CompiledCamera, CompiledKeyframe, CompiledKeyframeChannel,
+    CompiledKeyframeValue, CompiledKeyframes, CompiledLight, CompiledMaterial, CompiledMesh,
+    CompiledMeshKind, CompiledObject, CompiledTransform, SourceAssetCatalog,
+    TRUSTED_BLENDER_LOADER_PY,
 };
 pub use dialogue_timing::{
     edit_duration_ms_from_frames, fit_dialogue_and_subtitles, frame_to_ms,
