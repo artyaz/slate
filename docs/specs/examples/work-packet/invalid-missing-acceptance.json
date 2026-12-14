@@ -22,7 +22,6 @@
     "cargo test -p slate-domain artifact_store"
   ],
   "outOfScope": [
-    "Run store implementation",
-    "Immutable file storage layout on disk"
+    "Media encoding and live provider calls"
   ]
 }

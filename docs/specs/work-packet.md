@@ -41,7 +41,7 @@ fails validation instead of being silently ignored.
 | `workType` | string enum | One of `architecture`, `research`, `implementation`, `skill`, `integration`, `evaluation`, `testing`, `documentation`, `creative`. |
 | `objective` | string | Specific outcome, at least 20 characters. Vague objectives are rejected by rule WP-6. |
 | `baseSha` | string | Full 40-hex lowercase commit SHA matching `^[0-9a-f]{40}$`, pinned to the commit from which the worker worktree is created (rule WP-12). This is the fixed diff base for rule WR-3. |
-| `relevantContracts` | string[] | At least 1 entry. Pinned file or document references, format `<repo-relative path>@<full 40-hex commit>` (rule WP-8). |
+| `relevantContracts` | string[] | At least 1 entry. Pinned file or document references, format `<repo-relative path>@<full 40-hex commit>` (rule WP-8). The path may contain spaces; line-break characters are rejected. |
 | `allowedPaths` | string[] | At least 1 entry. Strict allowlist of writable paths; literal paths only, no wildcards (rules WP-3, WP-4). |
 | `prerequisites` | object[] | Each entry is `{issueRef, status, evidence}` with `status` exactly `resolved` and non-empty `evidence` naming the resolution. May be empty only when the packet declares no blockers. |
 | `verificationChecks` | string[] | At least 1 entry. Each entry is an exact command or an exact acceptance check the worker and orchestrator can run verbatim. |
@@ -58,7 +58,8 @@ fails validation instead of being silently ignored.
 - Wildcards are not part of v1. List each writable file, or the containing
   directory, explicitly. This is deliberate: containment of `filesChanged`
   (Section 5) is then a plain string-prefix check the orchestrator can
-  recompute from `git diff --name-only`, with no glob semantics to dispute.
+  recompute from `git diff --no-renames --name-only`, with no glob semantics
+  to dispute.
 
 `relevantContracts` pins a path to a commit so the worker and the orchestrator
 read the same revision. The pin is the treeish the packet was issued against,
@@ -81,7 +82,7 @@ orchestrator applies Section 5 to every return.
 | `issueRef` | string | Must equal the packet `issueRef`. |
 | `branch` | string | The worker branch carrying the work, e.g. `achmilenko58/sla-35-<slug>`. |
 | `headSha` | string | Full 40-hex commit the evidence describes (`git rev-parse HEAD` at return). |
-| `filesChanged` | string[] | Repo-relative paths changed. Every entry must be inside `allowedPaths` (Section 5). |
+| `filesChanged` | string[] | Repo-relative paths changed, as reported by `git diff --no-renames --name-only <packet.baseSha>..<evidence.headSha>`: a rename contributes both its deleted source path and its added destination path. Every entry, including both sides of any rename, must be inside `allowedPaths` (Section 5). |
 | `checksRun` | object[] | Each entry is `{command, exitCode, summary}`: the exact command run, its integer exit code, and a one-line outcome summary. |
 | `acceptanceStatus` | string enum | `accepted` (worker claims every criterion is met), `changes-requested`, or `blocked`. |
 | `skillPackagePath` | string | **Required iff `workType == "skill"`.** Path of the delivered skill package. Absent otherwise. |
@@ -113,9 +114,9 @@ dispatchable.
 | WP-3 | `allowedPaths` is missing or empty. A packet with nowhere it may write cannot be dispatched. | Schema (`minItems: 1`) |
 | WP-4 | Any `allowedPaths` entry is a wildcard or root path: it contains `*`, or equals `.`, `./`, `/`, or `**`, or is an absolute path, or contains a `..` segment. v1 allows literal file and directory paths only. | Schema + semantic |
 | WP-5 | `acceptanceCriteria` is missing or empty, or `verificationChecks` is missing or empty. Work with no stated completion condition or no runnable check cannot be dispatched. | Schema (`minItems: 1`) |
-| WP-6 | **Ambiguous scope.** The `objective` is under 20 characters (schema `minLength`), matches a generic-filler pattern with no specific object or outcome (for example `Do some work on this.`, `Fix stuff`, `Make improvements`, `Improve things.`), or names no concrete artifact, contract, path, or behaviour/deliverable, or `outOfScope` is empty so the work has no stated boundary. WP-6 combines these schema/length and `outOfScope` deliverable-boundary checks with automated heuristic checks (generic-filler pattern matching plus a concrete-signal requirement); it is not an exact-string blocklist, so paraphrases of a vague objective are rejected too. | Schema + semantic |
+| WP-6 | **Ambiguous scope.** The `objective` is under 20 characters (schema `minLength`), matches a generic-filler pattern with no specific object or outcome (for example `Do some work on this.`, `Fix stuff`, `Make improvements`, `Improve things.`), or names no concrete artifact, contract, path, or behaviour/deliverable, or `outOfScope` is empty so the work has no stated boundary. The concrete requirement is not satisfied by a bare generic action verb alone (for example `add` or `fix` with no concrete noun): the objective must name a concrete artifact, deliverable, contract, path, or identifier, such as a file path, a crate, module, trait, schema, contract, skill, fixture, endpoint, command, or test, or an issue ID. WP-6 combines these schema/length and `outOfScope` deliverable-boundary checks with automated heuristic checks (generic-filler pattern matching plus a concrete-signal requirement); it is not an exact-string blocklist, so paraphrases of a vague objective are rejected too. | Schema + semantic |
 | WP-7 | Any `allowedPaths` entry is empty, duplicated, contains whitespace or a `//` or `.` segment, or escapes the repository (`..` or a leading `/`). | Semantic |
-| WP-8 | Any `relevantContracts` entry is not a pinned reference of the form `<path>@<40-hex commit>`, or the pinned path does not exist at that commit. Floating references are rejected so the worker reads the revision the orchestrator intended. | Semantic |
+| WP-8 | Any `relevantContracts` entry is not a pinned reference of the form `<path>@<40-hex commit>`, or the pinned path does not exist at that commit. Floating references are rejected so the worker reads the revision the orchestrator intended. The path part may contain spaces, which the schema pattern allows, but it must contain no line-break characters (`\r`, `\n`, U+2028, or U+2029), which the schema `not` pattern and the single-line guard reject; the schema pattern and this rule therefore accept exactly the same pinned references. | Schema + semantic |
 | WP-9 | Any `prerequisites` entry has a `status` other than `resolved`, an empty `evidence`, or an `issueRef` that does not match the Linear pattern. Unresolved blockers are never dispatched around. | Schema + semantic |
 | WP-10 | Any `acceptanceCriteria`, `verificationChecks`, `relevantContracts`, or `outOfScope` entry is empty or a duplicate of another entry in the same list. | Semantic |
 | WP-11 | `workType` is `skill` but `allowedPaths` contains no directory entry (ending `/`) under which a skill package could be delivered. | Semantic |
@@ -133,7 +134,7 @@ Applied to every `ReturnEvidence`, paired with its packet by `issueRef`:
 | -- | -- |
 | WR-1 | `issueRef` equals the packet `issueRef`; `branch` is non-empty; `headSha` is a full 40-hex SHA and equals the tip of `branch` as recomputed by the orchestrator. |
 | WR-2 | `filesChanged` is non-empty for an `accepted` return, and every entry lies inside `allowedPaths`: the entry equals a file entry, or starts with a directory entry (including its trailing `/`). Wildcard entries in the packet were already rejected by WP-4, so this check needs no glob logic. |
-| WR-3 | The orchestrator recomputes the changed set with `git diff --name-only <packet.baseSha>..<evidence.headSha>` and requires it to equal `filesChanged` (as a set). `packet.baseSha` is the required `baseSha` field pinned at dispatch, so the diff base stays fixed even if `development` advances; `git merge-base --is-ancestor <packet.baseSha> <evidence.headSha>` must also succeed, so `baseSha` is an ancestor of `headSha`. Undisclosed changes are a rejection, not a warning. |
+| WR-3 | The orchestrator recomputes the changed set with `git diff --no-renames --name-only <packet.baseSha>..<evidence.headSha>` and requires it to equal `filesChanged` (as a set), where `filesChanged` is defined by that same `--no-renames` output. Rename detection is disabled so that a rename out of, or into, `allowedPaths` reports both the deleted source path and the added destination path instead of eliding them into one rename entry; each of those paths must then lie inside `allowedPaths` under WR-2, so deleting an out-of-scope file by renaming it into an allowed path (or renaming an allowed file out of scope) is caught. `packet.baseSha` is the required `baseSha` field pinned at dispatch, so the diff base stays fixed even if `development` advances; `git merge-base --is-ancestor <packet.baseSha> <evidence.headSha>` must also succeed, so `baseSha` is an ancestor of `headSha`. Undisclosed changes are a rejection, not a warning. |
 | WR-4 | Every `checksRun` entry carries a non-empty `command`, an integer `exitCode`, and a non-empty `summary`. For `accepted`, every entry has `exitCode` 0 and every packet `verificationChecks` command is accounted for in `checksRun`. |
 | WR-5 | `acceptanceStatus` is one of `accepted`, `changes-requested`, `blocked`. `accepted` requires WR-2 to WR-4 to pass; a `blocked` return must say what blocks it in the relevant `summary` fields. |
 | WR-6 | If the packet `workType` is `skill`, `skillPackagePath`, `examples`, and `evaluationCases` are all present and non-empty, and `skillPackagePath` lies inside `allowedPaths`. If `workType` is not `skill`, none of the three fields is present. |
@@ -174,8 +175,9 @@ shape parts of WP-4, WP-6, WP-9, and WP-12. Semantic validation then applies
 WP-6 to WP-12, which no schema can fully express: generic objectives (WP-6
 combines the schema length and `outOfScope` deliverable-boundary checks with
 automated semantic heuristics — generic-filler patterns and a concrete
-artifact/contract/path/deliverable signal — so vague paraphrases are rejected,
-not only exact example phrases),
+artifact/deliverable/contract/path noun or identifier signal, never a bare
+generic action verb such as `add` or `fix` alone — so vague paraphrases are
+rejected, not only exact example phrases),
 path hygiene (WP-4, WP-7), pinned `relevantContracts` paths that exist at the
 pinned commit (WP-8), unresolved prerequisites (WP-9), empty or duplicate
 list entries (WP-10), the skill directory allowlist entry (WP-11), and
@@ -196,6 +198,10 @@ def _single_line(val):
     return isinstance(val, str) and not any(ch in val for ch in "\r\n\u2028\u2029")
 # WP-6 heuristics (not an exact-string blocklist): generic filler verbs or
 # phrases with no concrete object, plus a positive concrete-signal check.
+# CONCRETE requires a concrete artifact/deliverable/contract/path noun or
+# identifier (a path, a file name, an issue ID, or a noun such as crate,
+# module, trait, schema, contract, skill, fixture, endpoint, command, or
+# test); a bare generic action verb such as "add" or "fix" never matches.
 GENERIC = re.compile(
     r"\b(do some work|do the work|work on (this|it)"
     r"|fix (stuff|things|the code|it)|improve (things|stuff|it|the code)"
@@ -205,9 +211,11 @@ GENERIC = re.compile(
 )
 CONCRETE = re.compile(
     r"([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+"
-    r"|\b(implement|author|create|add|build|define|specify|deliver|introduce)\b"
-    r"|\b(port|adapter|interface|contract|schema|package|module|store"
-    r"|validator|skill|endpoint|migration)\b)",
+    r"|\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b"
+    r"|\b[A-Za-z0-9_\-]+\.(?:rs|md|json|toml|ya?ml)\b"
+    r"|\b(crate|module|trait|schema|contract|skill|fixture|endpoint"
+    r"|command|test|port|adapter|interface|package|store|validator"
+    r"|migration)\b)",
     re.IGNORECASE,
 )
 
@@ -269,6 +277,11 @@ for name in ("invalid-ambiguous-scope", "invalid-missing-acceptance"):
 # of none of the examples above, while both valid packets pass WP-6.
 probe = json.load(open(f"{base}/valid-implementation-packet.json"))
 probe["objective"] = "Do some work on this."
+assert "WP-6" in semantic_errors(probe), semantic_errors(probe)
+# WP-6 negative probe: a bare generic action verb with no concrete noun,
+# path, or identifier is rejected ("add" alone is not a concrete signal).
+probe = json.load(open(f"{base}/valid-implementation-packet.json"))
+probe["objective"] = "Add something useful to the project."
 assert "WP-6" in semantic_errors(probe), semantic_errors(probe)
 # WR-1, WR-2, WR-4, WR-5, and WR-6: the checkable return rules for both
 # valid pairs. (Section 5 numbers the skill-field rule WR-6 and the
