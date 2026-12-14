@@ -421,16 +421,54 @@ const DEFAULT_POLICY_REF: &str = "slate.workflow/parallel-join-v1";
 const DEFAULT_LEASE_TTL_SECS: u64 = 300;
 
 /// Load the plan's run, creating it on first use. An existing run must
-/// belong to the plan's project; creation uses the plan's input
-/// revision as the short revision (the plan pins that exact revision).
+/// match every pin the plan reuses it under: project, short, and the
+/// short revision (creation uses the plan's input revision as the
+/// short revision, so the plan pins that exact revision). Any
+/// mismatch rejects the run before it is reused.
 #[allow(clippy::result_large_err)]
-fn check_run_project(record: &RunRecord, plan: &BranchPlan) -> Result<(), WorkflowError> {
+fn check_run_matches_plan(record: &RunRecord, plan: &BranchPlan) -> Result<(), WorkflowError> {
     if record.project_id() != &plan.project_id {
         return Err(WorkflowError::Message(format!(
             "existing run {} belongs to project {}, not {}",
             plan.run_id,
             record.project_id(),
             plan.project_id
+        )));
+    }
+    if record.short_id() != &plan.short_id {
+        return Err(WorkflowError::Message(format!(
+            "existing run {} belongs to short {}, not {}",
+            plan.run_id,
+            record.short_id(),
+            plan.short_id
+        )));
+    }
+    if record.short_revision() != plan.input_revision {
+        return Err(WorkflowError::Message(format!(
+            "existing run {} pins short_revision {:?}, not {:?}",
+            plan.run_id,
+            record.short_revision(),
+            plan.input_revision
+        )));
+    }
+    Ok(())
+}
+
+/// A supplied branch spec must be a declared plan entry: exact stage,
+/// subject, and executor identity (the same `Arc`, as in a clone of
+/// the declared spec). Undeclared or mutated specs are rejected
+/// before any checkpoint, claim, or executor is touched.
+#[allow(clippy::result_large_err)]
+fn check_declared_spec(plan: &BranchPlan, spec: &BranchSpec) -> Result<(), WorkflowError> {
+    let declared = plan.branches.iter().any(|branch| {
+        branch.stage == spec.stage
+            && branch.subject == spec.subject
+            && Arc::ptr_eq(&branch.executor, &spec.executor)
+    });
+    if !declared {
+        return Err(invalid_plan(format!(
+            "branch spec {}:{} is not declared in the plan for run {}",
+            spec.stage, spec.subject, plan.run_id
         )));
     }
     Ok(())
@@ -440,7 +478,7 @@ fn check_run_project(record: &RunRecord, plan: &BranchPlan) -> Result<(), Workfl
 async fn ensure_run<S: RunStore>(store: &S, plan: &BranchPlan) -> Result<RunRecord, WorkflowError> {
     match store.load_run(&plan.run_id).await {
         Ok(record) => {
-            check_run_project(&record, plan)?;
+            check_run_matches_plan(&record, plan)?;
             Ok(record)
         }
         Err(RunStoreError::NotFound { .. }) => {
@@ -458,11 +496,11 @@ async fn ensure_run<S: RunStore>(store: &S, plan: &BranchPlan) -> Result<RunReco
             {
                 Ok(record) => Ok(record),
                 // A concurrent creator won the race: reload its record
-                // and enforce the same project-ownership check as the
-                // normal load arm before reusing the run.
+                // and enforce the same pin checks as the normal load
+                // arm before reusing the run.
                 Err(RunStoreError::Conflict { .. }) => {
                     let record = store.load_run(&plan.run_id).await?;
-                    check_run_project(&record, plan)?;
+                    check_run_matches_plan(&record, plan)?;
                     Ok(record)
                 }
                 Err(e) => Err(WorkflowError::RunStore(e)),
@@ -795,7 +833,14 @@ async fn claim_and_prepare<S: RunStore>(
         let _ = store.release_undispatched_claim(&lease).await;
         return Err(WorkflowError::RunStore(e));
     }
-    store.mark_dispatched(&lease).await?;
+    // The run may have paused or cancelled after the claim and spend
+    // reservation were written: release the undispatched claim (which
+    // also releases the reservation) instead of stranding both for
+    // the lease TTL, exactly like the preparation-error paths above.
+    if let Err(e) = store.mark_dispatched(&lease).await {
+        let _ = store.release_undispatched_claim(&lease).await;
+        return Err(WorkflowError::RunStore(e));
+    }
     Ok(ClaimPrepared::Acquired {
         lease,
         reservation_id,
@@ -1277,6 +1322,7 @@ impl<S: RunStore, A: ArtifactStore> StageExecutionCoordinator<S, A> {
         spec: &BranchSpec,
     ) -> Result<BranchOutcome, WorkflowError> {
         validate_plan(plan)?;
+        check_declared_spec(plan, spec)?;
         ensure_run(&self.run_store, plan).await?;
         execute_branch_with(
             &self.run_store,

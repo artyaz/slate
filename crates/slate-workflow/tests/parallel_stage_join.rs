@@ -455,7 +455,9 @@ async fn join_gate_rejects_incomplete_and_revision_mismatched_plans() {
     );
 
     // Complete shot-02, then a plan pinned to a different input
-    // revision must still be refused: its checkpoints do not match.
+    // revision must still be refused: the stored run pins revision 1
+    // as its short revision, so the mismatched plan is rejected at
+    // run reuse before the gate is even consulted.
     let second = coordinator
         .execute_branch(&plan, &plan.branches[1])
         .await
@@ -468,11 +470,8 @@ async fn join_gate_rejects_incomplete_and_revision_mismatched_plans() {
         .await
         .unwrap_err();
     assert!(
-        matches!(
-            err,
-            WorkflowError::StageExecution(StageExecutionError::JoinBlocked { .. })
-        ),
-        "expected JoinBlocked for mismatched revision, got: {err:?}"
+        matches!(&err, WorkflowError::Message(msg) if msg.contains("short_revision")),
+        "expected short_revision pin rejection for mismatched revision, got: {err:?}"
     );
     assert_eq!(count(&counters.join), 0);
 
@@ -736,6 +735,7 @@ async fn panicking_branch_returns_clean_error() {
 struct RacingStore {
     winner: Arc<Mutex<Option<RunRecord>>>,
     winner_project: ProjectId,
+    winner_short: Option<ShortId>,
 }
 
 impl RacingStore {
@@ -759,7 +759,9 @@ impl RunStore for RacingStore {
             *slot = Some(RunRecord::new(
                 run.run_id.clone(),
                 self.winner_project.clone(),
-                run.short_id.clone(),
+                self.winner_short
+                    .clone()
+                    .unwrap_or_else(|| run.short_id.clone()),
                 run.short_revision,
                 run.pinned_directory_revision,
                 Revision::new(1),
@@ -882,6 +884,7 @@ async fn concurrent_create_conflict_enforces_project_ownership() {
     let store = RacingStore {
         winner: Arc::new(Mutex::new(None)),
         winner_project: winner_project.clone(),
+        winner_short: None,
     };
     let coordinator = StageExecutionCoordinator::new(store, artifacts);
     let plan = two_shot_plan(
@@ -909,5 +912,403 @@ async fn concurrent_create_conflict_enforces_project_ownership() {
         0,
         "branch executed under a foreign-project run"
     );
+    cleanup(&root);
+}
+
+/// Finding (SLA-66 pass 2): reusing an existing `run_id` with a
+/// mismatched short pin or input revision must be rejected cleanly
+/// on the normal load path, without executing the branch.
+#[tokio::test]
+async fn existing_run_pin_mismatches_are_rejected() {
+    let root = temp_root("pins");
+    let (run_id, project_id, short_id) = ids("pins");
+    let counters = FixtureCounters::new();
+    let (store, artifacts) = open_stores(&root);
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let no_stop = || Arc::new(AtomicBool::new(false)) as Arc<AtomicBool>;
+    let plan = two_shot_plan(
+        &run_id,
+        &project_id,
+        &short_id,
+        Revision::new(1),
+        counters.shot_executor(&counters.shot_01, no_stop(), 0),
+        counters.shot_executor(&counters.shot_02, no_stop(), 0),
+    );
+    let first = coordinator
+        .execute_branch(&plan, &plan.branches[0])
+        .await
+        .unwrap();
+    assert!(first.is_completed());
+    assert_eq!(count(&counters.shot_01), 1);
+
+    // Same run_id + project, different short: rejected, no execution.
+    let mut wrong_short = plan.clone();
+    wrong_short.short_id = ShortId::new("short-sla66-other".to_string()).unwrap();
+    let err = coordinator
+        .execute_branch(&wrong_short, &wrong_short.branches[0])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, WorkflowError::Message(msg) if msg.contains("belongs to short")),
+        "mismatched short_id must be rejected, got: {err:?}"
+    );
+    assert_eq!(
+        count(&counters.shot_01),
+        1,
+        "branch ran under a foreign short"
+    );
+
+    // Same run_id + project + short, different input revision:
+    // rejected against the stored short_revision pin, no execution.
+    let mut wrong_revision = plan.clone();
+    wrong_revision.input_revision = Revision::new(2);
+    let err = coordinator
+        .execute_branch(&wrong_revision, &wrong_revision.branches[0])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, WorkflowError::Message(msg) if msg.contains("short_revision")),
+        "mismatched input_revision must be rejected, got: {err:?}"
+    );
+    assert_eq!(
+        count(&counters.shot_01),
+        1,
+        "branch ran under a mismatched input revision"
+    );
+    cleanup(&root);
+}
+
+/// Finding (SLA-66 pass 2): the `Conflict` reload path enforces the
+/// same short pin as the normal load path.
+#[tokio::test]
+async fn concurrent_create_conflict_enforces_short_ownership() {
+    let root = temp_root("raceshort");
+    let (run_id, project_id, short_id) = ids("raceshort");
+    let winner_short = ShortId::new("short-sla66-other-winner".to_string()).unwrap();
+    let counters = FixtureCounters::new();
+    let artifacts = LocalArtifactStore::new(root.join("artifacts")).unwrap();
+    let store = RacingStore {
+        winner: Arc::new(Mutex::new(None)),
+        winner_project: project_id.clone(),
+        winner_short: Some(winner_short.clone()),
+    };
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let plan = two_shot_plan(
+        &run_id,
+        &project_id,
+        &short_id,
+        Revision::new(1),
+        counters.shot_executor(&counters.shot_01, Arc::new(AtomicBool::new(false)), 0),
+        counters.shot_executor(&counters.shot_02, Arc::new(AtomicBool::new(false)), 0),
+    );
+    let err = coordinator
+        .execute_branch(&plan, &plan.branches[0])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, WorkflowError::Message(msg) if msg.contains("belongs to short")),
+        "race winner with a different short must be rejected, got: {err:?}"
+    );
+    assert!(
+        err.to_string().contains(winner_short.as_str()),
+        "error must name the winner short: {err}"
+    );
+    assert_eq!(count(&counters.shot_01), 0);
+    cleanup(&root);
+}
+
+/// Finding (SLA-66 pass 2): `execute_branch` rejects branch specs
+/// that are not declared in the plan — undeclared, mutated subject,
+/// or mutated executor — with zero executor calls and zero
+/// checkpoints written.
+#[tokio::test]
+async fn undeclared_or_mutated_branch_spec_is_rejected() {
+    let root = temp_root("undeclared");
+    let (run_id, project_id, short_id) = ids("undeclared");
+    let counters = FixtureCounters::new();
+    let (store, artifacts) = open_stores(&root);
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let plan = BranchPlan::new(
+        run_id.clone(),
+        project_id.clone(),
+        short_id.clone(),
+        Revision::new(1),
+        vec![BranchSpec::new(
+            stage("shot-render"),
+            subject("shot-01"),
+            counters.shot_executor(&counters.shot_01, Arc::new(AtomicBool::new(false)), 0),
+        )],
+        stage("join-assemble"),
+    );
+
+    // Undeclared branch: publish/final is not in the plan.
+    let undeclared_executions = Arc::new(AtomicUsize::new(0));
+    let undeclared = BranchSpec::new(
+        stage("publish"),
+        subject("final"),
+        counters.shot_executor(&undeclared_executions, Arc::new(AtomicBool::new(false)), 0),
+    );
+    let err = coordinator
+        .execute_branch(&plan, &undeclared)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            WorkflowError::StageExecution(StageExecutionError::InvalidPlan { .. })
+        ),
+        "expected InvalidPlan for undeclared spec, got: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("not declared"),
+        "error must explain the spec is undeclared: {err}"
+    );
+
+    // Mutated subject on an otherwise declared spec.
+    let mut mutated_subject = plan.branches[0].clone();
+    mutated_subject.subject = subject("shot-99");
+    let err = coordinator
+        .execute_branch(&plan, &mutated_subject)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("not declared"),
+        "mutated subject must be rejected as undeclared: {err}"
+    );
+
+    // Same stage/subject but a different executor instance.
+    let mutated_executor = BranchSpec::new(
+        stage("shot-render"),
+        subject("shot-01"),
+        counters.shot_executor(&undeclared_executions, Arc::new(AtomicBool::new(false)), 0),
+    );
+    let err = coordinator
+        .execute_branch(&plan, &mutated_executor)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("not declared"),
+        "mutated executor must be rejected as undeclared: {err}"
+    );
+
+    assert_eq!(count(&counters.shot_01), 0, "declared executor ran");
+    assert_eq!(count(&undeclared_executions), 0, "foreign executor ran");
+    let store = coordinator.run_store();
+    for (stage_id, subject_key) in [
+        (stage("publish"), subject("final")),
+        (stage("shot-render"), subject("shot-99")),
+        (stage("shot-render"), subject("shot-01")),
+    ] {
+        let checkpoint = store
+            .load_checkpoint(&run_id, &stage_id, &subject_key)
+            .await
+            .unwrap();
+        assert!(
+            checkpoint.is_none(),
+            "checkpoint written for rejected spec {stage_id}:{subject_key}"
+        );
+    }
+    cleanup(&root);
+}
+
+/// Store wrapper that pauses the run (Active -> ResumableStop) the
+/// first time `mark_dispatched` is attempted, simulating a pause
+/// landing after claim preparation but before dispatch.
+struct PauseOnDispatchStore {
+    inner: LocalRunStore,
+    pause_once: Arc<AtomicBool>,
+}
+
+impl RunStore for PauseOnDispatchStore {
+    async fn create_run(&self, run: NewRun) -> Result<RunRecord, RunStoreError> {
+        self.inner.create_run(run).await
+    }
+    async fn load_run(&self, run_id: &RunId) -> Result<RunRecord, RunStoreError> {
+        self.inner.load_run(run_id).await
+    }
+    async fn transition_run_lifecycle(
+        &self,
+        run_id: &RunId,
+        expected_rev: Revision,
+        new_lifecycle: RunLifecycle,
+    ) -> Result<RunRecord, RunStoreError> {
+        self.inner
+            .transition_run_lifecycle(run_id, expected_rev, new_lifecycle)
+            .await
+    }
+    async fn commit_checkpoint(
+        &self,
+        commit: CheckpointCommit,
+    ) -> Result<CommittedCheckpoint, RunStoreError> {
+        self.inner.commit_checkpoint(commit).await
+    }
+    async fn load_checkpoint(
+        &self,
+        run_id: &RunId,
+        stage: &StageId,
+        subject: &SubjectKey,
+    ) -> Result<Option<Checkpoint>, RunStoreError> {
+        self.inner.load_checkpoint(run_id, stage, subject).await
+    }
+    async fn try_claim_dispatch(
+        &self,
+        ownership: &RequestOwnership,
+        key: &RequestKey,
+        attempt_id: AttemptId,
+        owner: WorkerId,
+        lease_ttl_secs: u64,
+    ) -> Result<DispatchClaim, RunStoreError> {
+        self.inner
+            .try_claim_dispatch(ownership, key, attempt_id, owner, lease_ttl_secs)
+            .await
+    }
+    async fn record_attempt(
+        &self,
+        lease: &DispatchLease,
+        attempt: AttemptRecord,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        self.inner.record_attempt(lease, attempt).await
+    }
+    async fn mark_dispatched(&self, lease: &DispatchLease) -> Result<(), RunStoreError> {
+        if self.pause_once.swap(false, Ordering::SeqCst) {
+            let record = self.inner.load_run(&lease.ownership.run_id).await?;
+            self.inner
+                .transition_run_lifecycle(
+                    &lease.ownership.run_id,
+                    record.revision(),
+                    RunLifecycle::ResumableStop,
+                )
+                .await?;
+        }
+        self.inner.mark_dispatched(lease).await
+    }
+    async fn release_undispatched_claim(&self, lease: &DispatchLease) -> Result<(), RunStoreError> {
+        self.inner.release_undispatched_claim(lease).await
+    }
+    async fn update_attempt(
+        &self,
+        lease: &DispatchLease,
+        outcome: AttemptOutcome,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        self.inner.update_attempt(lease, outcome).await
+    }
+    async fn reconcile_unknown_attempt(
+        &self,
+        key: &RequestKey,
+        attempt_id: &AttemptId,
+        resolution: ReconciliationResolution,
+    ) -> Result<ReconciliationRecord, RunStoreError> {
+        self.inner
+            .reconcile_unknown_attempt(key, attempt_id, resolution)
+            .await
+    }
+    async fn list_attempts(
+        &self,
+        run_id: &RunId,
+        request_key: &RequestKey,
+    ) -> Result<Vec<AttemptRecord>, RunStoreError> {
+        self.inner.list_attempts(run_id, request_key).await
+    }
+    async fn reserve_spend(
+        &self,
+        lease: &DispatchLease,
+        reservation: NewSpendReservation,
+    ) -> Result<SpendReservation, RunStoreError> {
+        self.inner.reserve_spend(lease, reservation).await
+    }
+    async fn settle_spend(
+        &self,
+        reservation_id: &str,
+        settlement: SpendSettlement,
+    ) -> Result<SpendReservation, RunStoreError> {
+        self.inner.settle_spend(reservation_id, settlement).await
+    }
+    async fn load_reservation(
+        &self,
+        attempt_id: &AttemptId,
+    ) -> Result<Option<SpendReservation>, RunStoreError> {
+        self.inner.load_reservation(attempt_id).await
+    }
+}
+
+/// Finding (SLA-66 pass 2): when the run pauses between claim
+/// preparation and `mark_dispatched`, the undispatched claim and
+/// its spend reservation are released immediately, so resuming runs
+/// the branch instead of hitting a stranded `AlreadyInFlight`.
+#[tokio::test]
+async fn pause_before_dispatch_releases_undispatched_claim() {
+    let root = temp_root("pause");
+    let (run_id, project_id, short_id) = ids("pause");
+    let counters = FixtureCounters::new();
+    let (inner, artifacts) = open_stores(&root);
+    let store = PauseOnDispatchStore {
+        inner,
+        pause_once: Arc::new(AtomicBool::new(true)),
+    };
+    let coordinator = StageExecutionCoordinator::new(store, artifacts);
+    let plan = two_shot_plan(
+        &run_id,
+        &project_id,
+        &short_id,
+        Revision::new(1),
+        counters.shot_executor(&counters.shot_01, Arc::new(AtomicBool::new(false)), 0),
+        counters.shot_executor(&counters.shot_02, Arc::new(AtomicBool::new(false)), 0),
+    );
+
+    let err = coordinator
+        .execute_branch(&plan, &plan.branches[0])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            WorkflowError::RunStore(RunStoreError::RunNotDispatchable {
+                state: RunLifecycle::ResumableStop,
+                ..
+            })
+        ),
+        "expected RunNotDispatchable from the paused dispatch, got: {err:?}"
+    );
+    assert_eq!(count(&counters.shot_01), 0, "branch body ran while paused");
+
+    // The Preparing claim was released and its reservation is no
+    // longer stranded in Reserved.
+    let request_key = branch_request_key(
+        &run_id,
+        &stage("shot-render"),
+        &subject("shot-01"),
+        Revision::new(1),
+    )
+    .unwrap();
+    let store = coordinator.run_store();
+    let attempts = store.list_attempts(&run_id, &request_key).await.unwrap();
+    assert_eq!(attempts.len(), 1, "expected the one prepared attempt");
+    let reservation = store
+        .load_reservation(&attempts[0].attempt_id)
+        .await
+        .unwrap()
+        .expect("prepared attempt must carry a reservation");
+    assert_ne!(
+        reservation.state,
+        ReservationState::Reserved,
+        "undispatched spend reservation was stranded in Reserved"
+    );
+
+    // Resume the run: the branch now executes cleanly instead of
+    // returning Pending/AlreadyInFlight behind a stranded claim.
+    let record = store.load_run(&run_id).await.unwrap();
+    store
+        .transition_run_lifecycle(&run_id, record.revision(), RunLifecycle::Active)
+        .await
+        .unwrap();
+    let outcome = coordinator
+        .execute_branch(&plan, &plan.branches[0])
+        .await
+        .unwrap();
+    assert!(
+        outcome.is_completed(),
+        "branch must complete after resume, got: {outcome:?}"
+    );
+    assert_eq!(count(&counters.shot_01), 1);
     cleanup(&root);
 }
