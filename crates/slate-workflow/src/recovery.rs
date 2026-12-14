@@ -23,7 +23,9 @@
 //! restart while the failed stage resumes (or reconciles) alone.
 //! Cancelling a run is likewise checkpoint-preserving: completed
 //! checkpoints and verified artifacts are never deleted, and new
-//! dispatches are rejected as `Cancelled`.
+//! dispatches are rejected as `Cancelled`. An attempt that was
+//! already dispatched before cancellation is still reconciled and
+//! settled first, so its reservation is never stranded.
 
 use slate_domain::*;
 use slate_ports::*;
@@ -947,10 +949,8 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
             }
         }
 
-        if record.lifecycle() == RunLifecycle::Cancelled {
-            return Ok(cancelled_report(work));
-        }
-        if !record.lifecycle().is_dispatchable() {
+        let is_cancelled = record.lifecycle() == RunLifecycle::Cancelled;
+        if !is_cancelled && !record.lifecycle().is_dispatchable() {
             return Ok(StageExecutionReport::Failed {
                 stage: work.stage.clone(),
                 subject: work.subject.clone(),
@@ -966,7 +966,11 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
         // Reconcile before any new dispatch when a durable
         // Dispatched/UnknownOutcome attempt exists. This is the
         // crash-after-paid-dispatch window: a second paid call here
-        // would double-charge.
+        // would double-charge. Reconciliation also runs for a
+        // cancelled run: an already-dispatched attempt must be
+        // settled (or halted as outcome-unknown) before `Cancelled`
+        // is reported, never stranded with its reservation live.
+        // Cancellation still forbids every new dispatch/retry below.
         let prior_attempts = self
             .run_store
             .list_attempts(&work.run_id, &request_key)
@@ -982,12 +986,36 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                 .reconcile_pending(work, &request_key, pending, reconciler)
                 .await?
             {
-                ReconcileStep::Done(report) => Ok(report),
+                ReconcileStep::Done(report) => {
+                    if is_cancelled {
+                        Ok(match report {
+                            // A checkpoint recovered by this
+                            // reconciliation stays completed, and a
+                            // still-unknown outcome stays halted for
+                            // reconciliation; anything settled as a
+                            // failure now reports the cancellation.
+                            StageExecutionReport::Completed { .. }
+                            | StageExecutionReport::ReusedCompleted { .. }
+                            | StageExecutionReport::StoppedForReconciliation { .. } => report,
+                            _ => cancelled_report(work),
+                        })
+                    } else {
+                        Ok(report)
+                    }
+                }
                 ReconcileStep::RetryDispatch(report_failure) => {
-                    self.dispatch_loop(work, &request_key, executor, report_failure)
-                        .await
+                    if is_cancelled {
+                        Ok(cancelled_report(work))
+                    } else {
+                        self.dispatch_loop(work, &request_key, executor, report_failure)
+                            .await
+                    }
                 }
             };
+        }
+
+        if is_cancelled {
+            return Ok(cancelled_report(work));
         }
 
         self.dispatch_loop(work, &request_key, executor, None).await
@@ -1059,8 +1087,23 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                         },
                     )
                     .await?;
-                self.commit_success_checkpoint(work, request_key, vec![artifact_ref.clone()])
-                    .await?;
+                // The attempt is settled and succeeded above. The
+                // store refuses new checkpoints on a cancelled run;
+                // that refusal alone must not turn this settled
+                // recovery into an error, so tolerate it only when
+                // the run is now cancelled.
+                let commit = self
+                    .commit_success_checkpoint(work, request_key, vec![artifact_ref.clone()])
+                    .await;
+                if let Err(err) = commit {
+                    let cancelled_now = matches!(
+                        self.run_store.load_run(&work.run_id).await,
+                        Ok(record) if record.lifecycle() == RunLifecycle::Cancelled
+                    );
+                    if !cancelled_now {
+                        return Err(err);
+                    }
+                }
                 let attempts = dispatched_attempt_count(
                     &self
                         .run_store
@@ -1273,12 +1316,22 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                     verify_refs(&self.artifacts, &output_artifacts).await?;
                     self.commit_success_checkpoint(work, request_key, output_artifacts.clone())
                         .await?;
-                    return Ok(StageExecutionReport::Completed {
+                    // This invocation did no paid work: the attempt
+                    // completed earlier (its settled cost is already
+                    // durable on its reservation). Report reuse,
+                    // mirroring the checkpoint fast-path, instead of
+                    // a misleading `Completed { actual_cost: 0 }`.
+                    let attempts = dispatched_attempt_count(
+                        &self
+                            .run_store
+                            .list_attempts(&work.run_id, request_key)
+                            .await?,
+                    );
+                    return Ok(StageExecutionReport::ReusedCompleted {
                         stage: work.stage.clone(),
                         subject: work.subject.clone(),
                         output_refs: output_artifacts,
-                        attempts: attempt_number,
-                        actual_cost: MinorUnits::new(0),
+                        attempts: if attempts == 0 { 1 } else { attempts },
                     });
                 }
                 DispatchClaim::AlreadyInFlight {

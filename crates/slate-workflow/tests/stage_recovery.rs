@@ -1315,3 +1315,341 @@ fn failure_classification_helpers() {
     assert!(StageFailure::temporary("x").is_retryable());
     assert!(!StageFailure::outcome_unknown("x").is_retryable());
 }
+
+#[tokio::test]
+async fn cancelled_run_reconciles_dispatched_attempt_before_returning_cancelled() {
+    // Provider completed the dispatched attempt before the crash:
+    // cancellation must not strand its reservation. Reconciliation
+    // settles it and recovers the completed work with 0 new
+    // dispatches, while the completed sibling stays reusable.
+    let root = temp_root("cancel-reconciled-completed");
+    let (run_id, project_id, short_id) = ids("cancel-reconciled-completed");
+    let provider = Arc::new(MockProvider::new());
+    let (work_a, work_b) =
+        phase1_lost_response(&root, &run_id, &project_id, &short_id, &provider).await;
+
+    {
+        let (store, artifacts) = open_stores(&root);
+        let runner =
+            RecoverableStageRunner::with_policy(store.clone(), artifacts.clone(), policy());
+        let cancelled = runner.cancel_run(&run_id).await.unwrap();
+        assert_eq!(cancelled.lifecycle(), RunLifecycle::Cancelled);
+
+        // Without a reconciler the unknown outcome still halts as
+        // OutcomeUnknown (reservation retained), not as Cancelled.
+        let executor_mid = ScriptedExecutor::new(provider.clone(), vec![]);
+        let report_mid = runner.execute(&work_b, &executor_mid).await.unwrap();
+        assert!(
+            matches!(
+                report_mid,
+                StageExecutionReport::StoppedForReconciliation { .. }
+            ),
+            "got: {report_mid:?}"
+        );
+        assert_eq!(report_mid.class(), Some(StageFailureClass::OutcomeUnknown));
+        assert_eq!(executor_mid.calls(), 0);
+
+        let executor_b2 = ScriptedExecutor::new(provider.clone(), vec![]);
+        let reconciler = LedgerReconciler::new(provider.clone());
+        let report_b = runner
+            .resume(&work_b, &executor_b2, &reconciler)
+            .await
+            .unwrap();
+        let (refs_b, cost_b) = match &report_b {
+            StageExecutionReport::Completed {
+                output_refs,
+                actual_cost,
+                attempts,
+                ..
+            } => {
+                assert_eq!(*attempts, 1);
+                (output_refs.clone(), *actual_cost)
+            }
+            other => panic!("cancelled B must complete via reconciliation, got: {other:?}"),
+        };
+        assert_eq!(reconciler.calls(), 1);
+        assert_eq!(executor_b2.calls(), 0, "cancelled run must not dispatch");
+        assert_eq!(provider.charges(), 2, "B was charged twice");
+        assert_eq!(cost_b, MinorUnits::new(120));
+        assert_eq!(
+            read_text(&artifacts, &refs_b[0], &project_id, &run_id).await,
+            "shot-b-provider-output"
+        );
+
+        let attempts = store
+            .list_attempts(&run_id, &work_b.request_key().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(attempts.len(), 1, "recovery must not add attempts");
+        assert_eq!(attempts[0].state, AttemptState::Succeeded);
+        let reservation = store
+            .load_reservation(&attempts[0].attempt_id)
+            .await
+            .unwrap()
+            .expect("reservation exists");
+        assert_eq!(
+            reservation.state,
+            ReservationState::Settled {
+                actual_minor: MinorUnits::new(120)
+            },
+            "dispatched spend must be settled, not stranded, on cancel"
+        );
+
+        // Completed sibling A is still reusable on the cancelled run.
+        let executor_a2 = ScriptedExecutor::new(provider.clone(), vec![]);
+        let report_a = runner.execute(&work_a, &executor_a2).await.unwrap();
+        assert!(
+            matches!(report_a, StageExecutionReport::ReusedCompleted { .. }),
+            "A must be reused, got: {report_a:?}"
+        );
+        assert_eq!(executor_a2.calls(), 0);
+    }
+    cleanup(&root);
+
+    // Provider confirmed it never executed: reconciliation releases
+    // the reservation and marks the attempt failed, then the
+    // cancelled run reports Cancelled with 0 new dispatches.
+    let root = temp_root("cancel-reconciled-not-executed");
+    let (run_id, project_id, short_id) = ids("cancel-reconciled-not-executed");
+    let provider = Arc::new(MockProvider::new());
+    let w = work(&run_id, &project_id, &short_id, "render", "shot-c", 250);
+
+    {
+        let (store, artifacts) = open_stores(&root);
+        let runner = RecoverableStageRunner::with_policy(store.clone(), artifacts, policy());
+        let executor = ScriptedExecutor::new(
+            provider.clone(),
+            vec![Step::LoseResponse {
+                charge: false,
+                cost: 0,
+                payload: String::new(),
+            }],
+        );
+        let report = runner.execute(&w, &executor).await.unwrap();
+        assert!(matches!(
+            report,
+            StageExecutionReport::StoppedForReconciliation { .. }
+        ));
+        assert_eq!(provider.charges(), 0);
+        let cancelled = runner.cancel_run(&run_id).await.unwrap();
+        assert_eq!(cancelled.lifecycle(), RunLifecycle::Cancelled);
+        // Stores drop here (restart after cancellation).
+    }
+
+    {
+        let (store, artifacts) = open_stores(&root);
+        let runner = RecoverableStageRunner::with_policy(store.clone(), artifacts, policy());
+        let executor2 = ScriptedExecutor::new(provider.clone(), vec![]);
+        let reconciler = FixedReconciler::new(ReconciliationOutcome::ConfirmedNotExecuted);
+        let report = runner.resume(&w, &executor2, &reconciler).await.unwrap();
+        assert!(
+            matches!(report, StageExecutionReport::Cancelled { .. }),
+            "settled not-executed attempt on cancelled run must report Cancelled, got: {report:?}"
+        );
+        assert_eq!(report.class(), Some(StageFailureClass::Terminal));
+        assert_eq!(reconciler.calls(), 1);
+        assert_eq!(
+            executor2.calls(),
+            0,
+            "cancelled run must not retry-dispatch"
+        );
+        assert_eq!(provider.charges(), 0);
+
+        let attempts = store
+            .list_attempts(&run_id, &w.request_key().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(attempts.len(), 1, "no retry attempt may be recorded");
+        assert_eq!(attempts[0].state, AttemptState::Failed);
+        let reservation = store
+            .load_reservation(&attempts[0].attempt_id)
+            .await
+            .unwrap()
+            .expect("reservation exists");
+        assert_eq!(
+            reservation.state,
+            ReservationState::Released,
+            "not-executed reservation must be released, not stranded"
+        );
+        assert!(
+            store
+                .load_checkpoint(&run_id, &w.stage, &w.subject)
+                .await
+                .unwrap()
+                .is_none(),
+            "not-executed work must not checkpoint"
+        );
+
+        // A later resume stays Cancelled with no dispatch and no
+        // further reconciliation (nothing pending any more).
+        let report2 = runner.resume(&w, &executor2, &reconciler).await.unwrap();
+        assert!(matches!(report2, StageExecutionReport::Cancelled { .. }));
+        assert_eq!(executor2.calls(), 0);
+        assert_eq!(reconciler.calls(), 1);
+    }
+    cleanup(&root);
+}
+
+#[tokio::test]
+async fn already_completed_never_reports_completed_with_zero_cost() {
+    // Crash window: a paid attempt settled and succeeded (so the
+    // store's completed-request record exists) but no checkpoint was
+    // committed yet. The next caller hits
+    // `DispatchClaim::AlreadyCompleted` in the dispatch loop; it
+    // must report reuse, never `Completed { actual_cost: 0 }` for
+    // work that was already paid for.
+    let root = temp_root("already-completed");
+    let (run_id, project_id, short_id) = ids("already-completed");
+    let w = work(&run_id, &project_id, &short_id, "render", "shot-paid", 100);
+    let key = w.request_key().unwrap();
+    let actual = MinorUnits::new(70);
+
+    let artifact_ref;
+    {
+        let (store, artifacts) = open_stores(&root);
+        store
+            .create_run(NewRun {
+                run_id: run_id.clone(),
+                project_id: project_id.clone(),
+                short_id: short_id.clone(),
+                short_revision: Revision::new(1),
+                pinned_directory_revision: Revision::new(1),
+                pinned_skill_refs: Vec::new(),
+                policy_ref: "slate.workflow/recovery-v1".to_string(),
+            })
+            .await
+            .unwrap();
+        artifact_ref = artifacts
+            .put(PutArtifact {
+                content: b"paid-output".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project_id.clone(),
+                    run_id: Some(run_id.clone()),
+                    producing_stage: w.stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        artifacts.verify(&artifact_ref).await.unwrap();
+
+        let claim = store
+            .try_claim_dispatch(
+                &w.ownership(),
+                &key,
+                AttemptId::new("attempt-paid-1".to_string()).unwrap(),
+                WorkerId::new("worker-1".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        let lease = match claim {
+            DispatchClaim::Acquired(lease) => lease,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+        store
+            .record_attempt(
+                &lease,
+                AttemptRecord {
+                    attempt_id: lease.attempt_id.clone(),
+                    request_key: key.clone(),
+                    run_id: run_id.clone(),
+                    stage: w.stage.clone(),
+                    subject: w.subject.clone(),
+                    input_revision: Revision::new(1),
+                    provider_job_id: Some("job-paid-1".to_string()),
+                    output_artifacts: Vec::new(),
+                    state: AttemptState::IntentRecorded,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .reserve_spend(
+                &lease,
+                NewSpendReservation {
+                    reservation_id: "reservation-paid-1".to_string(),
+                    currency: "USD".to_string(),
+                    amount_minor: MinorUnits::new(100),
+                },
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&lease).await.unwrap();
+        store
+            .settle_spend(
+                "reservation-paid-1",
+                SpendSettlement::Settled {
+                    actual_minor: actual,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .update_attempt(
+                &lease,
+                AttemptOutcome::Succeeded {
+                    provider_job_id: Some("job-paid-1".to_string()),
+                    output_artifacts: vec![artifact_ref.clone()],
+                },
+            )
+            .await
+            .unwrap();
+        // No checkpoint committed: stores drop here (restart).
+    }
+
+    {
+        let (store, artifacts) = open_stores(&root);
+        let runner =
+            RecoverableStageRunner::with_policy(store.clone(), artifacts.clone(), policy());
+        let provider = Arc::new(MockProvider::new());
+        let executor = ScriptedExecutor::new(provider.clone(), vec![]);
+        let report = runner.execute(&w, &executor).await.unwrap();
+        match &report {
+            StageExecutionReport::ReusedCompleted {
+                output_refs,
+                attempts,
+                ..
+            } => {
+                assert_eq!(*attempts, 1);
+                assert_eq!(output_refs, &vec![artifact_ref.clone()]);
+            }
+            StageExecutionReport::Completed { actual_cost, .. } => panic!(
+                "AlreadyCompleted must not report Completed (actual_cost {actual_cost:?}); \
+                 a paid attempt must never surface as Completed with actual_cost 0"
+            ),
+            other => panic!("expected ReusedCompleted, got: {other:?}"),
+        }
+        assert!(!matches!(report, StageExecutionReport::Completed { .. }));
+        assert_eq!(executor.calls(), 0, "completed work must not re-dispatch");
+        assert_eq!(provider.charges(), 0);
+
+        // The settled cost stays durable on the completed attempt,
+        // and the verified checkpoint is now committed.
+        let attempts = store.list_attempts(&run_id, &key).await.unwrap();
+        assert_eq!(attempts.len(), 1);
+        let reservation = store
+            .load_reservation(&attempts[0].attempt_id)
+            .await
+            .unwrap()
+            .expect("reservation exists");
+        assert_eq!(
+            reservation.state,
+            ReservationState::Settled {
+                actual_minor: actual
+            }
+        );
+        let cp = store
+            .load_checkpoint(&run_id, &w.stage, &w.subject)
+            .await
+            .unwrap()
+            .expect("checkpoint committed on AlreadyCompleted replay");
+        assert_eq!(cp.status, StageStatus::Succeeded);
+        assert_eq!(cp.output_refs, vec![artifact_ref.clone()]);
+        assert_eq!(
+            read_text(&artifacts, &artifact_ref, &project_id, &run_id).await,
+            "paid-output"
+        );
+    }
+    cleanup(&root);
+}
