@@ -1,0 +1,147 @@
+{
+  "schema": "slate.primitive-assets",
+  "schemaVersion": 1,
+  "description": "Pure declarative geometric primitives for The Last Drop and its companion explainer. No executable Blender Python or any other code: a renderer reads dimensions, materials and initial transforms from this data.",
+  "modelFree": true,
+  "deterministic": true,
+  "coordinateConvention": {
+    "axes": "x increases left to right across the 9:16 frame; y increases upward; z increases toward camera",
+    "origin": "centre of the workshop bench scene at bead depth (z=0)",
+    "units": "scene units (metres for a miniature set)",
+    "benchTopY": -0.83,
+    "rotationDegrees": "Euler degrees about x, y and z respectively, applied to the primitive"
+  },
+  "palette": {
+    "cobalt": { "hex": "#1E56D9", "roughness": 0.25, "metallic": 0.1 },
+    "matte-gray": { "hex": "#6E737B", "roughness": 0.85, "metallic": 0.2 },
+    "amber": { "hex": "#E89B2D", "roughness": 0.45, "metallic": 0.3 }
+  },
+  "assets": [
+    {
+      "id": "chute",
+      "ref": "chute@2",
+      "revision": 2,
+      "kind": "inclined-chute",
+      "geometry": {
+        "shape": "box slab with two low side rails",
+        "dimensions": { "lengthX": 1.6, "thicknessY": 0.08, "widthZ": 0.5 },
+        "railHeight": 0.06,
+        "railThickness": 0.04
+      },
+      "material": { "name": "matte-gray", "hex": "#6E737B", "roughness": 0.85, "metallic": 0.2 },
+      "initialTransform": {
+        "position": [-0.3, 0.1, 0.0],
+        "rotationDegrees": [0, 0, -18],
+        "scale": [1, 1, 1]
+      },
+      "notes": "High (left) end near (-1.06, 0.35, 0); low (right) end near (0.46, -0.15, 0), above the basin rim. The -18 degree z-rotation makes the slab descend left to right."
+    },
+    {
+      "id": "basin",
+      "ref": "basin@1",
+      "revision": 1,
+      "kind": "open-basin",
+      "geometry": {
+        "shape": "open-top box basin (floor plus four walls)",
+        "outerDimensions": { "widthX": 0.72, "heightY": 0.42, "depthZ": 0.56 },
+        "wallThickness": 0.04,
+        "floorThickness": 0.04,
+        "interiorFloorY": -0.69
+      },
+      "material": { "name": "matte-gray", "hex": "#6E737B", "roughness": 0.8, "metallic": 0.25 },
+      "initialTransform": {
+        "position": [0.62, -0.62, 0.0],
+        "rotationDegrees": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "notes": "Rests on the bench (bench top y=-0.83; basin floor underside at y=-0.83). Interior floor surface at y=-0.69, so a resting bead (radius 0.13) centres at y=-0.56."
+    },
+    {
+      "id": "bead",
+      "ref": "bead@3",
+      "revision": 3,
+      "kind": "sphere",
+      "geometry": {
+        "shape": "sphere",
+        "radius": 0.13,
+        "diameter": 0.26
+      },
+      "material": { "name": "cobalt", "hex": "#1E56D9", "roughness": 0.25, "metallic": 0.1 },
+      "initialTransform": {
+        "position": [-0.82, 0.62, 0.0],
+        "rotationDegrees": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "notes": "Starts balanced above the high (left) end of the chute. Resting position in the basin is [0.62, -0.56, 0], reached at contact frame 228."
+    },
+    {
+      "id": "flower",
+      "ref": "flower@1",
+      "revision": 1,
+      "kind": "mechanical-flower-5-petal",
+      "geometry": {
+        "shape": "stem cylinder, centre hub sphere, and 5 articulated petals",
+        "stem": { "shape": "cylinder", "radius": 0.04, "height": 0.85, "position": [0.95, -0.4, 0.0] },
+        "hub": { "shape": "sphere", "radius": 0.09, "position": [0.95, 0.06, 0.05] },
+        "petalCount": 5,
+        "petalAzimuthDegrees": [90, 162, 234, 306, 18],
+        "petalDimensions": { "length": 0.34, "width": 0.18, "thickness": 0.03 },
+        "petalOpeningAngleConvention": "0 deg = petals folded closed and drooping around the stem axis; 75 deg = fully unfolded bloom pose",
+        "petalOpeningAngleRangeDeg": [0, 75],
+        "initialPetalOpeningAngleDeg": 0,
+        "openPetalOpeningAngleDeg": 75
+      },
+      "materials": {
+        "stemAndHub": { "name": "matte-gray", "hex": "#6E737B", "roughness": 0.7, "metallic": 0.35 },
+        "petals": { "name": "amber", "hex": "#E89B2D", "roughness": 0.45, "metallic": 0.3 }
+      },
+      "initialTransform": {
+        "position": [0.95, -0.4, 0.0],
+        "rotationDegrees": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "notes": "Stands on the bench to the right of the basin (same spot the explainer gauge occupies). All five petals share one opening angle and unfold synchronously in Shot 3."
+    },
+    {
+      "id": "gauge",
+      "ref": "local:gauge@1",
+      "revision": 1,
+      "scope": "short-local override for the companion explainer only; not part of proj:last-drop-world@1",
+      "replaces": "flower@1",
+      "kind": "mechanical-gauge-1-segment",
+      "geometry": {
+        "shape": "box housing with a dial face and exactly 1 output segment",
+        "housingDimensions": { "widthX": 0.8, "heightY": 0.55, "depthZ": 0.12 },
+        "stand": { "shape": "box post", "dimensions": { "widthX": 0.1, "heightY": 0.5, "depthZ": 0.1 }, "position": [0.95, -0.58, -0.02] },
+        "segment": {
+          "shape": "box",
+          "dimensions": { "widthX": 0.45, "heightY": 0.12, "depthZ": 0.02 },
+          "position": [0.95, -0.05, 0.08],
+          "segmentCount": 1,
+          "initialState": "off",
+          "unlitHex": "#6E737B",
+          "litHex": "#E89B2D",
+          "litStateAfterContact": "lit"
+        }
+      },
+      "materials": {
+        "housing": { "name": "matte-gray", "hex": "#6E737B", "roughness": 0.85, "metallic": 0.2 },
+        "segmentOff": { "name": "matte-gray", "hex": "#6E737B", "roughness": 0.85, "metallic": 0.2 },
+        "segmentLit": { "name": "amber", "hex": "#E89B2D", "roughness": 0.45, "metallic": 0.3, "emissive": "#E89B2D" }
+      },
+      "initialTransform": {
+        "position": [0.95, -0.05, 0.0],
+        "rotationDegrees": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "notes": "Occupies the flower@1 bench spot so the explainer reuses the same set. The single segment is dark matte gray (off) until it lights amber after basin contact at frame 228."
+    }
+  ],
+  "bench": {
+    "id": "bench",
+    "geometry": { "shape": "box slab", "dimensions": { "widthX": 2.6, "thicknessY": 0.08, "depthZ": 1.2 } },
+    "material": { "name": "matte-gray", "hex": "#6E737B", "roughness": 0.9, "metallic": 0.1 },
+    "initialTransform": { "position": [0.1, -0.87, 0.0], "rotationDegrees": [0, 0, 0], "scale": [1, 1, 1] },
+    "notes": "Top surface at y=-0.83. Part of set:workshop-chute@1, not a separately versioned asset."
+  }
+}

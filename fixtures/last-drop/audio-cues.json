@@ -1,0 +1,107 @@
+{
+  "schema": "slate.audio-cues",
+  "schemaVersion": 1,
+  "description": "Deterministic full-length audio cue sheet for both The Last Drop (story) and the Input-to-Output Gauge Explainer. Every cue is placed by integer frame and by exact sample; the contact click onset is sample-locked to basin contact at frame 228. Cue specifications are declarative synthesis parameters, not audio files.",
+  "modelFree": true,
+  "deterministic": true,
+  "format": {
+    "sampleRateHz": 48000,
+    "channels": 2,
+    "channelLayout": "stereo (L, R)",
+    "durationFrames": 360,
+    "fps": 24,
+    "durationSeconds": 15.0,
+    "samplesPerFrame": 2000,
+    "samplesPerChannel": 720000,
+    "frameToSample": "startSample = frame * 2000 (48000 / 24)",
+    "frameRange": { "start": 0, "end": 360, "endExclusive": true, "displayedFrames": "0..=359" }
+  },
+  "contactSync": {
+    "contactFrame": 228,
+    "contactSample": 456000,
+    "clickCueId": "cue:contact-click",
+    "rule": "click onset sample == contact frame * 2000, in both cuts"
+  },
+  "cues": [
+    {
+      "id": "cue:room-tone",
+      "assetRef": "sound:room-tone@1",
+      "appliesTo": ["story", "explainer"],
+      "kind": "loop",
+      "frameRange": { "start": 0, "end": 360, "endExclusive": true },
+      "startSample": 0,
+      "endSampleExclusive": 720000,
+      "durationFrames": 360,
+      "durationSeconds": 15.0,
+      "description": "Subtle workshop room tone under the whole film, both cuts.",
+      "synthesis": { "type": "filtered-noise-loop", "levelDbfs": -36, "lowpassHz": 400 }
+    },
+    {
+      "id": "cue:bead-roll",
+      "assetRef": "sound:bead-roll@1",
+      "appliesTo": ["story", "explainer"],
+      "kind": "foley",
+      "shot": "shot:2",
+      "frameRange": { "start": 120, "end": 228, "endExclusive": true },
+      "startSample": 240000,
+      "endSampleExclusive": 456000,
+      "durationFrames": 108,
+      "durationSeconds": 4.5,
+      "description": "Bead roll foley during Shot 2 only: starts on the frame-120 cut and ends exactly at basin contact (frame 228). Identical in both cuts.",
+      "synthesis": { "type": "band-passed-noise", "centerHz": 900, "bandwidthHz": 500, "levelDbfs": -18, "panRamp": "L-to-R following bead x travel" }
+    },
+    {
+      "id": "cue:contact-click",
+      "assetRef": "sound:contact-click@1",
+      "appliesTo": ["story", "explainer"],
+      "kind": "transient",
+      "shot": "shot:2",
+      "frameRange": { "start": 228, "end": 234, "endExclusive": true },
+      "startSample": 456000,
+      "endSampleExclusive": 468000,
+      "durationFrames": 6,
+      "durationSeconds": 0.25,
+      "description": "Sharp mechanical click precisely synced to basin contact: onset at frame 228 / sample 456000 in both cuts.",
+      "synthesis": { "type": "transient-burst-plus-resonant-ping", "pingHz": 2400, "decaySeconds": 0.08, "levelDbfs": -6 }
+    },
+    {
+      "id": "cue:bloom-chime",
+      "assetRef": "sound:bloom-chime@1",
+      "appliesTo": ["story"],
+      "kind": "tone",
+      "shot": "shot:3",
+      "frameRange": { "start": 240, "end": 336, "endExclusive": true },
+      "startSample": 480000,
+      "endSampleExclusive": 672000,
+      "durationFrames": 96,
+      "durationSeconds": 4.0,
+      "description": "Gentle mechanical bloom chime (story cut only) while the five petals unfold in Shot 3, frames 240-335; silent under the final hold.",
+      "synthesis": { "type": "sine-partials", "frequenciesHz": [880, 1320, 1760], "levelDbfs": -20, "envelope": "slow attack, release by frame 336" }
+    },
+    {
+      "id": "cue:relay-tone",
+      "assetRef": "sound:relay-tone@1",
+      "appliesTo": ["explainer"],
+      "kind": "tone",
+      "shot": "shot:3",
+      "frameRange": { "start": 240, "end": 336, "endExclusive": true },
+      "startSample": 480000,
+      "endSampleExclusive": 672000,
+      "durationFrames": 96,
+      "durationSeconds": 4.0,
+      "description": "Gentle indicator relay tone (explainer cut only) as the single amber gauge segment lights at frame 240 and holds in Shot 3, frames 240-335; silent under the final hold.",
+      "synthesis": { "type": "sine-tone", "frequenciesHz": [440], "levelDbfs": -20, "envelope": "soft attack at frame 240, release by frame 336" }
+    }
+  ],
+  "perCutCueLists": {
+    "story": ["cue:room-tone", "cue:bead-roll", "cue:contact-click", "cue:bloom-chime"],
+    "explainer": ["cue:room-tone", "cue:bead-roll", "cue:contact-click", "cue:relay-tone"]
+  },
+  "mixInvariants": [
+    "Room tone spans the full [0, 360) in both cuts; the mix is never silent and never shorter than 15.0s.",
+    "Bead roll sounds only in Shot 2 ([120, 228)) and stops at the contact frame it leads into.",
+    "Click onset is sample 456000 (frame 228) in both cuts.",
+    "Story bloom chime and explainer relay tone occupy the same Shot 3 window ([240, 336)) and never sound together in one cut.",
+    "No other cues: no dialogue, no captions audio, no music bed."
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "schema": "slate.project-directory",
+  "schemaVersion": 1,
+  "id": "proj:last-drop-world",
+  "ref": "proj:last-drop-world@1",
+  "revision": 1,
+  "title": "Last Drop World",
+  "description": "Shared project directory for The Last Drop (story) and its companion Input-to-Output Gauge Explainer. Shorts pin this revision and apply local overrides only; editing a short never mutates this directory or the other cut.",
+  "status": "fixed-reference-fixture",
+  "modelFree": true,
+  "deterministic": true,
+  "cameraRig": {
+    "id": "camera:vertical-9x16",
+    "ref": "camera:vertical-9x16@1",
+    "aspectRatio": "9:16",
+    "orientation": "vertical",
+    "widthPx": 1080,
+    "heightPx": 1920,
+    "fps": 24,
+    "frameRange": {
+      "start": 0,
+      "end": 360,
+      "endExclusive": true,
+      "displayedFrames": "0..=359",
+      "durationFrames": 360,
+      "durationSeconds": 15.0
+    },
+    "movement": "locked-off within each shot; reframing happens only on hard cuts at frames 120 and 240"
+  },
+  "motionRules": [
+    {
+      "id": "motion-ltr",
+      "ref": "motion-ltr@1",
+      "direction": "left-to-right",
+      "description": "The bead travels left to right across the frame. Bead x-position increases monotonically during the transfer and never reverses direction.",
+      "monotonicXDuringTransfer": true,
+      "appliesTo": ["bead@3"]
+    }
+  ],
+  "sets": [
+    {
+      "id": "set:workshop-chute",
+      "ref": "set:workshop-chute@1",
+      "revision": 1,
+      "title": "Workshop chute set",
+      "description": "A miniature workshop bench holding an inclined chute, a receiving basin, and a standing indicator prop (mechanical flower in the project default, gauge under the explainer's local override).",
+      "primitiveAssetRefs": ["chute@2", "basin@1", "bead@3", "flower@1"],
+      "lightingAnchors": [
+        {
+          "id": "light:key",
+          "ref": "light:key@1",
+          "role": "key",
+          "position": [1.6, 2.2, 2.4],
+          "colorHex": "#FFFFFF",
+          "colorTemperatureK": 5600,
+          "intensity": 3.0,
+          "castsShadow": true
+        },
+        {
+          "id": "light:fill",
+          "ref": "light:fill@1",
+          "role": "fill",
+          "position": [-2.0, 0.8, 2.0],
+          "colorHex": "#DCE6F5",
+          "colorTemperatureK": 6500,
+          "intensity": 0.8,
+          "castsShadow": false
+        },
+        {
+          "id": "light:rim",
+          "ref": "light:rim@1",
+          "role": "rim",
+          "position": [-0.6, 1.8, -1.8],
+          "colorHex": "#FFD9A0",
+          "colorTemperatureK": 3200,
+          "intensity": 1.2,
+          "castsShadow": false
+        }
+      ],
+      "bench": {
+        "topSurfaceY": -0.83,
+        "description": "Bench top plane; basin and standing indicator rest on it. y=-0.83 in scene units (see primitive-assets.json coordinate convention)."
+      }
+    }
+  ],
+  "primitiveAssets": [
+    { "id": "chute", "ref": "chute@2", "revision": 2, "kind": "inclined-chute" },
+    { "id": "basin", "ref": "basin@1", "revision": 1, "kind": "open-basin" },
+    { "id": "bead", "ref": "bead@3", "revision": 3, "kind": "sphere" },
+    { "id": "flower", "ref": "flower@1", "revision": 1, "kind": "mechanical-flower-5-petal" }
+  ],
+  "soundAssets": [
+    { "id": "room-tone", "ref": "sound:room-tone@1", "revision": 1, "kind": "loop", "description": "Subtle workshop room tone, full length." },
+    { "id": "bead-roll", "ref": "sound:bead-roll@1", "revision": 1, "kind": "foley", "description": "Rolling bead foley during the transfer shot." },
+    { "id": "contact-click", "ref": "sound:contact-click@1", "revision": 1, "kind": "transient", "description": "Sharp mechanical click synced to basin contact at frame 228." },
+    { "id": "bloom-chime", "ref": "sound:bloom-chime@1", "revision": 1, "kind": "tone", "description": "Gentle mechanical bloom chime (story cut, Shot 3)." },
+    { "id": "relay-tone", "ref": "sound:relay-tone@1", "revision": 1, "kind": "tone", "description": "Indicator relay tone (explainer cut, Shot 3)." }
+  ],
+  "palette": [
+    { "name": "cobalt", "hex": "#1E56D9", "usedBy": ["bead@3"] },
+    { "name": "matte-gray", "hex": "#6E737B", "usedBy": ["chute@2", "basin@1", "flower@1 stem and hub", "local:gauge@1 housing and unlit segment"] },
+    { "name": "amber", "hex": "#E89B2D", "usedBy": ["flower@1 petals", "local:gauge@1 lit segment"] }
+  ],
+  "pinnedShorts": [
+    { "id": "short:last-drop", "ref": "short:last-drop@1", "kind": "story", "storyboardFile": "story-storyboard.json", "projectRef": "proj:last-drop-world@1" },
+    { "id": "short:last-drop-gauge-explainer", "ref": "short:last-drop-gauge-explainer@1", "kind": "explainer", "storyboardFile": "explainer-storyboard.json", "projectRef": "proj:last-drop-world@1" }
+  ],
+  "localOverridesOwnedByProject": [],
+  "invariants": [
+    "An edit to one short never changes this directory or the other short.",
+    "The explainer's gauge is a short-local override (local:gauge@1); it is not published into this directory by the fixture.",
+    "Chunk 0 in each storyboard is untimed and takes zero screen frames."
+  ]
+}

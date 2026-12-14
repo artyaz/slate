@@ -1,0 +1,136 @@
+{
+  "schema": "slate.storyboard",
+  "schemaVersion": 1,
+  "id": "short:last-drop",
+  "ref": "short:last-drop@1",
+  "kind": "story",
+  "title": "The Last Drop",
+  "description": "Fixed three-shot reference story: a cobalt bead waits above a chute, rolls left to right into a basin (click at contact, frame 228), and a five-petal mechanical flower blooms. Model-free and deterministic.",
+  "projectRef": "proj:last-drop-world@1",
+  "project": { "id": "proj:last-drop-world", "revision": 1 },
+  "format": {
+    "aspectRatio": "9:16",
+    "widthPx": 1080,
+    "heightPx": 1920,
+    "fps": 24,
+    "frameRange": { "start": 0, "end": 360, "endExclusive": true, "displayedFrames": "0..=359" },
+    "durationFrames": 360,
+    "durationSeconds": 15.0
+  },
+  "contactFrame": 228,
+  "motionRuleRef": "motion-ltr@1",
+  "setRef": "set:workshop-chute@1",
+  "chunks": [
+    {
+      "id": "chunk:0",
+      "timing": "untimed",
+      "frameRange": null,
+      "durationFrames": 0,
+      "screenTimeFrames": 0,
+      "description": "Setup: resolve recurring identities, set, lighting anchors, camera rig and prop states. Takes no screen time; no frames, speech or captions belong to this chunk.",
+      "resolves": [
+        "proj:last-drop-world@1",
+        "set:workshop-chute@1",
+        "camera:vertical-9x16@1",
+        "motion-ltr@1",
+        "chute@2",
+        "basin@1",
+        "bead@3",
+        "flower@1",
+        "sound:room-tone@1",
+        "sound:bead-roll@1",
+        "sound:contact-click@1",
+        "sound:bloom-chime@1"
+      ],
+      "localOverrides": []
+    },
+    {
+      "id": "chunk:1",
+      "timing": "timed",
+      "frameRange": { "start": 0, "end": 120, "endExclusive": true, "displayedFrames": "0..=119" },
+      "durationFrames": 120,
+      "shots": [
+        {
+          "id": "shot:1",
+          "frameRange": { "start": 0, "end": 120, "endExclusive": true, "displayedFrames": "0..=119" },
+          "cutIn": "film start (no incoming cut)",
+          "camera": {
+            "rigRef": "camera:vertical-9x16@1",
+            "position": [0.0, 0.25, 3.4],
+            "framing": "locked-off wide: whole bench, chute, basin and drooping flower readable",
+            "movement": "locked-off"
+          },
+          "subjectRefs": ["bead@3", "chute@2", "basin@1", "flower@1"],
+          "beats": [
+            { "start": 0, "end": 120, "beat": "A cobalt bead waits balanced above the high end of the chute; the mechanical flower droops with petals closed (opening angle 0 deg)." }
+          ],
+          "entryState": { "bead@3": "balanced above chute at [-0.82, 0.62, 0]", "flower@1": "drooping, petal opening angle 0 deg" },
+          "exitState": { "bead@3": "balanced above chute at [-0.82, 0.62, 0]", "flower@1": "drooping, petal opening angle 0 deg" },
+          "audioCueRefs": ["sound:room-tone@1"]
+        }
+      ]
+    },
+    {
+      "id": "chunk:2",
+      "timing": "timed",
+      "frameRange": { "start": 120, "end": 360, "endExclusive": true, "displayedFrames": "120..=359" },
+      "durationFrames": 240,
+      "shots": [
+        {
+          "id": "shot:2",
+          "frameRange": { "start": 120, "end": 240, "endExclusive": true, "displayedFrames": "120..=239" },
+          "cutIn": "hard cut at frame 120",
+          "camera": {
+            "rigRef": "camera:vertical-9x16@1",
+            "position": [-0.15, 0.15, 3.0],
+            "framing": "locked-off medium on chute and basin; the full left-to-right path stays in frame",
+            "movement": "locked-off"
+          },
+          "subjectRefs": ["bead@3", "chute@2", "basin@1"],
+          "contactFrame": 228,
+          "beats": [
+            { "start": 120, "end": 228, "beat": "The bead rolls left to right down the chute (motion-ltr@1) and drops into the basin; bead x increases monotonically until contact at frame 228." },
+            { "start": 228, "end": 240, "beat": "Contact: the bead lands and rests in the basin at [0.62, -0.56, 0]; a sharp mechanical click sounds exactly at frame 228." }
+          ],
+          "entryState": { "bead@3": "balanced above chute at [-0.82, 0.62, 0]" },
+          "exitState": { "bead@3": "resting in basin at [0.62, -0.56, 0]" },
+          "audioCueRefs": ["sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1"]
+        },
+        {
+          "id": "shot:3",
+          "frameRange": { "start": 240, "end": 360, "endExclusive": true, "displayedFrames": "240..=359" },
+          "cutIn": "hard cut at frame 240",
+          "camera": {
+            "rigRef": "camera:vertical-9x16@1",
+            "position": [0.55, -0.1, 2.6],
+            "framing": "locked-off medium-close on the flower with the resting bead in the basin still visible at frame left",
+            "movement": "locked-off"
+          },
+          "subjectRefs": ["flower@1", "bead@3", "basin@1"],
+          "beats": [
+            { "start": 240, "end": 336, "beat": "After contact, the five petals unfold synchronously from 0 deg to 75 deg, opening into the bloom pose; the bead stays resting in the basin." },
+            { "start": 336, "end": 360, "beat": "Hold the final readable bloom pose (petal opening angle 75 deg) unchanged across frames 336-359." }
+          ],
+          "entryState": { "flower@1": "petals closed, opening angle 0 deg", "bead@3": "resting in basin at [0.62, -0.56, 0]" },
+          "exitState": { "flower@1": "bloom open, petal opening angle 75 deg, held", "bead@3": "resting in basin at [0.62, -0.56, 0]" },
+          "audioCueRefs": ["sound:room-tone@1", "sound:bloom-chime@1"]
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "timedChunks": ["[0, 120)", "[120, 360)"],
+    "shots": ["[0, 120)", "[120, 240)", "[240, 360)"],
+    "equation": "[0, 120) + [120, 240) + [240, 360) == [0, 360)",
+    "gaps": 0,
+    "overlaps": 0,
+    "lastDisplayedFrame": 359
+  },
+  "relatedFixtures": {
+    "projectDirectory": "project-directory.json",
+    "primitiveAssets": "primitive-assets.json",
+    "audioCues": "audio-cues.json",
+    "expectedPoses": "expected-poses.json",
+    "companionExplainer": "explainer-storyboard.json"
+  }
+}
