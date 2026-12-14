@@ -115,8 +115,10 @@ That is what makes offline recovery tests possible. See
 
 ### `slate-workflow`: orchestration over ports
 
-`slate-workflow` owns the run loop. It loads a run, finds the next stage, reserves
-spend, records attempt intent durably, dispatches through a port, validates the
+`slate-workflow` owns the run loop. It loads a run, finds the next stage,
+atomically claims dispatch for the `RequestKey` (`try_claim_dispatch`: exactly
+one delivery or recovering worker wins), reserves spend, records attempt intent
+durably, dispatches through a port, validates the
 result with domain rules, and commits the checkpoint with optimistic concurrency.
 Split creates independent shot subjects. Join publishes only when every expected
 subject revision exists. On recovery it reconciles unknown paid outcomes by
@@ -129,10 +131,17 @@ request key before any resubmission. It depends only on `slate-domain` and
 filesystem. The run store persists runs, directory revisions, checkpoints,
 attempts, and spend reservations. Writers use compare-and-swap on an expected
 revision, so a stale writer gets a conflict instead of overwriting newer state.
+Dispatch claims sit in the same store: one row per `RequestKey` under a unique
+constraint, won by exactly one caller through a transactional compare-and-swap,
+so concurrent deliveries and concurrent recovery cannot both dispatch paid work.
 The artifact store writes bytes to a temporary file, hashes them, verifies the
 hash, fsyncs, and renames into a content-addressed immutable path. It never
-overwrites an existing blob and exposes no delete operation. Reads happen only
-by authorized reference, not by scanning a directory.
+overwrites an existing blob and exposes no delete operation. Blob bytes are
+keyed by content hash alone and shared across projects, while provenance lives
+in a separate grant table keyed by `(ProjectId, ContentHash)`: a second project
+writing identical bytes reuses the blob and records its own grant, without
+touching or exposing the first project's row. Reads happen only by authorized
+reference against the caller's own grant, not by scanning a directory.
 
 ### `slate-agents`: framework behind the port
 
@@ -140,7 +149,11 @@ by authorized reference, not by scanning a directory.
 as comparison, per foundations section 3) is a dependency of this crate only,
 behind a Cargo feature such as `adk-rust` or `rig`. Framework types must not leak
 into `slate-ports` or `slate-workflow` signatures. The adapter sends only scoped
-context: pinned references the role may see, nothing else. It enforces a
+context: pinned references the role may see, nothing else. Before dispatch it
+verifies the typed input against that context (`ScopedRoleInput`:
+`input.project_id()` must equal the context project and every referenced pin
+must be in `allowed_refs`), failing closed with `UnauthorizedContext` so
+unauthorized cross-project data cannot ride inside the input. It enforces a
 default-deny tool allowlist. A skill cannot grant itself tools. The skill loader
 in this crate loads a pinned skill package, checks its contract version and
 capabilities against run policy, and rejects invalid packages without falling
@@ -218,8 +231,9 @@ Adapters satisfy ports; the workflow never names a concrete adapter type.
 6. Only `slate-agents` depends on an agent framework crate (ADK-Rust or Rig),
    behind a feature flag. Only `slate-storage` depends on a SQLite driver.
    Only `slate-app` enables `laravel-rust` with `database-sqlite`.
-7. Fakes and recorded transcripts live in test code (`#[cfg(test)]`, `tests/`,
-   or dev-dependencies). They never ship in the production binary.
+7. Test fakes live in test code (`#[cfg(test)]`, `tests/`, or dev-dependencies).
+   The recorded-transcript runner is the one exception: `slate-app` may wire it
+   only for `RunMode::Offline` rehearsal (section 8), never for live dispatch.
 
 Enforcement is mechanical, not by convention alone:
 
@@ -283,13 +297,34 @@ wiring, not the final API. Final signatures are in
 
 ```rust
 // app/src/wiring.rs — the only place concrete adapters meet the workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode { Offline, LiveCapped }
+
 let run_store = SqliteRunStore::open(&config.database_path)?;
 let artifacts = LocalArtifactStore::new(&config.artifact_dir)?;
 let skills = FilesystemSkillRegistry::new(&config.skills_dir)?;
-let roles = AdkRoleRunner::new(skills.clone(), config.model_profiles.clone())?;
-let renderer = BlenderRenderer::new(config.blender_binary.clone())?;
-let sound = LocalSoundEngine::new(config.sound_binary.clone())?;
-let encoder = FfmpegEncoder::new(config.ffmpeg_binary.clone())?;
+
+// Branch on run mode. Offline rehearsal wires recorded-transcript and
+// recorded/fake adapters and never reads live provider credentials.
+// LiveCapped is the only path that requires a live provider credential.
+let roles = match config.run_mode {
+    RunMode::Offline => RecordedRoleRunner::new(skills.clone(), /* transcripts */ &config.transcripts_dir)?,
+    RunMode::LiveCapped => AdkRoleRunner::new(
+        skills.clone(), config.model_profiles.clone(), config.require_provider_credentials()?,
+    )?,
+};
+let renderer = match config.run_mode {
+    RunMode::Offline if config.use_recorded_media => RecordedRenderer::new(&config.recorded_media_dir)?,
+    _ => BlenderRenderer::new(config.blender_binary.clone())?,
+};
+let sound = match config.run_mode {
+    RunMode::Offline if config.use_recorded_media => RecordedSoundEngine::new(&config.recorded_media_dir)?,
+    _ => LocalSoundEngine::new(config.sound_binary.clone())?,
+};
+let encoder = match config.run_mode {
+    RunMode::Offline if config.use_recorded_media => RecordedVideoEncoder::new(&config.recorded_media_dir)?,
+    _ => FfmpegEncoder::new(config.ffmpeg_binary.clone())?,
+};
 
 let services = WorkflowServices {
     run_store: &run_store,
@@ -303,9 +338,17 @@ let services = WorkflowServices {
 slate_workflow::run_once(&services, &run_request)?;
 ```
 
-Config supplies paths, binary locations, model profiles, and budgets. Config
-never supplies domain rules. A missing binary or missing credential fails at
-wiring time with an actionable message, before any paid dispatch.
+Wiring branches on run mode (`RunMode::Offline` vs `RunMode::LiveCapped`)
+before constructing any provider-backed adapter. In offline mode it wires the
+recorded-transcript `RoleRunner` (and recorded or fake media when configured)
+and never requires live model credentials, so a no-credential rehearsal reaches
+`run_once` with provider keys unset. Live provider credentials are required only
+when live mode is explicitly enabled (`LiveCapped`); then they are checked at
+wiring time, before any paid dispatch. A missing binary likewise fails at wiring
+time only for the adapter actually selected for the chosen mode: a missing
+Blender or FFmpeg path must not block an offline recorded-media run. Config
+supplies paths, binary locations, model profiles, and budgets. Config never
+supplies domain rules.
 
 ## 9. Related work
 

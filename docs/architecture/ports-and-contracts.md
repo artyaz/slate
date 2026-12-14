@@ -19,10 +19,17 @@ Module ownership and dependency rules are in
    Framework types (ADK-Rust, Rig, Laravel Rust, SQLite drivers) never appear in
    a port signature.
 3. **Wait-before-dispatch rule.** Before any paid or external dispatch, the
-   workflow records attempt intent, a stable `RequestKey`, and a spend
-   reservation durably through `RunStore`. Only then does it call an adapter.
-   After a crash it reconciles by `RequestKey` or provider job ID. It resubmits
-   only when idempotency is verified.
+   workflow first acquires the atomic per-`RequestKey` dispatch claim
+   (`RunStore::try_claim_dispatch`, section 3), then records attempt intent
+   and a spend reservation durably. Only the claim holder (`Acquired`) may
+   call an adapter. `record_attempt` is append-only and `reserve_spend` only
+   deduplicates accounting, so neither alone can stop two concurrent
+   deliveries or two recovering workers from dispatching the same paid work
+   twice; the claim is what serializes them. After a crash it reconciles by
+   `RequestKey` or provider job ID. It resubmits only when idempotency is
+   verified. Lease expiry without a known outcome transitions the claim to
+   reconciliation (`OutcomeUnknown`); expiry never by itself authorizes a
+   blind redispatch.
 4. **Cancellation is future drop.** Adapters must stop issuing new external calls
    when their future is dropped. No new call and no output may appear after
    cancellation. The workflow records the stop as a typed outcome.
@@ -37,8 +44,9 @@ Module ownership and dependency rules are in
 
 These types live in `slate-domain`. They are listed here so every port signature
 below is self-contained. Constructors validate invariants in the domain crate
-(non-empty IDs, `end >= start`, hash shape). Invalid construction fails in the
-domain, before any port is called.
+(non-empty IDs, `start < end` for `FrameRange`, hash shape). Invalid construction fails in the
+domain, before any port is called. `FrameRange` fields are private: the
+only constructor is `FrameRange::new`, which enforces `start < end`.
 
 ```rust
 // slate-domain — pinned shapes used by slate-ports.
@@ -64,22 +72,40 @@ pub struct RequestKey(pub String);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ContentHash(pub String);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AttemptId(pub String);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WorkerId(pub String);
+/// Domain construction rejection. Invalid values fail here, before any port call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomainError {
+    InvalidFrameRange { start: u32, end: u32 },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SpeakerId(pub String);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VoiceRevision(pub Revision);
 
 /// Half-open frame interval [start, end). Last displayed frame is end - 1.
+/// Fields are private: `new` is the only constructor, so `start < end`
+/// holds by construction and `len` can never underflow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FrameRange { pub start: u32, pub end: u32 }
+pub struct FrameRange { start: u32, end: u32 }
 impl FrameRange {
-    pub fn len(self) -> u32 { self.end - self.start }
-    pub fn is_empty(self) -> bool { self.start == self.end }
-    pub fn contains(self, frame: u32) -> bool { frame >= self.start && frame < self.end }
+    pub fn new(start: u32, end: u32) -> Result<Self, DomainError> {
+        if start >= end { return Err(DomainError::InvalidFrameRange { start, end }); }
+        Ok(Self { start, end })
+    }
+    pub fn start(&self) -> u32 { self.start }
+    pub fn end(&self) -> u32 { self.end }
+    pub fn len(&self) -> u32 { self.end.checked_sub(self.start).unwrap_or(0) }
+    pub fn is_empty(&self) -> bool { self.start == self.end }
+    pub fn contains(&self, frame: u32) -> bool { frame >= self.start && frame < self.end }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fps(pub u32); // invariant: > 0, enforced by constructor
 
-/// Immutable reference to stored bytes. Hash decides identity.
+/// Immutable reference to stored bytes. Hash decides identity. Carries no
+/// project provenance: per-project grants are separate records (section 4).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ArtifactRef {
     pub hash: ContentHash,
@@ -122,8 +148,7 @@ pub fn assert_full_coverage(ranges: &[FrameRange]) -> Result<(), String> {
     // no gaps, no overlaps, no duplicate beat IDs, duration within limit.
     let mut covered: HashSet<u32> = HashSet::new();
     for r in ranges {
-        if r.end < r.start { return Err("range end before start".into()); }
-        for f in r.start..r.end {
+        for f in r.start()..r.end() {
             if !covered.insert(f) { return Err("overlapping frame ranges".into()); }
         }
     }
@@ -141,7 +166,10 @@ Implemented by `slate-storage` on SQLite. Owns run records, directory revisions
 for future runs, durable stage checkpoints, per-attempt records, and spend
 reservation persistence. Every checkpoint write is compare-and-swap on an
 expected revision. A stale writer receives `Conflict` and must reload. It never
-overwrites newer state.
+overwrites newer state. Dispatch rights are likewise claimed atomically: one
+row per `RequestKey` under a unique constraint, claimed by transactional
+compare-and-swap, so exactly one delivery or recovering worker can hold the
+right to dispatch a given unit of paid work at a time.
 
 ```rust
 // slate-ports::run_store — depends only on slate-domain types.
@@ -192,9 +220,27 @@ pub struct CommittedCheckpoint {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AttemptState { IntentRecorded, Dispatched, Succeeded, Failed, UnknownOutcome }
+/// Lease held by the one caller allowed to dispatch for a `RequestKey`.
+/// `lease_expires_at` is seconds since the Unix epoch (integer, section 1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DispatchLease {
+    pub request_key: RequestKey,
+    pub attempt_id: AttemptId,
+    pub owner: WorkerId,
+    pub lease_expires_at: u64,
+}
+/// Result of the atomic `try_claim_dispatch` compare-and-swap. Only
+/// `Acquired` may record an attempt or call an external adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DispatchClaim {
+    Acquired(DispatchLease),
+    AlreadyInFlight { active_attempt: AttemptId, lease_expires_at: u64 },
+    AlreadyCompleted { attempt_id: AttemptId },
+    OutcomeUnknown { attempt_id: AttemptId },
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptRecord {
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
     pub request_key: RequestKey,
     pub run_id: RunId,
     pub stage: StageId,
@@ -239,11 +285,29 @@ pub trait RunStore: Send + Sync {
     async fn load_checkpoint(
         &self, run_id: &RunId, stage: &StageId, subject: &SubjectKey,
     ) -> Result<Option<Checkpoint>, RunStoreError>;
-    /// Record dispatch intent BEFORE any external or paid call.
+    /// Atomically claim the right to dispatch one `RequestKey` (unique row
+    /// per key, transactional CAS in SQLite). Call this BEFORE
+    /// `record_attempt`, `reserve_spend`, and any adapter call, on every
+    /// dispatch and every recovery path. `Acquired` is the only outcome that
+    /// may proceed to dispatch. `AlreadyInFlight` means another delivery or
+    /// worker holds a live lease: do not dispatch. `AlreadyCompleted` means
+    /// the work is done: do not dispatch again. `OutcomeUnknown` means a
+    /// prior attempt may have dispatched with no known outcome (including a
+    /// claim whose lease expired with no recorded outcome): reconcile by
+    /// `RequestKey` first; expiry never authorizes a blind redispatch.
+    async fn try_claim_dispatch(
+        &self, key: &RequestKey, attempt_id: AttemptId, owner: WorkerId,
+        lease_ttl_secs: u64,
+    ) -> Result<DispatchClaim, RunStoreError>;
+    /// Record dispatch intent BEFORE any external or paid call. Only the
+    /// `DispatchClaim::Acquired` holder for this `RequestKey` may call this.
     async fn record_attempt(&self, attempt: AttemptRecord)
         -> Result<AttemptRecord, RunStoreError>;
+    /// Record the terminal outcome for a claimed attempt. This clears the
+    /// dispatch claim (success, proven pre-dispatch failure, or retained
+    /// unknown outcome) so a later claim reads the recorded state above.
     async fn update_attempt(
-        &self, attempt_id: &str, outcome: AttemptOutcome,
+        &self, attempt_id: &AttemptId, outcome: AttemptOutcome,
     ) -> Result<AttemptRecord, RunStoreError>;
     /// Reconciliation source after a crash: all attempts for one request key.
     async fn list_attempts(
@@ -268,23 +332,59 @@ Join reads every expected subject checkpoint. If any expected revision is
 missing, the join must not publish. Attempts are append-only history. A retry
 adds a new attempt row. It never edits the old row into a success.
 
+Dispatch-claim notes. Observing "no prior attempt" is not a claim: two
+concurrent workflow deliveries, or two workers recovering the same unfinished
+`RequestKey`, can both observe that and still dispatch twice if they only
+append attempts and reserve spend. So every dispatch and recovery path must
+call `try_claim_dispatch` first and proceed only on `Acquired`. The SQLite
+implementation keeps one claim row per `RequestKey` (unique constraint) and
+fences the insert or takeover in a single transaction, so exactly one caller
+wins. A loser that gets `AlreadyInFlight` stops without dispatching and
+without recording its own attempt. Lease expiry does not free the key for
+blind redispatch: an expired claim with no recorded outcome reads as
+`OutcomeUnknown`, and the next caller must reconcile by `RequestKey` or
+provider job ID. Only a recorded terminal outcome clears the claim: success
+makes later claims read `AlreadyCompleted`, a proven pre-dispatch failure
+lets a retry claim again under a new `AttemptId`, and an unknown outcome
+stays retained until reconciliation proves what happened.
+
 ## 4. `ArtifactStore`: content-addressed immutable blobs
 
-Implemented by `slate-storage` on the local filesystem. `put` writes to a temp
+Implemented by `slate-storage` on the local filesystem. Two different stores
+sit behind this port and must not be conflated. The immutable blob store is
+keyed by `ContentHash` alone and holds pure bytes: `put` writes to a temp
 file, hashes the bytes, verifies the hash, fsyncs, and renames to the
-content-addressed path. Writing identical bytes twice returns the same
-reference and succeeds. There is no overwrite and no delete in this trait. That
-absence is the immutability guarantee. Reads require an authorization context
-whose project owns the stored provenance. A caller cannot read a blob from
-another project by guessing its hash, and cannot enumerate blobs by listing a
-directory through this port.
+content-addressed path. Deduplication is global at this layer because bytes
+are bytes: identical content is stored once, and writing it again reuses the
+same blob. Separately, a grant table keyed by `(ProjectId, ContentHash)`
+holds per-project provenance (`ArtifactGrant`): which project produced or
+was granted this hash, in which run and stage. When Project B stores bytes
+identical to Project A's, the blob bytes are reused but Project B gets its
+own grant row; Project A's provenance is neither overwritten, merged, nor
+exposed. Reads verify `(auth.project_id, artifact.hash)` against the grant
+table first and return the shared bytes only if that project's grant exists,
+so a caller cannot read a blob from another project by guessing its hash,
+cannot read Project A's bytes through Project B's grant, and cannot enumerate
+blobs by listing a directory through this port. There is no overwrite and no
+delete in this trait. That absence is the immutability guarantee.
 
 ```rust
 // slate-ports::artifact_store
 use slate_domain::*;
 
+/// Per-project provenance for one content hash. Stored in a grant table
+/// keyed by `(project_id, hash)`, never on the shared immutable blob: many
+/// projects can hold grants for the same hash, each seeing only its own row.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArtifactProvenance {
+pub struct ArtifactGrant {
+    pub project_id: ProjectId,
+    pub hash: ContentHash,
+    pub run_id: Option<RunId>,
+    pub producing_stage: StageId,
+}
+/// Grant fields a caller supplies on `put`; the hash is computed by `put`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewArtifactGrant {
     pub project_id: ProjectId,
     pub run_id: Option<RunId>,
     pub producing_stage: StageId,
@@ -293,9 +393,9 @@ pub struct ArtifactProvenance {
 pub struct PutArtifact {
     pub content: Vec<u8>,
     pub media_type: String,
-    pub provenance: ArtifactProvenance,
+    pub grant: NewArtifactGrant,
 }
-/// Who may read. Checked against stored provenance on every read.
+/// Who may read. Checked against the `(project_id, hash)` grant on every read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadAuthorization {
     pub project_id: ProjectId,
@@ -316,18 +416,25 @@ pub enum ArtifactStoreError {
     StorageFailed { reason: String },
 }
 pub trait ArtifactStore: Send + Sync {
-    /// Hash, verify, fsync, publish immutably. Idempotent for identical bytes.
+    /// Hash, verify, fsync, publish the immutable blob (reused if identical
+    /// bytes already exist), and record the caller's own per-project grant.
+    /// Idempotent per `(project_id, hash)` grant; bytes are shared by hash.
     async fn put(&self, put: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError>;
-    /// Re-read and re-hash. Workflow calls this before trusting an output.
+    /// Re-read and re-hash the shared blob bytes. Integrity only: this
+    /// grants no read access and discloses no project's provenance.
     async fn verify(&self, artifact: &ArtifactRef)
         -> Result<VerifiedArtifact, ArtifactStoreError>;
-    /// Authorized reference read only. Never a directory scan.
+    /// Authorized reference read only. Verified against the caller's own
+    /// `(project_id, hash)` grant before any bytes are returned. Never a
+    /// directory scan, and never another project's grant.
     async fn read(
         &self, artifact: &ArtifactRef, auth: &ReadAuthorization,
     ) -> Result<Vec<u8>, ArtifactStoreError>;
-    async fn provenance(
+    /// The caller's own grant for this hash. Another project's grant is
+    /// never returned; without a caller grant this is `Unauthorized`.
+    async fn grant(
         &self, artifact: &ArtifactRef, auth: &ReadAuthorization,
-    ) -> Result<ArtifactProvenance, ArtifactStoreError>;
+    ) -> Result<ArtifactGrant, ArtifactStoreError>;
 }
 ```
 
@@ -341,7 +448,11 @@ cross this port.
 The trait is generic over typed input `I` and typed output `O`. Each production
 role is one typed instantiation. For example, the outline role is
 `RoleRunner<OutlineInput, OutlineOutput>`. The same trait shape covers writers,
-art department, preview critics, and the director. Validation happens twice.
+art department, preview critics, and the director. Input is not free-form:
+`I` must implement `ScopedRoleInput`, declaring its owning project and every
+artifact pin it references, so the adapter can verify the input against
+`ScopedContext` before dispatch (see the contract notes after the code).
+Validation happens twice.
 The adapter validates output against the pinned skill contract before returning
 `Validated`. The workflow then applies domain publication rules. A schema-valid
 but domain-invalid output is still never published.
@@ -379,6 +490,37 @@ pub struct ScopedContext {
     pub premise: String,
     pub audience: String,
 }
+/// Containment contract for role input. Every role input type implements
+/// this trait: it declares the project the input belongs to and every
+/// artifact pin the input references. The adapter verifies both against
+/// `ScopedContext` before dispatch; undeclared or unauthorized references
+/// cannot ride along inside `input` unchecked.
+pub trait ScopedRoleInput: Send {
+    fn project_id(&self) -> &ProjectId;
+    /// Every artifact reference whose content the input carries or points
+    /// at. Each one must appear in `ScopedContext::allowed_refs`.
+    fn referenced_pins(&self) -> Vec<ArtifactRef>;
+}
+/// The pre-dispatch check every `RoleRunner` adapter must run (and fakes
+/// must mirror): input project must equal context project, and every pin
+/// the input references must be authorized in the scoped context.
+pub fn validate_scoped_input<I: ScopedRoleInput>(
+    input: &I, context: &ScopedContext,
+) -> Result<(), RoleRunnerError> {
+    if input.project_id() != &context.project_id {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason: "role input project does not match scoped context".into(),
+        });
+    }
+    for pin in input.referenced_pins() {
+        if !context.allowed_refs.contains(&pin) {
+            return Err(RoleRunnerError::UnauthorizedContext {
+                reason: "role input references an artifact outside allowed_refs".into(),
+            });
+        }
+    }
+    Ok(())
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleRequest<I> {
     pub request_key: RequestKey, // idempotency key, reserved before dispatch
@@ -410,6 +552,10 @@ pub enum RoleOutcome<O> {
 }
 #[derive(Debug)]
 pub enum RoleRunnerError {
+    /// Input failed scoped-context containment (`validate_scoped_input`):
+    /// wrong project, or a referenced pin outside `allowed_refs`. Raised
+    /// before dispatch; zero provider calls and zero tool handlers ran.
+    UnauthorizedContext { reason: String },
     /// Tool or context denied by policy. Zero handlers were invoked.
     Denied { tool: Option<String>, reason: String },
     /// Output failed schema or contract checks. Repairable within the cap.
@@ -423,14 +569,25 @@ pub enum RoleRunnerError {
     ReconciliationRequired { request_key: RequestKey },
 }
 pub trait RoleRunner<I, O>: Send + Sync
-where I: Send, O: Send + std::fmt::Debug {
+where I: ScopedRoleInput + Send, O: Send + std::fmt::Debug {
     async fn run_role(
         &self, request: RoleRequest<I>,
     ) -> Result<RoleOutcome<O>, RoleRunnerError>;
 }
 ```
 
-Contract notes. A request to publish directly must invoke zero handlers. The
+Contract notes. Containment is checked before dispatch, not assumed from the
+caller's good behaviour: with a generic `RoleRequest<I>`, any caller-defined
+`I` could otherwise smuggle unauthorized cross-project data past
+`ScopedContext::allowed_refs` inside `input`. So the adapter must, before any
+provider call, run `validate_scoped_input(&request.input, &request.context)`:
+fail closed with `RoleRunnerError::UnauthorizedContext` (zero provider calls,
+zero tool handlers) unless `input.project_id() == context.project_id` and
+every pin in `input.referenced_pins()` appears in `context.allowed_refs`. The
+adapter then resolves referenced content only through those authorized refs
+(for example `ArtifactStore::read` under the context project), never through
+bytes or references the input merely asserts. A request to publish directly
+must invoke zero handlers. The
 adapter enforces the allowlist before dispatch, and the domain permission check
 in `slate-domain` independently rejects any tool outside the run policy. A rate
 limit before output records one authorized fallback profile at most, per run
@@ -744,7 +901,9 @@ waiting for an interactive prompt. No invalid result is ever published.
 | Stale checkpoint writer | `RunStoreError::Conflict` | Reload the run. Retry the transition against the new revision, or stop if inputs moved. |
 | Missing asset, provider unavailable before dispatch | `RenderDiagnosticKind::MissingAsset`, `RoleRunnerError::ProviderUnavailable` | Use only an allowed substitute. Otherwise stop resumably with an actionable reason. |
 | Schema failure, failed preview | `RoleRunnerError::SchemaRejected { repairable: true }` | Repair the smallest invalid part within the configured cap. A repeated failure publishes nothing. |
-| Crash after a paid request | `RoleOutcome::UnknownOutcome`, or an `IntentRecorded` attempt with no outcome | Reconcile by `RequestKey` or provider job ID. Replay only with verified idempotency. If unknowable, retain the reservation, mark cost unknown, stop resumably. |
+| Crash after a paid request | `RoleOutcome::UnknownOutcome`, `DispatchClaim::OutcomeUnknown`, or an `IntentRecorded` attempt with no outcome | Reconcile by `RequestKey` or provider job ID. Replay only with verified idempotency. If unknowable, retain the reservation, mark cost unknown, stop resumably. Lease expiry alone never authorizes redispatch. |
+| Concurrent delivery or recovery for same `RequestKey` | `DispatchClaim::AlreadyInFlight` or `AlreadyCompleted` | Do not dispatch, do not record a new attempt. The in-flight holder (or the recorded completion) owns the work; wait, reload, or reconcile. |
+| Role input outside scoped context | `RoleRunnerError::UnauthorizedContext` | Fail closed before dispatch. Zero provider calls, zero tool handlers. Fix the workflow input construction; never widen `allowed_refs` to fit the input. |
 | Budget exhausted, tool denied, retries exhausted | `BudgetExceeded`, `Denied`, repeated `SchemaRejected` | Deny the action. Preserve the checkpoint. Return a reason and the next safe operation. |
 | Corrupt or missing output frame | `HashMismatch`, `OutputCorrupt`, domain coverage rejection | Rebuild only the missing or corrupt work. Never rerun unaffected dialogue or frames. |
 | Decoded film disagrees with plan | `EncoderError::VerificationFailed`, `MissingAudioTrack` | Do not publish. Keep the checkpoint before encode. Report expected vs decoded values. |
@@ -755,10 +914,17 @@ Idempotency rules that bind all ports:
    input revision before dispatch. The same work always derives the same key.
 2. `reserve_spend` is idempotent by `RequestKey`. A second reserve with the
    same key returns the existing reservation.
-3. `ArtifactStore::put` is idempotent by content hash.
-4. A role, render, sound, or encode call with an already-succeeded
-   `RequestKey` must not dispatch again. The workflow first loads attempts for
-   the key and reconciles.
+3. `ArtifactStore::put` reuses immutable blob bytes by content hash and
+   records the caller's own `(ProjectId, ContentHash)` grant. Identical
+   bytes from a second project reuse the bytes and gain that project's
+   grant; no project's provenance is overwritten or exposed to another.
+4. Dispatch is claimed atomically per `RequestKey`: `try_claim_dispatch`
+   must return `Acquired` before any role, render, sound, or encode call,
+   on first dispatch and on every recovery. `AlreadyCompleted` or
+   `AlreadyInFlight` means must-not-dispatch; `OutcomeUnknown` (including
+   an expired lease with no outcome) means reconcile by `RequestKey` first.
+   Loading attempts or reserving spend alone is not a claim and must never
+   be treated as permission to dispatch.
 5. Changed inputs produce a new input revision, hence a new `RequestKey`.
    A retry uses the same inputs and the same key. This is how a retry stays a
    retry instead of becoming a second, different job.
@@ -783,14 +949,21 @@ the fast tests. A separate integration test exercises real binaries.
 The first three rows are the offline gate. They must pass in CI with provider
 API keys unset and Blender/FFmpeg absent from `PATH`. The fake adapters assert
 this themselves: they record every call they receive, and a test fails if a
-real adapter type is constructed anywhere in the workflow test binary.
+real adapter type is constructed anywhere in the workflow test binary. This is
+also a wiring rule, not only a test rule: `RunMode::Offline` wires the
+recorded-transcript runner (and recorded or fake media if configured) and must
+never require live model credentials, while `RunMode::LiveCapped` requires live
+provider credentials only because live mode was explicitly enabled. See
+[rust-modules.md](./rust-modules.md) section 8.
 
 ### 11.2 Domain tests (`slate-domain` only)
 
 Pure functions, in-memory values, no fixtures on disk. Minimum cases:
 
 - Frame ranges: `[0,120)` and `[120,240)` tile without gap or overlap. Last
-  frame of `[0,360)` at 24 fps is 359.
+  frame of `[0,360)` at 24 fps is 359. `FrameRange::new(1, 0)` and
+  `FrameRange::new(5, 5)` return `DomainError::InvalidFrameRange`; no invalid
+  range can be constructed, so `len()` cannot underflow.
 - Duration limit: `[0,7200)` at 24 fps passes. `[0,7201)` fails.
 - Continuity rejection: duplicate beat ID, gap, overlap, empty cut, time
   assigned to Chunk 0, unknown speaker. Each returns the domain rejection.
@@ -809,9 +982,9 @@ signature change breaks the fake loudly instead of silently.
 
 | Fake | Implements | Behaviour |
 | -- | -- | -- |
-| `InMemoryRunStore` | `RunStore` | HashMaps behind a mutex. Same CAS semantics: stale `expected_revision` returns `Conflict`. Same idempotent `reserve_spend` by `RequestKey`. |
-| `InMemoryArtifactStore` | `ArtifactStore` | HashMap from hash to bytes plus provenance. `put` hashes with a test-only hashing helper (dev-dependency, never in `slate-domain`). `read` enforces `ReadAuthorization`. No filesystem. |
-| `RecordedRoleRunner<I, O>` | `RoleRunner<I, O>` | Map from `RequestKey` to a scripted outcome: `Validated` output plus usage, a repairable `SchemaRejected`, a rate limit, or `UnknownOutcome`. Captures every `RoleRequest` for containment assertions. |
+| `InMemoryRunStore` | `RunStore` | HashMaps behind a mutex. Same CAS semantics: stale `expected_revision` returns `Conflict`. Same idempotent `reserve_spend` by `RequestKey`. Same atomic `try_claim_dispatch`: a claim map keyed by `RequestKey` lets exactly one caller win `Acquired`; losers get `AlreadyInFlight`, `AlreadyCompleted`, or `OutcomeUnknown` exactly as the SQLite store returns. |
+| `InMemoryArtifactStore` | `ArtifactStore` | Two maps, mirroring production: hash to shared immutable bytes, and `(ProjectId, ContentHash)` to `ArtifactGrant`. `put` hashes with a test-only hashing helper (dev-dependency, never in `slate-domain`), reuses existing bytes, and always records the caller's own grant. `read` and `grant` enforce the caller's grant only. No filesystem. |
+| `RecordedRoleRunner<I, O>` | `RoleRunner<I, O>` | Map from `RequestKey` to a scripted outcome: `Validated` output plus usage, a repairable `SchemaRejected`, a rate limit, or `UnknownOutcome`. Runs `validate_scoped_input` before returning or recording anything, so unauthorized input fails with `UnauthorizedContext` and records no dispatch. Captures every accepted `RoleRequest` for containment assertions. |
 | `FakeRenderer` | `Renderer` | Deterministic bytes per frame index. Scriptable per range: success, `MissingAsset`, `TimedOut`, or a manifest with one corrupt frame. Spawns no process. |
 | `FakeSoundEngine` | `SoundEngine` | Recorded fixture clips. Measured duration comes from the fixture, keyed by speaker, voice revision, and line. Mix returns the planned duration or a scripted silent mix. |
 | `FakeVideoEncoder` | `VideoEncoder` | Records frame order and audio reference. Decoded metadata is derived from the request, or scripted to mismatch (short decode, missing audio) for verification-failure tests. Spawns no process. |
@@ -830,8 +1003,9 @@ production adapters are never constructed.
 
 1. **Two-shot split and join, interrupted shot B.** Shot A completes. The fake
    provider accepts shot B, then the test simulates a crash: the workflow is
-   dropped after `record_attempt` and `reserve_spend`, before any outcome is
-   recorded. Restart loads the checkpoint. Assertions: A is not resubmitted
+   dropped after `try_claim_dispatch`, `record_attempt`, and `reserve_spend`,
+   before any outcome is recorded. Restart loads the checkpoint and reclaims
+   or reconciles the same key. Assertions: A is not resubmitted
    (its fake call count stays 1). B is reconciled by `RequestKey` instead of
    blindly resubmitted. If B cannot be reconciled, the join publishes nothing.
 2. **Unknown paid outcome.** The recorded runner returns `UnknownOutcome` for
@@ -854,7 +1028,14 @@ production adapters are never constructed.
    forbidden marker from another project is present in the test setup but
    absent from `ScopedContext`. Assertions: the marker string appears in
    neither the captured request nor the recorded transcript. A direct publish
-   attempt invokes zero tool handlers.
+   attempt invokes zero tool handlers. **Unauthorized-input variant:** the
+   test builds a role input whose `project_id()` is the other project (or
+   whose `referenced_pins()` includes the forbidden project's artifact ref,
+   absent from `allowed_refs`) and sends it through `RecordedRoleRunner`.
+   Assertions: the runner returns `Err(RoleRunnerError::UnauthorizedContext)`,
+   its provider call count stays 0, no transcript is recorded, and no tool
+   handler runs. This proves containment rejects unauthorized input refs
+   themselves, not only clean requests that happen to omit the marker.
 8. **Cancellation.** The fake tool waits. The test cancels. Assertions: no new
    call and no output appears after cancellation. Stop latency is recorded.
 9. **Measured speech locks the edit.** An overlong line is shortened or
@@ -868,6 +1049,19 @@ production adapters are never constructed.
     360-frame plan. Assertions: 360 frames and an audio track pass. A 7,201
     frame plan is rejected before encode. A scripted short decode fails
     verification and publishes nothing.
+12. **Concurrent deliveries dispatch once.** Two workflow deliveries race the
+    same `RequestKey` with distinct `AttemptId`s and no prior attempt.
+    Assertions: exactly one `try_claim_dispatch` returns `Acquired`; the
+    other returns `AlreadyInFlight`, records no attempt, and never reaches
+    the adapter. The fake provider call count stays 1.
+13. **Concurrent recovery dispatches once.** Worker 1 claims a `RequestKey`,
+    dispatches, then crashes before recording an outcome. Worker 2 (and a
+    simultaneous retry of worker 1's delivery) recovers and claims the same
+    key. Assertions: while the lease is live the claimants get
+    `AlreadyInFlight`; after the lease expires with no outcome they get
+    `OutcomeUnknown` and reconcile instead of dispatching. The provider call
+    count stays 1 throughout, and a redispatch happens only if
+    reconciliation proves the first call never dispatched.
 
 ### 11.5 Contract tests shared by fake and real stores
 
@@ -875,8 +1069,12 @@ The same `RunStore` and `ArtifactStore` test cases run against
 `InMemoryRunStore` in workflow tests and against the SQLite and filesystem
 implementations in `slate-storage` tests. One trait, two implementations, one
 behaviour specification. Cases cover: CAS conflict, idempotent reserve,
-idempotent put, hash verification, cross-project read denial, and checkpoint
-visibility after a simulated restart (drop and reopen the SQLite file).
+atomic dispatch claim (concurrent claimants, exactly one `Acquired`),
+idempotent put, hash verification, cross-project read denial, checkpoint
+visibility after a simulated restart (drop and reopen the SQLite file), and
+the shared-blob case: Project A puts bytes, Project B puts identical bytes
+and reads them back through B's own grant, a project with no grant is denied,
+and neither project's `grant()` ever returns the other project's row.
 
 ### 11.6 Real-binary integration tests (separate, opt-in)
 
