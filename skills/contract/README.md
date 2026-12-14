@@ -10,6 +10,7 @@ All fields below are required unless marked optional:
 
 - `id`: namespaced identifier, such as `slate.creative-director`.
 - `version`: immutable package version verified against SemVer 2.0.0. A published version's contents never change; edits create a new version.
+- Identifiers and versions must be single-line strings with no line terminators.
 - `contract`: integer contract version. Contract 1 packages use `1`; reject unknown versions, including `99`, and reject a package whose version is incompatible with the runtime.
 - `requires`: unique names from the supported capability allowlist below. Omission of a capability does not imply it. Reject unknown, unavailable, or policy-unauthorized capabilities, including `publish`, arbitrary writes, shell access, and tool names.
 - `instructions`: nonempty, plain text describing the creative task. It is data for a compatible runtime to interpret, not code.

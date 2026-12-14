@@ -19,10 +19,16 @@
   "properties": {
     "id": {
       "type": "string",
+      "not": {
+        "pattern": "[\\r\\n\\u2028\\u2029]"
+      },
       "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
     },
     "version": {
       "type": "string",
+      "not": {
+        "pattern": "[\\r\\n\\u2028\\u2029]"
+      },
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
     },
     "contract": {
@@ -33,6 +39,9 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
+        "not": {
+          "pattern": "[\\r\\n\\u2028\\u2029]"
+        },
         "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
       }
     },
@@ -73,6 +82,9 @@
       "type": "object",
       "minProperties": 1,
       "propertyNames": {
+        "not": {
+          "pattern": "[\\r\\n\\u2028\\u2029]"
+        },
         "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
       },
       "additionalProperties": {
@@ -115,6 +127,9 @@
       "properties": {
         "id": {
           "type": "string",
+          "not": {
+            "pattern": "[\\r\\n\\u2028\\u2029]"
+          },
           "pattern": "^[a-z][a-z0-9-]*$"
         },
         "given": {
