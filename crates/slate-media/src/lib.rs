@@ -8,6 +8,7 @@ pub mod audio_mixer;
 pub mod export_verifier;
 pub mod ffmpeg_encoder;
 pub mod process_config;
+pub mod speech_adapter;
 
 use sha2::{Digest, Sha256};
 use slate_domain::*;
@@ -37,6 +38,15 @@ pub use ffmpeg_encoder::{
     DEFAULT_MAX_TOTAL_INPUT_BYTES, DEFAULT_PROBE_TIMEOUT_SECS, MAX_ENCODE_TIMEOUT_SECS,
 };
 pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
+pub use speech_adapter::{
+    build_local_speech_args, recorded_duration_ms, speech_cache_key, CachingSpeechAdapter,
+    LocalCommandSpeechBackend, LocalSpeechConfig, MissingVoicePolicy, RecordedSpeechBackend,
+    SpeechBackend, SpeechLineRequest, SpeechSynthesisJob, SynthesisOutcome, SynthesizedAudio,
+    VoiceProfile, VoiceProfileRegistry, DEFAULT_LOCAL_SPEECH_TIMEOUT_SECS,
+    DEFAULT_MAX_LOCAL_SPEECH_OUTPUT_BYTES, DEFAULT_MAX_SPEECH_CACHE_ENTRIES,
+    DEFAULT_MAX_SYNTHESIZED_BYTES, MAX_LINE_TEXT_BYTES, MAX_SPEECH_CACHE_ENTRIES_LIMIT,
+    MAX_SYNTH_DURATION_SECS, RECORDED_SAMPLE_RATE_HZ, SPEECH_STAGE,
+};
 
 /// Practical ceiling on frames materialized by one offline render call.
 pub const MAX_RENDER_FRAMES: u32 = 7200;
