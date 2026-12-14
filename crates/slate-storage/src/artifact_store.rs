@@ -97,15 +97,19 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-/// Publish a synced temp blob to `dest` without ever overwriting an
-/// existing blob. The primary path is a no-replace hard link. If the hard
-/// link fails with `AlreadyExists`, the temp is removed and the existing
-/// blob is verified. For any other hard-link failure (e.g. a filesystem
-/// without hard links) this fails cleanly instead of doing a racy
-/// `exists()` -> `rename()` over a potentially concurrent destination:
-/// the only success path left is an already-present destination that
-/// verifies identically (read-only, so no overwrite race). When this
-/// call creates `dest`, `blobs/` is synced afterwards.
+/// Publish a synced temp blob to `dest` without ever overwriting a
+/// valid existing blob. The primary path is a no-replace hard link. If
+/// the hard link fails with `AlreadyExists`, the existing blob is
+/// verified first: a valid blob is left untouched and the temp is
+/// removed, while a blob that provably does not match its own content
+/// hash (hash or size mismatch) is corrupt on disk and is healed by
+/// atomically renaming the freshly synced, hash-verified temp over it
+/// and re-verifying. For any other hard-link failure (e.g. a
+/// filesystem without hard links) this fails cleanly instead of doing
+/// a racy `exists()` -> `rename()` over a potentially concurrent
+/// destination: the only success path left is an already-present
+/// destination that verifies identically (read-only, so no overwrite
+/// race). When this call creates `dest`, `blobs/` is synced afterwards.
 fn publish_blob_no_replace(
     tmp: &Path,
     dest: &Path,
@@ -121,8 +125,41 @@ fn publish_blob_no_replace(
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let _ = std::fs::remove_file(tmp);
-            verify_existing_blob(dest, hash, expected_len)
+            match verify_existing_blob(dest, hash, expected_len) {
+                Ok(()) => {
+                    // Valid immutable blob: never overwritten.
+                    let _ = std::fs::remove_file(tmp);
+                    Ok(())
+                }
+                Err(
+                    ArtifactStoreError::HashMismatch { .. }
+                    | ArtifactStoreError::SizeMismatch { .. },
+                ) => {
+                    // The blob at `blobs/<hash>` does not match its own
+                    // content hash, so it is provably corrupt, whereas
+                    // `tmp` is our freshly synced staging file whose
+                    // content just hashed to `hash`. Heal atomically by
+                    // renaming the verified bytes over the corrupt blob.
+                    match std::fs::rename(tmp, dest) {
+                        Ok(()) => {
+                            if let Some(blobs_dir) = dest.parent() {
+                                sync_dir(blobs_dir);
+                            }
+                            verify_existing_blob(dest, hash, expected_len)
+                        }
+                        Err(rename_err) => {
+                            let _ = std::fs::remove_file(tmp);
+                            Err(storage_err(format!(
+                                "healing corrupt blob {hash} failed: {rename_err}"
+                            )))
+                        }
+                    }
+                }
+                Err(verify_err) => {
+                    let _ = std::fs::remove_file(tmp);
+                    Err(verify_err)
+                }
+            }
         }
         Err(e) => {
             // No rename fallback: never replace a destination that a
@@ -722,13 +759,23 @@ impl LocalArtifactStore {
             .map_err(|e| storage_err(format!("computed hash invalid: {e}")))?;
         let dest = self.blob_path(&hash)?;
         if dest.exists() {
-            verify_existing_blob(&dest, &hash, content.len() as u64)?;
-            return Ok(ArtifactRef {
-                hash,
-                size_bytes: content.len() as u64,
-                media_type: media_type.to_string(),
-                producing_stage: producing_stage.clone(),
-            });
+            match verify_existing_blob(&dest, &hash, content.len() as u64) {
+                Ok(()) => {
+                    return Ok(ArtifactRef {
+                        hash,
+                        size_bytes: content.len() as u64,
+                        media_type: media_type.to_string(),
+                        producing_stage: producing_stage.clone(),
+                    });
+                }
+                // Provably corrupt blob at `blobs/<hash>`: fall through
+                // so the staging publish below heals it by rename.
+                Err(
+                    ArtifactStoreError::HashMismatch { .. }
+                    | ArtifactStoreError::SizeMismatch { .. },
+                ) => {}
+                Err(e) => return Err(e),
+            }
         }
         let staging = self.staging_dir();
         std::fs::create_dir_all(&staging).map_err(storage_err)?;
@@ -839,11 +886,23 @@ impl ArtifactStore for LocalArtifactStore {
         let hash = ContentHash::new(sha256_hex(&put.content))
             .map_err(|e| storage_err(format!("computed hash invalid: {e}")))?;
         let dest = self.blob_path(&hash)?;
+        // Never mutate a valid existing blob: verify it still matches
+        // (metadata length first, then bounded read), then reuse. A
+        // blob that provably does not match its own hash is corrupt:
+        // fall through to the staging publish, which heals it by
+        // renaming the freshly verified bytes over it.
+        let mut needs_publish = true;
         if dest.exists() {
-            // Never mutate an existing blob: verify it still matches
-            // (metadata length first, then bounded read), then reuse.
-            verify_existing_blob(&dest, &hash, put.content.len() as u64)?;
-        } else {
+            match verify_existing_blob(&dest, &hash, put.content.len() as u64) {
+                Ok(()) => needs_publish = false,
+                Err(
+                    ArtifactStoreError::HashMismatch { .. }
+                    | ArtifactStoreError::SizeMismatch { .. },
+                ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if needs_publish {
             // Unique per-operation temp file, exclusively created, so
             // concurrent identical puts never share a temp path.
             let mut tmp = PathBuf::new();
@@ -1225,7 +1284,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_rejects_oversized_preexisting_blob_cleanly() {
+    async fn put_heals_oversized_corrupt_blob_with_verified_bytes() {
         let dir = temp_dir("putoversized");
         let store = LocalArtifactStore::new(&dir).unwrap();
         let project = ProjectId::new("proj-1".to_string()).unwrap();
@@ -1245,21 +1304,29 @@ mod tests {
             .unwrap();
         let blob = dir.join("blobs").join(artifact_ref.hash.as_str());
         std::fs::write(&blob, vec![b'x'; 1_000_000]).unwrap();
-        let result = store
+        // Re-putting the exact verified bytes heals the corrupt blob:
+        // the on-disk file no longer matches its own hash, so it is
+        // atomically replaced by the freshly synced staging bytes.
+        let healed = store
             .put(PutArtifact {
-                content,
+                content: content.clone(),
                 media_type: "text/plain".to_string(),
                 grant: NewArtifactGrant {
-                    project_id: project,
+                    project_id: project.clone(),
                     run_id: None,
                     producing_stage: stage,
                 },
             })
-            .await;
-        assert!(
-            matches!(result, Err(ArtifactStoreError::SizeMismatch { .. })),
-            "got: {result:?}"
-        );
+            .await
+            .expect("corrupt blob heals on re-put of verified bytes");
+        assert_eq!(healed.hash, artifact_ref.hash);
+        assert!(store.verify(&healed).await.is_ok());
+        assert_eq!(std::fs::read(&blob).unwrap(), content);
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert_eq!(store.read(&healed, &auth).await.unwrap(), content);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1457,6 +1524,59 @@ mod tests {
             store.read(&artifact_ref, &auth).await.unwrap(),
             b"sweep target"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn valid_blob_untouched_while_corrupt_blob_is_healed_on_reput() {
+        let dir = temp_dir("heal-corrupt");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-heal".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let put = |content: Vec<u8>| PutArtifact {
+            content,
+            media_type: "application/octet-stream".to_string(),
+            grant: NewArtifactGrant {
+                project_id: project.clone(),
+                run_id: None,
+                producing_stage: stage.clone(),
+            },
+        };
+
+        // A valid blob is never overwritten by a re-put of the same bytes.
+        let valid_ref = store.put(put(b"valid bytes".to_vec())).await.unwrap();
+        let valid_blob = dir.join("blobs").join(valid_ref.hash.as_str());
+        let valid_before = std::fs::read(&valid_blob).unwrap();
+        let valid_modified = std::fs::metadata(&valid_blob).unwrap().modified().unwrap();
+        let reput = store.put(put(b"valid bytes".to_vec())).await.unwrap();
+        assert_eq!(reput.hash, valid_ref.hash);
+        assert_eq!(std::fs::read(&valid_blob).unwrap(), valid_before);
+        assert_eq!(
+            std::fs::metadata(&valid_blob).unwrap().modified().unwrap(),
+            valid_modified,
+            "valid blob must be untouched"
+        );
+
+        // A corrupted blob (same length, wrong bytes) is healed when the
+        // exact verified bytes are re-put.
+        let heal_ref = store.put(put(b"heal me please".to_vec())).await.unwrap();
+        let heal_blob = dir.join("blobs").join(heal_ref.hash.as_str());
+        let mut corrupted = std::fs::read(&heal_blob).unwrap();
+        corrupted[0] ^= 0xFF;
+        std::fs::write(&heal_blob, &corrupted).unwrap();
+        assert!(matches!(
+            store.verify(&heal_ref).await,
+            Err(ArtifactStoreError::HashMismatch { .. })
+        ));
+        let healed = store.put(put(b"heal me please".to_vec())).await.unwrap();
+        assert_eq!(healed.hash, heal_ref.hash);
+        assert_eq!(std::fs::read(&heal_blob).unwrap(), b"heal me please");
+        assert!(store.verify(&healed).await.is_ok());
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert_eq!(store.read(&healed, &auth).await.unwrap(), b"heal me please");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

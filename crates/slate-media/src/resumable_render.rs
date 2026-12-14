@@ -40,6 +40,19 @@ pub const FRAME_ARTIFACT_MEDIA_TYPE: &str = "image/png";
 pub const MAX_FRAME_ARTIFACT_BYTES: u64 = 32 * 1024 * 1024;
 /// Longest shot duration in seconds; `end_frame <= fps * MAX_SHOT_SECONDS`.
 pub const MAX_SHOT_SECONDS: u32 = 300;
+/// Practical fps ceiling for one resumable shot render. Together with
+/// [`MAX_RENDER_FRAMES`] this bounds frame-plan allocation before any
+/// per-frame work is planned, so a hostile spec cannot force billions
+/// of plan entries.
+pub const MAX_RENDER_FPS: u32 = 120;
+/// Absolute frame-count ceiling for one shot: 300s at
+/// [`MAX_RENDER_FPS`]. Enforced in [`ShotRenderSpec::validate`] before
+/// `plan_frame_work` allocates its per-frame vector.
+pub const MAX_RENDER_FRAMES: u32 = 36_000;
+/// Ceiling on decompressed PNG scanline data validated for one frame
+/// (64 MiB). Real frames are validated against their exact expected
+/// raw size, which is also capped by this bound.
+pub const MAX_PNG_RAW_SCANLINE_BYTES: usize = 64 * 1024 * 1024;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -182,6 +195,21 @@ impl ShotRenderSpec {
                 self.width, self.height
             )));
         }
+        // Bound plan allocation up front: an extreme fps would otherwise
+        // let `end_frame <= fps * 300` admit billions of frames and
+        // `plan_frame_work` would allocate a plan entry per frame.
+        if self.fps.value() > MAX_RENDER_FPS {
+            return Err(invalid(format!(
+                "fps {} exceeds MAX_RENDER_FPS {MAX_RENDER_FPS}",
+                self.fps.value()
+            )));
+        }
+        if self.frame_range.len() > MAX_RENDER_FRAMES {
+            return Err(invalid(format!(
+                "frame count {} exceeds MAX_RENDER_FRAMES {MAX_RENDER_FRAMES}",
+                self.frame_range.len()
+            )));
+        }
         if u64::from(self.frame_range.end()) > self.fps.max_frames() {
             return Err(invalid(format!(
                 "end_frame {} exceeds fps*300 = {} at {} fps",
@@ -266,9 +294,13 @@ fn crc32_ieee(data: &[u8]) -> u32 {
 
 /// Validate rendered frame bytes as a structurally sound PNG of exactly
 /// `expected_width` x `expected_height`: the 8-byte signature, a leading
-/// `IHDR` chunk (length 13, matching dimensions), valid CRC-32 on every
-/// chunk, no truncated chunks, at least one `IDAT`, and a terminating
-/// `IEND` with no trailing bytes. Returns a reason on any mismatch.
+/// `IHDR` chunk (length 13, matching dimensions and legal
+/// bit-depth/color-type/compression/filter/interlace fields), valid
+/// CRC-32 on every chunk, no truncated chunks, at least one `IDAT`
+/// whose concatenated zlib payload decompresses (bounded) to exactly
+/// `height * (1 + row_bytes)` scanline bytes with legal filter bytes,
+/// and a terminating `IEND` with no trailing bytes. Returns a reason
+/// on any mismatch.
 fn validate_png_bytes(
     bytes: &[u8],
     expected_width: u32,
@@ -282,6 +314,12 @@ fn validate_png_bytes(
     let mut first = true;
     let mut seen_idat = false;
     let mut seen_iend = false;
+    // Concatenated IDAT payload, bounded by the frame-artifact ceiling.
+    let mut idat: Vec<u8> = Vec::new();
+    // `(row_bytes, expected_raw_len)` derived from the validated IHDR:
+    // `expected_raw_len = height * (1 + row_bytes)`, checked and capped
+    // at MAX_PNG_RAW_SCANLINE_BYTES before any decompression runs.
+    let mut ihdr_layout: Option<(usize, usize)> = None;
     while offset < bytes.len() {
         if offset + 8 > bytes.len() {
             return Err("truncated PNG chunk header".to_string());
@@ -337,12 +375,79 @@ fn validate_png_bytes(
                     "PNG dimensions {width}x{height} do not match expected {expected_width}x{expected_height}"
                 ));
             }
+            if width == 0 || height == 0 {
+                return Err("PNG dimensions must be positive".to_string());
+            }
+            let bit_depth = bytes[data_start + 8];
+            let color_type = bytes[data_start + 9];
+            let compression = bytes[data_start + 10];
+            let filter_method = bytes[data_start + 11];
+            let interlace = bytes[data_start + 12];
+            // Legal (bit_depth, color_type) combinations per the PNG
+            // spec; channel counts follow from the color type.
+            let channels: u64 = match color_type {
+                0 => 1,
+                2 => 3,
+                3 => 1,
+                4 => 2,
+                6 => 4,
+                other => return Err(format!("invalid PNG color type {other} in IHDR")),
+            };
+            let legal_bit_depth = match color_type {
+                0 => matches!(bit_depth, 1 | 2 | 4 | 8 | 16),
+                2 | 4 | 6 => matches!(bit_depth, 8 | 16),
+                3 => matches!(bit_depth, 1 | 2 | 4 | 8),
+                _ => false,
+            };
+            if !legal_bit_depth {
+                return Err(format!(
+                    "invalid PNG bit depth {bit_depth} for color type {color_type} in IHDR"
+                ));
+            }
+            if compression != 0 {
+                return Err(format!(
+                    "unsupported PNG compression method {compression} in IHDR"
+                ));
+            }
+            if filter_method != 0 {
+                return Err(format!(
+                    "unsupported PNG filter method {filter_method} in IHDR"
+                ));
+            }
+            if interlace != 0 {
+                return Err(format!(
+                    "unsupported PNG interlace method {interlace} in IHDR (only non-interlaced frames are accepted)"
+                ));
+            }
+            let row_bits = u64::from(width)
+                .checked_mul(channels)
+                .and_then(|b| b.checked_mul(u64::from(bit_depth)))
+                .ok_or("PNG row size overflow")?;
+            let row_bytes = row_bits.checked_add(7).ok_or("PNG row size overflow")? / 8;
+            let expected_raw = (row_bytes + 1)
+                .checked_mul(u64::from(height))
+                .ok_or("PNG scanline size overflow")?;
+            if expected_raw > MAX_PNG_RAW_SCANLINE_BYTES as u64 {
+                return Err(format!(
+                    "PNG scanline data {expected_raw} bytes exceeds limit {MAX_PNG_RAW_SCANLINE_BYTES}"
+                ));
+            }
+            ihdr_layout = Some((row_bytes as usize, expected_raw as usize));
         } else if chunk_type == b"IHDR" {
             return Err("duplicate IHDR PNG chunk".to_string());
         }
         first = false;
         if chunk_type == b"IDAT" {
             seen_idat = true;
+            let payload = &bytes[data_start..data_end];
+            let total = idat
+                .len()
+                .checked_add(payload.len())
+                .ok_or("IDAT size overflow")?;
+            if total as u64 > MAX_FRAME_ARTIFACT_BYTES {
+                return Err("PNG IDAT data exceeds the frame artifact ceiling".to_string());
+            }
+            idat.extend_from_slice(payload);
         }
         offset = crc_end;
         if chunk_type == b"IEND" {
@@ -362,8 +467,26 @@ fn validate_png_bytes(
     if offset != bytes.len() {
         return Err("trailing bytes after IEND PNG chunk".to_string());
     }
-    if !seen_idat {
-        return Err("PNG has no IDAT chunk".to_string());
+    if !seen_idat || idat.is_empty() {
+        return Err("PNG has no IDAT chunk data".to_string());
+    }
+    let (row_bytes, expected_raw_len) = ihdr_layout.ok_or("PNG missing validated IHDR layout")?;
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, expected_raw_len)
+        .map_err(|e| format!("PNG IDAT zlib decompression failed: {e}"))?;
+    if raw.len() != expected_raw_len {
+        return Err(format!(
+            "PNG scanline data is {} bytes, expected {expected_raw_len}",
+            raw.len()
+        ));
+    }
+    let stride = row_bytes + 1;
+    for row in 0..expected_height as usize {
+        let filter_byte = raw[row * stride];
+        if filter_byte > 4 {
+            return Err(format!(
+                "invalid PNG scanline filter byte {filter_byte} on row {row}"
+            ));
+        }
     }
     Ok(())
 }
@@ -648,13 +771,11 @@ impl FrameRenderLedger {
             }
         }
     }
-    /// Atomically install `sequence` as the published sequence for its
-    /// shot, replacing any earlier publication.
-    pub fn publish(&self, sequence: PublishedShotSequence) {
-        self.lock()
-            .published
-            .insert(sequence.shot_id.clone(), sequence);
-    }
+    // NOTE: there is deliberately no public `publish`. A sequence can
+    // only enter `published` through `publish_if_unchanged`, which the
+    // renderer calls after re-verifying the full frame range against
+    // the exact current fingerprint, so external callers can never
+    // install an unverified or partial shot sequence.
     /// Snapshot the ledger entries for `spec`'s frame range together
     /// with the shot's generation, under one lock acquisition. Pair with
     /// [`Self::publish_if_unchanged`]: if any entry changes while the
@@ -1105,5 +1226,136 @@ impl<S: ArtifactStore> ResumableShotRenderer<S> {
             reused_frames,
             published,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(chunk_type);
+        out.extend_from_slice(data);
+        let mut crc_data = Vec::with_capacity(4 + data.len());
+        crc_data.extend_from_slice(chunk_type);
+        crc_data.extend_from_slice(data);
+        out.extend_from_slice(&crc32_ieee(&crc_data).to_be_bytes());
+    }
+
+    /// Real PNG for `width`x`height` (color type 2, bit depth 8):
+    /// every scanline is filter byte 0 followed by zero pixel bytes,
+    /// zlib-compressed into IDAT. `ihdr_tail` overrides the five IHDR
+    /// bytes after width/height; `filter` overrides scanline filters.
+    fn real_png(
+        width: u32,
+        height: u32,
+        ihdr_tail: [u8; 5],
+        idat_payload: Option<Vec<u8>>,
+        filter: u8,
+    ) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&ihdr_tail);
+        chunk(&mut out, b"IHDR", &ihdr);
+        let row_bytes = (width as usize) * 3;
+        let mut raw = Vec::with_capacity((row_bytes + 1) * height as usize);
+        for _ in 0..height {
+            raw.push(filter);
+            raw.extend_from_slice(&vec![0u8; row_bytes]);
+        }
+        let idat =
+            idat_payload.unwrap_or_else(|| miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+        chunk(&mut out, b"IDAT", &idat);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn validate_png_accepts_real_zlib_fixture() {
+        let png = real_png(8, 8, [8, 2, 0, 0, 0], None, 0);
+        assert_eq!(validate_png_bytes(&png, 8, 8), Ok(()));
+        // Wrong expected dimensions still reject.
+        assert!(validate_png_bytes(&png, 16, 8).is_err());
+    }
+
+    #[test]
+    fn validate_png_rejects_invalid_ihdr_fields() {
+        // bit_depth 0, illegal combo (16-bit indexed), compression 1,
+        // filter method 1, unknown interlace 2: all rejected.
+        for tail in [
+            [0, 2, 0, 0, 0],
+            [16, 3, 0, 0, 0],
+            [8, 2, 1, 0, 0],
+            [8, 2, 0, 1, 0],
+            [8, 2, 0, 0, 2],
+            [8, 5, 0, 0, 0],
+        ] {
+            let png = real_png(8, 8, tail, None, 0);
+            assert!(
+                validate_png_bytes(&png, 8, 8).is_err(),
+                "IHDR tail {tail:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_png_rejects_bogus_empty_and_short_idat() {
+        // Non-zlib garbage IDAT.
+        let bogus = real_png(8, 8, [8, 2, 0, 0, 0], Some(b"not zlib".to_vec()), 0);
+        assert!(validate_png_bytes(&bogus, 8, 8).is_err());
+        // Empty IDAT payload.
+        let empty = real_png(8, 8, [8, 2, 0, 0, 0], Some(Vec::new()), 0);
+        assert!(validate_png_bytes(&empty, 8, 8).is_err());
+        // Valid zlib but truncated scanlines (half the raw data).
+        let mut raw = vec![0u8; (1 + 24) * 4];
+        for row in 0..4 {
+            raw[row * 25] = 0;
+        }
+        let short = real_png(
+            8,
+            8,
+            [8, 2, 0, 0, 0],
+            Some(miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)),
+            0,
+        );
+        assert!(validate_png_bytes(&short, 8, 8).is_err());
+        // Illegal scanline filter byte 5.
+        let bad_filter = real_png(8, 8, [8, 2, 0, 0, 0], None, 5);
+        assert!(validate_png_bytes(&bad_filter, 8, 8).is_err());
+    }
+
+    #[test]
+    fn extreme_fps_and_frame_counts_are_rejected_by_validate() {
+        let scene = ContentHash::new(sha256_hex(b"scene")).unwrap();
+        let base = |fps: u32, end: u32| ShotRenderSpec {
+            shot_id: "shot-x".to_string(),
+            frame_range: FrameRange::new(0, end).unwrap(),
+            shot_revision: Revision::new(1),
+            renderer_profile_id: "profile-v1".to_string(),
+            width: 16,
+            height: 16,
+            fps: Fps::new(fps).unwrap(),
+            scene_input_hash: scene.clone(),
+        };
+        // One million fps for a single second still exceeds the ceiling,
+        // before any frame plan could be allocated.
+        assert!(matches!(
+            base(1_000_000, 1_000_000).validate(),
+            Err(ResumableRenderError::InvalidSpec { .. })
+        ));
+        assert!(matches!(
+            base(121, 121).validate(),
+            Err(ResumableRenderError::InvalidSpec { .. })
+        ));
+        // Absolute frame ceiling: 36_001 frames at a legal fps.
+        assert!(matches!(
+            base(120, 36_001).validate(),
+            Err(ResumableRenderError::InvalidSpec { .. })
+        ));
+        assert!(base(120, 36_000).validate().is_ok());
+        assert!(base(24, 120).validate().is_ok());
     }
 }

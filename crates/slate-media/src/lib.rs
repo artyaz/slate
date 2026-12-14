@@ -53,7 +53,7 @@ pub use resumable_render::{
     FrameRenderError, FrameRenderLedger, FrameWorkPlan, PlannedFrame, PublishedShotSequence,
     ResumableRenderError, ResumableShotRenderer, ShotRenderOutcome, ShotRenderSpec,
     ShotRenderState, FRAME_ARTIFACT_MEDIA_TYPE, FRAME_RENDER_STAGE, MAX_FRAME_ARTIFACT_BYTES,
-    MAX_SHOT_SECONDS,
+    MAX_PNG_RAW_SCANLINE_BYTES, MAX_RENDER_FPS, MAX_SHOT_SECONDS,
 };
 pub use speech_adapter::{
     build_local_speech_args, recorded_duration_ms, speech_cache_key, CachingSpeechAdapter,

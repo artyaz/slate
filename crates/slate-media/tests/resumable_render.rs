@@ -97,9 +97,22 @@ fn png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
 }
 
 /// Minimal structurally valid PNG for `width` x `height`: signature,
-/// `IHDR`, a `tEXt` chunk carrying `label` (so each render's bytes stay
-/// distinct), an `IDAT`, and `IEND`, all with valid CRCs.
+/// `IHDR` (color type 2, bit depth 8), a `tEXt` chunk carrying `label`
+/// (so each render's bytes stay distinct), an `IDAT` holding real
+/// zlib-compressed scanlines (filter byte 0 plus zero pixels per row),
+/// and `IEND`, all with valid CRCs.
 fn minimal_png(width: u32, height: u32, label: &str) -> Vec<u8> {
+    png_with_idat_payload(width, height, label, None)
+}
+
+/// PNG as above, but with `idat_payload` used verbatim as the IDAT
+/// data (`None` compresses the real scanlines). For rejection tests.
+fn png_with_idat_payload(
+    width: u32,
+    height: u32,
+    label: &str,
+    idat_payload: Option<Vec<u8>>,
+) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
@@ -109,11 +122,16 @@ fn minimal_png(width: u32, height: u32, label: &str) -> Vec<u8> {
     let mut text = b"Comment\0".to_vec();
     text.extend_from_slice(label.as_bytes());
     png_chunk(&mut out, b"tEXt", &text);
-    png_chunk(
-        &mut out,
-        b"IDAT",
-        &[0x78, 0x9C, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01],
-    );
+    let idat = idat_payload.unwrap_or_else(|| {
+        let row_bytes = (width as usize) * 3;
+        let mut raw = Vec::with_capacity((row_bytes + 1) * height as usize);
+        for _ in 0..height {
+            raw.push(0u8);
+            raw.extend_from_slice(&vec![0u8; row_bytes]);
+        }
+        miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)
+    });
+    png_chunk(&mut out, b"IDAT", &idat);
     png_chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -188,6 +206,25 @@ impl FrameRangeRenderer for CountingRenderer {
             spec.width,
             spec.height,
             &format!("frame:{}:{}:gen{gen}", spec.shot_id, frame_index),
+        ))
+    }
+}
+
+/// Strictly deterministic renderer: frame N always produces
+/// byte-for-byte identical PNG output on every render, so a repaired
+/// corrupt blob hashes to exactly the original content hash.
+struct DeterministicRenderer;
+#[allow(async_fn_in_trait)]
+impl FrameRangeRenderer for DeterministicRenderer {
+    async fn render_frame(
+        &self,
+        spec: &ShotRenderSpec,
+        frame_index: u32,
+    ) -> Result<Vec<u8>, FrameRenderError> {
+        Ok(minimal_png(
+            spec.width,
+            spec.height,
+            &format!("frame:{}:{frame_index}", spec.shot_id),
         ))
     }
 }
@@ -966,6 +1003,19 @@ async fn non_png_and_wrong_dimension_frames_rejected_before_storage() {
         ("not-an-image", b"not an image".to_vec()),
         ("truncated", truncated),
         ("wrong-dimensions", minimal_png(8, 8, "tiny")),
+        (
+            "bogus-idat",
+            png_with_idat_payload(
+                small.width,
+                small.height,
+                "bogus",
+                Some(b"not zlib".to_vec()),
+            ),
+        ),
+        (
+            "empty-idat",
+            png_with_idat_payload(small.width, small.height, "empty", Some(Vec::new())),
+        ),
     ];
     for (tag, bytes) in cases {
         let (store, store_root) = test_store(tag);
@@ -1006,4 +1056,121 @@ async fn non_png_and_wrong_dimension_frames_rejected_before_storage() {
         );
         let _ = std::fs::remove_dir_all(store_root.parent().unwrap());
     }
+}
+
+/// With a strictly deterministic renderer, a corrupt frame blob is
+/// healed on resume: re-rendering frame 150 produces byte-identical
+/// output, the store replaces the corrupt blob under the same content
+/// hash, and the full shot publishes with the exact original hashes.
+#[tokio::test]
+async fn deterministic_corrupt_frame_heals_and_publishes_original_hashes() {
+    let (store, store_root) = test_store("deterministic-heal");
+    let project_id = project("proj-det-heal");
+    let renderer =
+        ResumableShotRenderer::with_fresh_ledger(store.clone(), project_id.clone(), None);
+    let auth = auth(&project_id);
+    let det = spec("shot-det", 0, 180, 1, "profile-v1", "scene-det");
+    let out = renderer
+        .render_shot(
+            &det,
+            &DeterministicRenderer,
+            &auth,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("deterministic initial render");
+    assert_eq!(out.rendered_count(), 180);
+    let original_hashes: Vec<ContentHash> = out
+        .published
+        .frames
+        .iter()
+        .map(|f| f.artifact_ref.hash.clone())
+        .collect();
+    let frame150_ref = entry_for(renderer.ledger(), "shot-det", 150)
+        .artifact_ref
+        .clone();
+    let original_150 = frame150_ref.hash.clone();
+
+    corrupt_blob(&store_root, &frame150_ref);
+    assert!(store.verify(&frame150_ref).await.is_err());
+
+    let resumed = renderer
+        .render_shot(
+            &det,
+            &DeterministicRenderer,
+            &auth,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("deterministic resume heals frame 150");
+    assert_eq!(resumed.rendered_frames, vec![150]);
+    assert_eq!(resumed.reused_count(), 179);
+    // Healed in place: same content hash, blob verifies again.
+    let healed_ref = entry_for(renderer.ledger(), "shot-det", 150)
+        .artifact_ref
+        .clone();
+    assert_eq!(healed_ref.hash, original_150);
+    assert!(store.verify(&healed_ref).await.is_ok());
+    assert_eq!(
+        std::fs::read(blob_path(&store_root, &healed_ref)).unwrap(),
+        minimal_png(det.width, det.height, "frame:shot-det:150")
+    );
+    // The full sequence publishes with the exact original content hashes.
+    let resumed_hashes: Vec<ContentHash> = resumed
+        .published
+        .frames
+        .iter()
+        .map(|f| f.artifact_ref.hash.clone())
+        .collect();
+    assert_eq!(resumed_hashes, original_hashes);
+    assert_eq!(resumed.published.len(), 180);
+    let _ = std::fs::remove_dir_all(store_root.parent().unwrap());
+}
+
+/// An fps of 1,000,000 is rejected by `validate()` and by
+/// `plan_frame_work()` before any frame-plan allocation happens.
+#[tokio::test]
+async fn extreme_fps_spec_rejected_before_planning() {
+    assert!(matches!(
+        ShotRenderSpec::new(
+            "shot-fps".to_string(),
+            FrameRange::new(0, 10).unwrap(),
+            Revision::new(1),
+            "profile-v1".to_string(),
+            16,
+            16,
+            Fps::new(1_000_000).unwrap(),
+            scene_hash("scene-fps"),
+        ),
+        Err(ResumableRenderError::InvalidSpec { .. })
+    ));
+
+    let (store, store_root) = test_store("fps-ceiling");
+    let project_id = project("proj-fps");
+    let renderer = ResumableShotRenderer::with_fresh_ledger(store, project_id.clone(), None);
+    // Bypass `new` via the public fields so `plan_frame_work` itself is
+    // the gate under test.
+    let hostile = ShotRenderSpec {
+        shot_id: "shot-fps".to_string(),
+        frame_range: FrameRange::new(0, 10).unwrap(),
+        shot_revision: Revision::new(1),
+        renderer_profile_id: "profile-v1".to_string(),
+        width: 16,
+        height: 16,
+        fps: Fps::new(1_000_000).unwrap(),
+        scene_input_hash: scene_hash("scene-fps"),
+    };
+    assert!(matches!(
+        hostile.validate(),
+        Err(ResumableRenderError::InvalidSpec { .. })
+    ));
+    let err = renderer
+        .plan_frame_work(&hostile, &auth(&project_id))
+        .await
+        .expect_err("plan must reject extreme fps");
+    assert!(
+        matches!(err, ResumableRenderError::InvalidSpec { .. }),
+        "expected InvalidSpec, got {err:?}"
+    );
+    let _ = std::fs::remove_dir_all(store_root.parent().unwrap());
 }
