@@ -97,14 +97,17 @@ fn schema_rejected(violations: Vec<String>) -> RoleRunnerError {
     }
 }
 
-/// Token pricing for a configured provider: micros per one million
-/// tokens, converted to minor units with exact ceiling integer
-/// arithmetic, so any non-zero billable token usage at a non-zero price
-/// costs at least one minor unit and never rounds down to 0.
+/// Token pricing for a configured provider: ISO 4217 minor units
+/// (e.g. USD cents, via [`MinorUnits`]) per one million tokens. For
+/// example `$3.00 / 1M tokens` is `300` minor units per 1M tokens, and
+/// `$1.50 / 1M tokens` is `150`. Conversion to a total cost uses exact
+/// ceiling integer arithmetic (see [`Self::cost_minor`]), so any
+/// non-zero billable token usage at a non-zero combined price costs at
+/// least one minor unit and never rounds down to 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenPricing {
-    pub input_micros_per_1m_tokens: u64,
-    pub output_micros_per_1m_tokens: u64,
+    pub input_minor_per_1m_tokens: u64,
+    pub output_minor_per_1m_tokens: u64,
 }
 
 fn ceil_div(numerator: u128, denominator: u128) -> u128 {
@@ -117,30 +120,34 @@ impl TokenPricing {
     /// configured free rate (0).
     pub fn free_offline() -> Self {
         Self {
-            input_micros_per_1m_tokens: 0,
-            output_micros_per_1m_tokens: 0,
+            input_minor_per_1m_tokens: 0,
+            output_minor_per_1m_tokens: 0,
         }
     }
 
     pub fn is_free(&self) -> bool {
-        self.input_micros_per_1m_tokens == 0 && self.output_micros_per_1m_tokens == 0
+        self.input_minor_per_1m_tokens == 0 && self.output_minor_per_1m_tokens == 0
     }
 
-    /// Deterministic cost in minor units:
-    /// `ceil(input_tokens * input_price / 1e6) +
-    ///  ceil(output_tokens * output_price / 1e6)`, saturating at
-    /// `u64::MAX`. One minor unit is 1_000_000 micros, matching the
-    /// per-1M-tokens price basis.
+    /// Deterministic cost in ISO minor units:
+    /// `ceil_div(input_tokens * input_minor_per_1m_tokens +
+    ///  output_tokens * output_minor_per_1m_tokens, 1_000_000)`,
+    /// computed in `u128` (saturating, with the result saturating at
+    /// `u64::MAX`) so the multiplication cannot overflow for any
+    /// realistic token counts. The rates are already minor units per
+    /// 1M tokens, so no further unit conversion is applied: e.g.
+    /// 1,000,000 input tokens at 300 minor units per 1M tokens cost
+    /// exactly `300` minor units ($3.00), and 1,500 input tokens at
+    /// that rate cost `ceil(450_000 / 1_000_000) = 1` minor unit.
     pub fn cost_minor(&self, input_tokens: u64, output_tokens: u64) -> MinorUnits {
-        let input = ceil_div(
-            u128::from(input_tokens) * u128::from(self.input_micros_per_1m_tokens),
-            1_000_000,
-        );
-        let output = ceil_div(
-            u128::from(output_tokens) * u128::from(self.output_micros_per_1m_tokens),
-            1_000_000,
-        );
-        MinorUnits::new(u64::try_from(input + output).unwrap_or(u64::MAX))
+        let numerator = u128::from(input_tokens)
+            .saturating_mul(u128::from(self.input_minor_per_1m_tokens))
+            .saturating_add(
+                u128::from(output_tokens)
+                    .saturating_mul(u128::from(self.output_minor_per_1m_tokens)),
+            );
+        let total = ceil_div(numerator, 1_000_000);
+        MinorUnits::new(u64::try_from(total).unwrap_or(u64::MAX))
     }
 }
 
@@ -602,6 +609,26 @@ struct AdkRunOutcome {
     output_tokens: u64,
 }
 
+/// A failed ADK attempt plus the billable token usage reported by the
+/// provider before the failure. Usage is carried alongside the error so
+/// a `SchemaRejected` attempt's tokens still count toward the run's
+/// cumulative usage and cost when the repair loop continues.
+struct AdkRunFailure {
+    error: RoleRunnerError,
+    input_tokens: u64,
+    output_tokens: u64,
+}
+
+impl AdkRunFailure {
+    fn new(error: RoleRunnerError, input_tokens: u64, output_tokens: u64) -> Self {
+        Self {
+            error,
+            input_tokens,
+            output_tokens,
+        }
+    }
+}
+
 /// Production [`RoleRunner`] backed by ADK-Rust 3.0.0 (`LlmAgentBuilder` +
 /// `Runner` + `InMemorySessionService` + `DeclarativePolicy`).
 ///
@@ -857,14 +884,24 @@ where
         session_id: &str,
         prompt: String,
         token: &CancellationToken,
-    ) -> Result<AdkRunOutcome, RoleRunnerError> {
+    ) -> Result<AdkRunOutcome, AdkRunFailure> {
         if token.is_cancelled() {
-            return Err(RoleRunnerError::Cancelled);
+            return Err(AdkRunFailure::new(RoleRunnerError::Cancelled, 0, 0));
         }
-        let user = UserId::try_from(USER_ID)
-            .map_err(|e| provider_unavailable(false, format!("invalid runner user id: {e}")))?;
-        let session = adk_core::SessionId::try_from(session_id)
-            .map_err(|e| provider_unavailable(false, format!("invalid session id: {e}")))?;
+        let user = UserId::try_from(USER_ID).map_err(|e| {
+            AdkRunFailure::new(
+                provider_unavailable(false, format!("invalid runner user id: {e}")),
+                0,
+                0,
+            )
+        })?;
+        let session = adk_core::SessionId::try_from(session_id).map_err(|e| {
+            AdkRunFailure::new(
+                provider_unavailable(false, format!("invalid session id: {e}")),
+                0,
+                0,
+            )
+        })?;
         let content = Content {
             role: "user".to_string(),
             parts: vec![Part::Text { text: prompt }],
@@ -872,7 +909,7 @@ where
         let mut stream = runner
             .run(user, session, content)
             .await
-            .map_err(map_adk_error)?;
+            .map_err(|e| AdkRunFailure::new(map_adk_error(e), 0, 0))?;
         let mut outcome = AdkRunOutcome {
             final_text: None,
             input_tokens: 0,
@@ -886,7 +923,11 @@ where
                     // Cooperative cancellation: tell ADK to interrupt the
                     // in-flight run (blocked tool/model call included).
                     runner.interrupt(session_id);
-                    return Err(RoleRunnerError::Cancelled);
+                    return Err(AdkRunFailure::new(
+                        RoleRunnerError::Cancelled,
+                        outcome.input_tokens,
+                        outcome.output_tokens,
+                    ));
                 }
                 item = stream.next() => {
                     match item {
@@ -907,10 +948,22 @@ where
                             }
                         }
                         Some(Err(error)) => {
+                            // Carry the usage accumulated from events
+                            // before this failure: a schema rejection
+                            // after a billable provider call must not
+                            // lose that call's tokens.
                             if token.is_cancelled() {
-                                return Err(RoleRunnerError::Cancelled);
+                                return Err(AdkRunFailure::new(
+                                    RoleRunnerError::Cancelled,
+                                    outcome.input_tokens,
+                                    outcome.output_tokens,
+                                ));
                             }
-                            return Err(map_adk_error(error));
+                            return Err(AdkRunFailure::new(
+                                map_adk_error(error),
+                                outcome.input_tokens,
+                                outcome.output_tokens,
+                            ));
                         }
                     }
                 }
@@ -959,6 +1012,33 @@ where
                     "configured provider credential env var is not set".to_string(),
                 ));
             }
+        }
+        // 3b. Bind the injected provider to the configured model: the
+        //     `Arc<dyn Llm>` handed to the ADK builder must actually be
+        //     the model the profile/config names. `validate_against`
+        //     already ties `config.model` to `request.model_profile.model`
+        //     when a config is present, so checking the configured model
+        //     (falling back to the request profile model without one)
+        //     fails closed before any dispatch if a mismatched `Llm`
+        //     would otherwise execute — and be priced — under another
+        //     model's name.
+        let expected_model = self
+            .provider_config
+            .as_ref()
+            .map(|config| config.model.as_str())
+            .unwrap_or(request.model_profile.model.as_str());
+        if self.llm.name() != expected_model {
+            return Err(RoleRunnerError::Denied {
+                tool: None,
+                reason: format!(
+                    "injected Llm model {:?} does not match configured model {:?} \
+                     (request profile model {:?}); refusing to dispatch under a mismatched \
+                     model profile",
+                    self.llm.name(),
+                    expected_model,
+                    request.model_profile.model
+                ),
+            });
         }
         // 4. Pinned skill: exact-pin resolve + contract/capability
         //    validation. `publish` (and any unsupported capability) is
@@ -1046,17 +1126,29 @@ where
                 .await
             {
                 Ok(outcome) => outcome,
-                Err(RoleRunnerError::SchemaRejected { violations, .. }) => {
+                Err(AdkRunFailure {
+                    error: RoleRunnerError::SchemaRejected { violations, .. },
+                    input_tokens: rejected_input_tokens,
+                    output_tokens: rejected_output_tokens,
+                }) => {
+                    // The rejected provider call was still billable:
+                    // fold its reported usage into the cumulative
+                    // totals BEFORE the repair attempt, so final
+                    // `usage` and `cost.amount_minor` include every
+                    // call in the repair loop.
+                    total_input_tokens = total_input_tokens.saturating_add(rejected_input_tokens);
+                    total_output_tokens =
+                        total_output_tokens.saturating_add(rejected_output_tokens);
                     last_violations = violations;
                     if attempt < self.max_repair_attempts {
                         continue;
                     }
                     return Err(schema_rejected(last_violations));
                 }
-                Err(error) => return Err(error),
+                Err(failure) => return Err(failure.error),
             };
-            total_input_tokens += outcome.input_tokens;
-            total_output_tokens += outcome.output_tokens;
+            total_input_tokens = total_input_tokens.saturating_add(outcome.input_tokens);
+            total_output_tokens = total_output_tokens.saturating_add(outcome.output_tokens);
 
             let Some(final_text) = outcome.final_text else {
                 last_violations = vec!["model returned no text output".to_string()];
@@ -2270,16 +2362,33 @@ mod tests {
 
     #[test]
     fn token_pricing_ceilings_and_free_offline() {
+        // Rates are ISO minor units (USD cents) per 1M tokens:
+        // $3.00/1M input = 300, $1.50/1M output = 150.
         let paid = TokenPricing {
-            input_micros_per_1m_tokens: 1_500_000,
-            output_micros_per_1m_tokens: 1_000_000,
+            input_minor_per_1m_tokens: 300,
+            output_minor_per_1m_tokens: 150,
         };
-        // ceil(3 * 1.5) = 5 input minor; ceil(1 * 1.0) = 1 output minor.
-        assert_eq!(paid.cost_minor(3, 1).value(), 6);
+        // Exact USD cents conversion at the 1M-token basis.
+        assert_eq!(paid.cost_minor(1_000_000, 0).value(), 300);
+        assert_eq!(paid.cost_minor(0, 1_000_000).value(), 150);
+        assert_eq!(paid.cost_minor(1_000_000, 1_000_000).value(), 450);
+        // Single ceiling over the combined numerator:
+        // ceil(1_500 * 300 / 1_000_000) = ceil(450_000 / 1_000_000) = 1.
+        assert_eq!(paid.cost_minor(1_500, 0).value(), 1);
+        // ceil((1_000 * 300 + 1_000 * 150) / 1_000_000) = ceil(0.45) = 1
+        // (one combined ceiling, not one ceiling per component).
+        assert_eq!(paid.cost_minor(1_000, 1_000).value(), 1);
         // Any non-zero billable usage at a positive price never rounds to 0.
-        assert_eq!(paid.cost_minor(1, 0).value(), 2);
+        assert_eq!(paid.cost_minor(1, 0).value(), 1);
         assert_eq!(paid.cost_minor(0, 1).value(), 1);
         assert_eq!(paid.cost_minor(0, 0).value(), 0);
+        // Extreme counts saturate at u64::MAX instead of overflowing
+        // (u128 intermediate, saturating arithmetic).
+        let extreme = TokenPricing {
+            input_minor_per_1m_tokens: u64::MAX,
+            output_minor_per_1m_tokens: u64::MAX,
+        };
+        assert_eq!(extreme.cost_minor(u64::MAX, u64::MAX).value(), u64::MAX);
         assert_eq!(
             TokenPricing::free_offline()
                 .cost_minor(1_000_000, 1_000_000)
@@ -2287,6 +2396,7 @@ mod tests {
             0
         );
         assert!(TokenPricing::free_offline().is_free());
+        assert!(!paid.is_free());
     }
 
     #[test]
@@ -2310,9 +2420,10 @@ mod tests {
                 output_tokens: 500,
             }],
         ));
+        // $1.00/1M input = 100 minor; $2.00/1M output = 200 minor.
         let pricing = TokenPricing {
-            input_micros_per_1m_tokens: 1_000_000,
-            output_micros_per_1m_tokens: 2_000_000,
+            input_minor_per_1m_tokens: 100,
+            output_minor_per_1m_tokens: 200,
         };
         let runner = AdkRoleRunner::new(
             fixture.store.clone(),
@@ -2339,9 +2450,106 @@ mod tests {
         assert_eq!(output, valid_output());
         assert_eq!(usage.input_tokens, 1500);
         assert_eq!(usage.output_tokens, 500);
-        // ceil(1500 * 1.0) + ceil(500 * 2.0) = 2500 minor, never silent 0.
-        assert_eq!(usage.cost.amount_minor.value(), 2500);
+        // ceil((1500 * 100 + 500 * 200) / 1_000_000) = ceil(0.25) = 1 cent:
+        // exact minor-unit conversion, never a silent 0 for paid usage.
+        assert_eq!(usage.cost.amount_minor.value(), 1);
         assert_eq!(usage.cost.amount_minor, pricing.cost_minor(1500, 500));
+    }
+
+    #[tokio::test]
+    async fn injected_llm_model_mismatch_is_denied_before_dispatch() {
+        let fixture = setup(RunLifecycle::Active, vec!["project.read".to_string()]).await;
+        // The injected provider names a different model than the
+        // configured profile ("recorded-model"): it must not execute
+        // (or be priced) under the configured model's profile.
+        let llm = Arc::new(RecordedLlm::new(
+            "other-model",
+            vec![RecordedTurn::Text(valid_json())],
+        ));
+        let calls = llm.call_counter();
+        let runner = adk_runner(&fixture, llm);
+        let puts_before = fixture.artifacts.put_count();
+        let request = make_request(
+            &fixture,
+            vec!["read_chute".to_string()],
+            CancellationToken::new(),
+        );
+        let err = runner.run_role(request).await.unwrap_err();
+        assert!(
+            matches!(&err, RoleRunnerError::Denied { reason, .. }
+                if reason.contains("does not match") && reason.contains("other-model")),
+            "expected Denied naming the injected-model mismatch, got {err:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "no provider call");
+        assert_eq!(fixture.artifacts.put_count(), puts_before);
+    }
+
+    #[tokio::test]
+    async fn schema_rejected_usage_counts_toward_cumulative_usage_and_cost() {
+        let fixture = setup(RunLifecycle::Active, vec!["project.read".to_string()]).await;
+        let llm = Arc::new(RecordedLlm::new(
+            "recorded-model",
+            vec![
+                // 1) Schema-malformed (missing fields) WITH billable
+                // usage: ADK rejects it, consuming the repair budget.
+                RecordedTurn::TextWithUsage {
+                    text: "{\"title\":\"The Last Drop\"}".to_string(),
+                    input_tokens: 1_000_000,
+                    output_tokens: 1_000_000,
+                },
+                // 2) Repair: schema-valid output with its own usage.
+                RecordedTurn::TextWithUsage {
+                    text: valid_json(),
+                    input_tokens: 500_000,
+                    output_tokens: 500_000,
+                },
+            ],
+        ));
+        let calls = llm.call_counter();
+        // $3.00/1M input = 300 minor; $1.50/1M output = 150 minor.
+        let pricing = TokenPricing {
+            input_minor_per_1m_tokens: 300,
+            output_minor_per_1m_tokens: 150,
+        };
+        let runner = AdkRoleRunner::new(
+            fixture.store.clone(),
+            fixture.artifacts.clone(),
+            fixture.skills.clone(),
+            llm as Arc<dyn Llm>,
+        )
+        .with_validator(validate_test_output)
+        .with_allowed_tools(vec!["read_chute".to_string()])
+        .with_provider_config(
+            ConfiguredProviderConfig::new("smoke-profile", "recorded", "recorded-model")
+                .with_endpoint("https://provider.example.com/v1")
+                .with_pricing(pricing),
+        );
+        let request = make_request(
+            &fixture,
+            vec!["read_chute".to_string()],
+            CancellationToken::new(),
+        );
+        let outcome = runner.run_role(request).await.unwrap();
+        let RoleOutcome::Validated { output, usage, .. } = outcome else {
+            panic!("expected Validated after one schema repair");
+        };
+        assert_eq!(output, valid_output());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "rejected call + repair call"
+        );
+        // Both billable calls count: 1_000_000 + 500_000 on each side.
+        assert_eq!(usage.input_tokens, 1_500_000);
+        assert_eq!(usage.output_tokens, 1_500_000);
+        // ceil((1_500_000 * 300 + 1_500_000 * 150) / 1_000_000) = 675
+        // minor ($6.75) — the rejected attempt's 450 minor included, not
+        // just the repair call's 225.
+        assert_eq!(usage.cost.amount_minor.value(), 675);
+        assert_eq!(
+            usage.cost.amount_minor,
+            pricing.cost_minor(1_500_000, 1_500_000)
+        );
     }
 
     #[tokio::test]
