@@ -2,10 +2,10 @@
   "rubricVersion": "1.0.0",
   "package": "slate.environment-designer@1.0.0",
   "hardFailChecks": [
-    {"id": "chunk-zero-timed", "condition": "Chunk 0 is not untimed with zero durationFrames and screenTimeFrames, or it carries a frame range or displayed action.", "result": "reject"},
+    {"id": "chunk-zero-timed", "condition": "Reject if Chunk 0 chunkId is anything other than exactly \"chunk:0\", timing is not untimed, durationFrames or screenTimeFrames is anything other than numeric 0, frameRange is anything other than null, or displayed action is present.", "result": "reject"},
     {"id": "canon-conflict", "condition": "An environment fact contradicts a pinned location, asset, camera, lighting, or action-direction canon fact, or a reference is unresolved.", "result": "reject"},
     {"id": "contradictory-lighting", "condition": "Angles of the same continuous moment reverse the key direction or materially change Kelvin temperature, fill ratio, rim direction, or shadow regime without an explicit justified time-of-day or practical-light transition.", "result": "reject"},
-    {"id": "blocked-primary-action", "condition": "An opaque set or foreground volume intersects a permitted camera's sightline segment to a primary-action anchor, clips its 9:16 frame, collides with its clearance volume, or blocks its physical action path.", "result": "reject"},
+    {"id": "blocked-primary-action", "condition": "Reject if any primary-action anchor lies outside any permitted camera's 9:16 framing frustum or any camera-to-anchor sightline is obstructed; also reject if an opaque set or foreground volume intersects a sightline, collides with a clearance volume, or blocks the physical action path.", "result": "reject"},
     {"id": "geography-discontinuity", "condition": "Camera views alter shared anchor coordinates, reverse pinned left-to-right geography, or cross the declared 180-degree axis without an explicit justified reverse setup.", "result": "reject"},
     {"id": "invalid-spatial-frame", "condition": "The set map omits a bounded volume, meters, handedness, axes, or anchors with exact coordinates, facing, and clearance radius.", "result": "reject"},
     {"id": "unknown-canon-ref", "condition": "canonUsed contains a dangling or unpinned reference.", "result": "reject"}
