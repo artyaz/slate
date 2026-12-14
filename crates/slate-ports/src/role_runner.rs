@@ -166,6 +166,11 @@ pub fn validate_scoped_request(
             reason: "role skill is not authorized in scoped context allowed_skill_refs".into(),
         });
     }
+    if !run_scope.pinned_skill_refs().contains(&request.skill) {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason: "role skill is not pinned on the authoritative run record".into(),
+        });
+    }
     Ok(())
 }
 
@@ -197,6 +202,16 @@ where
         return Err(RoleRunnerError::UnauthorizedContext {
             reason: "role request context project does not match authoritative run scope project"
                 .into(),
+        });
+    }
+    // Authoritative skill pin check (fail closed): the skill must be pinned
+    // on the stored RunRecord AND present in caller context. Caller-supplied
+    // allowed_skill_refs alone is never sufficient.
+    if !record.pinned_skill_refs().contains(&request.skill)
+        || !request.context.allowed_skill_refs.contains(&request.skill)
+    {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason: "role skill is not pinned on the authoritative run record".into(),
         });
     }
     let run_scope = RunScope::from_loaded_record(&record);

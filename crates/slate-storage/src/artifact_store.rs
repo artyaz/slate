@@ -63,18 +63,50 @@ impl LocalArtifactStore {
         let blobs = root.join("blobs");
         std::fs::create_dir_all(&blobs).map_err(storage_err)?;
         let mut grants = HashMap::new();
-        let grant_path = root.join("grants.tsv");
-        if grant_path.exists() {
-            let text = std::fs::read_to_string(&grant_path).map_err(storage_err)?;
-            for line in text.lines() {
-                // Any malformed row is a hard error: never silently accept
-                // a forged/corrupt grant record.
-                let grant = parse_grant_line(line)?;
-                let key = (
-                    grant.project_id.as_str().to_string(),
-                    grant.hash.as_str().to_string(),
-                );
-                grants.insert(key, grant);
+        // Per-grant atomic files: grants/<project_hex>/<hash>.grant
+        // Leftover `.tmp-*` files from a crashed write are ignored.
+        let grants_dir = root.join("grants");
+        if grants_dir.exists() {
+            for proj_entry in std::fs::read_dir(&grants_dir).map_err(storage_err)? {
+                let proj_entry = proj_entry.map_err(storage_err)?;
+                let proj_path = proj_entry.path();
+                if !proj_path.is_dir() {
+                    continue;
+                }
+                for entry in std::fs::read_dir(&proj_path).map_err(storage_err)? {
+                    let entry = entry.map_err(storage_err)?;
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if name_str.starts_with(".tmp-") {
+                        continue;
+                    }
+                    if !name_str.ends_with(".grant") {
+                        continue;
+                    }
+                    let text = std::fs::read_to_string(entry.path()).map_err(storage_err)?;
+                    let line = text.trim_end_matches(['\n', '\r']);
+                    if line.is_empty() {
+                        return Err(storage_err("malformed grant file: empty"));
+                    }
+                    // Any malformed complete grant file is a hard error:
+                    // never silently accept a forged/corrupt grant record.
+                    let grant = parse_grant_line(line)?;
+                    // File location must match its content.
+                    let expected_name = format!("{}.grant", grant.hash.as_str());
+                    if name_str != expected_name
+                        || proj_path.file_name().and_then(|n| n.to_str())
+                            != Some(to_hex(grant.project_id.as_str().as_bytes()).as_str())
+                    {
+                        return Err(storage_err(
+                            "malformed grant file: location does not match content",
+                        ));
+                    }
+                    let key = (
+                        grant.project_id.as_str().to_string(),
+                        grant.hash.as_str().to_string(),
+                    );
+                    grants.insert(key, grant);
+                }
             }
         }
         Ok(Self {
@@ -128,13 +160,61 @@ impl LocalArtifactStore {
             enc(grant.producing_stage.as_str())
         );
         {
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.root().join("grants.tsv"))
-                .map_err(storage_err)?;
-            file.write_all(line.as_bytes()).map_err(storage_err)?;
-            file.sync_all().map_err(storage_err)?;
+            // Atomic per-grant file: unique exclusive temp -> write ->
+            // fsync -> rename. A crash before rename leaves only a
+            // `.tmp-*` leftover (ignored on open), never a torn grant.
+            let proj_hex = to_hex(grant.project_id.as_str().as_bytes());
+            let dir = self.root().join("grants").join(&proj_hex);
+            std::fs::create_dir_all(&dir).map_err(storage_err)?;
+            let dest = dir.join(format!("{}.grant", grant.hash.as_str()));
+            if dest.exists() {
+                map.insert(key, grant.clone());
+                return Ok(());
+            }
+            let mut tmp_path = PathBuf::new();
+            let mut file_opt: Option<std::fs::File> = None;
+            for _ in 0..64 {
+                let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+                let candidate = dir.join(format!(
+                    ".tmp-{}-{}-{seq}",
+                    grant.hash.as_str(),
+                    std::process::id()
+                ));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&candidate)
+                {
+                    Ok(f) => {
+                        tmp_path = candidate;
+                        file_opt = Some(f);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(storage_err(e)),
+                }
+            }
+            let mut file = match file_opt {
+                Some(f) => f,
+                None => return Err(storage_err("could not create unique grant temp file")),
+            };
+            if let Err(e) = file
+                .write_all(line.as_bytes())
+                .and_then(|()| file.sync_all())
+            {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(storage_err(e));
+            }
+            drop(file);
+            if let Err(e) = std::fs::rename(&tmp_path, &dest) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(storage_err(e));
+            }
+            // Best-effort directory fsync so the rename itself is durable.
+            if let Ok(d) = std::fs::File::open(&dir) {
+                let _ = d.sync_all();
+            }
         }
         map.insert(key, grant.clone());
         Ok(())
@@ -478,20 +558,58 @@ mod tests {
             .await
             .unwrap();
         drop(store);
-        // Raw TSV injection attempt: forge a grant for proj-evil.
+        // Forged per-grant file for proj-evil with raw (non-hex) content.
+        let evil_hex = to_hex(b"proj-evil");
+        let forged_dir = dir.join("grants").join(&evil_hex);
+        std::fs::create_dir_all(&forged_dir).unwrap();
         let forged = format!("proj-evil\t{}\t\tsmoke\n", artifact_ref.hash.as_str());
-        use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(dir.join("grants.tsv"))
-            .unwrap();
-        f.write_all(forged.as_bytes()).unwrap();
-        drop(f);
+        std::fs::write(
+            forged_dir.join(format!("{}.grant", artifact_ref.hash.as_str())),
+            forged,
+        )
+        .unwrap();
         assert!(LocalArtifactStore::new(&dir).is_err());
         // Control-character IDs cannot even be constructed.
         assert!(ProjectId::new("evil\nproj-b".to_string()).is_err());
         assert!(ProjectId::new("evil\tproj-b".to_string()).is_err());
         assert!(ProjectId::new("evil\u{0}proj-b".to_string()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn leftover_tmp_grant_files_do_not_brick_open() {
+        let dir = temp_dir("crashsafe");
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = {
+            let store = LocalArtifactStore::new(&dir).unwrap();
+            store
+                .put(PutArtifact {
+                    content: b"crash safe".to_vec(),
+                    media_type: "text/plain".to_string(),
+                    grant: NewArtifactGrant {
+                        project_id: project.clone(),
+                        run_id: None,
+                        producing_stage: stage,
+                    },
+                })
+                .await
+                .unwrap()
+        };
+        // Simulate a crash mid-grant-write: torn temps in grants tree.
+        let proj_hex = to_hex(project.as_str().as_bytes());
+        let gdir = dir.join("grants").join(&proj_hex);
+        std::fs::write(gdir.join(".tmp-torn-1-999"), b"partial garbage\t\t").unwrap();
+        std::fs::write(dir.join(".tmp-blah"), b"torn").unwrap();
+        let reopened = LocalArtifactStore::new(&dir).unwrap();
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert_eq!(
+            reopened.read(&artifact_ref, &auth).await.unwrap(),
+            b"crash safe"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

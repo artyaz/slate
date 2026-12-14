@@ -10,7 +10,7 @@ use slate_domain::*;
 use slate_media::OfflineMediaAdapters;
 use slate_ports::*;
 use slate_storage::{sha256_hex, LocalArtifactStore, LocalRunStore};
-use slate_workflow::{smoke_request_key, SmokeOutput, SmokeRequest};
+use slate_workflow::{smoke_request_key_for_premise, SmokeOutput, SmokeRequest};
 
 #[derive(Debug)]
 pub enum WiringError {
@@ -110,7 +110,8 @@ pub async fn wire_offline(config: &Config) -> Result<Services, WiringError> {
         })
         .await?;
 
-    let request_key = smoke_request_key(&request.run_id)?;
+    let premise_hash = ContentHash::new(sha256_hex(&request.premise))?;
+    let request_key = smoke_request_key_for_premise(&request.run_id, &premise_hash)?;
     let roles = OfflineRecordedRoleRunner::new(run_store.clone(), artifacts.clone()).with_scripted(
         &request_key,
         SmokeOutput {

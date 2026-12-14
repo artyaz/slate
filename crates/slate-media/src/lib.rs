@@ -12,6 +12,9 @@ use slate_ports::*;
 
 pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
 
+/// Practical ceiling on frames materialized by one offline render call.
+pub const MAX_RENDER_FRAMES: u32 = 7200;
+
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -48,6 +51,30 @@ impl Renderer for OfflineMediaAdapters {
                 frame_range: request.frame_range,
                 kind: RenderDiagnosticKind::ProcessFailed,
                 message: "render cancelled".to_string(),
+                retryable: false,
+                stderr_tail: String::new(),
+            });
+        }
+        // Bound BEFORE any allocation: 300s at request fps and absolute ceiling.
+        if let Err(e) = validate_duration(request.frame_range.len(), request.fps) {
+            return Err(RenderDiagnostic {
+                request_key: request.request_key.clone(),
+                frame_range: request.frame_range,
+                kind: RenderDiagnosticKind::InvalidScene,
+                message: format!("frame range exceeds duration bound: {e}"),
+                retryable: false,
+                stderr_tail: String::new(),
+            });
+        }
+        if request.frame_range.len() > MAX_RENDER_FRAMES {
+            return Err(RenderDiagnostic {
+                request_key: request.request_key.clone(),
+                frame_range: request.frame_range,
+                kind: RenderDiagnosticKind::InvalidScene,
+                message: format!(
+                    "frame range {} exceeds MAX_RENDER_FRAMES {MAX_RENDER_FRAMES}",
+                    request.frame_range.len()
+                ),
                 retryable: false,
                 stderr_tail: String::new(),
             });
@@ -249,5 +276,57 @@ mod tests {
             ProcessConfig::new("blender", "/bin/x", 60, MAX_OUTPUT_BYTES + 1),
             Err(ProcessConfigError::OutputCapTooLarge)
         ));
+        let cfg = ProcessConfig::new("blender", "/bin/blender", 600, 1_000_000).unwrap();
+        assert_eq!(cfg.name(), "blender");
+        assert_eq!(cfg.binary().to_str().unwrap(), "/bin/blender");
+        assert_eq!(cfg.timeout_secs(), 600);
+        assert_eq!(cfg.max_output_bytes(), 1_000_000);
+    }
+
+    #[tokio::test]
+    async fn render_rejects_unbounded_frame_range_before_allocating() {
+        let adapters = OfflineMediaAdapters::new();
+        let mk = |range: FrameRange, fps: Fps| RenderRequest {
+            request_key: RequestKey::new("k-big".to_string()).unwrap(),
+            run_id: RunId::new("run-m".to_string()).unwrap(),
+            scene: ValidatedScene {
+                scene_id: "scene-1".to_string(),
+                objects: vec![],
+                lighting_anchor: "anchor".to_string(),
+                prop_states: vec![],
+            },
+            assets: vec![],
+            camera: CameraSpec {
+                position: [0.0, 0.0, 5.0],
+                look_at: [0.0, 0.0, 0.0],
+                lens_mm: 35.0,
+                aspect: "9:16".to_string(),
+            },
+            frame_range: range,
+            fps,
+            width: 540,
+            height: 960,
+            timeout_secs: 60,
+            cancellation: CancellationToken::new(),
+        };
+        // 100k frames at 24fps violates the 300s duration bound.
+        let err = adapters
+            .render(mk(
+                FrameRange::new(0, 100_000).unwrap(),
+                Fps::new(24).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, RenderDiagnosticKind::InvalidScene);
+        // 8000 at 60fps is within 300s but above MAX_RENDER_FRAMES.
+        let err = adapters
+            .render(mk(
+                FrameRange::new(0, 8_000).unwrap(),
+                Fps::new(60).unwrap(),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, RenderDiagnosticKind::InvalidScene);
+        assert!(err.message.contains("MAX_RENDER_FRAMES"), "got: {err:?}");
     }
 }

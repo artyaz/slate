@@ -110,6 +110,58 @@ pub fn smoke_request_key(run_id: &RunId) -> Result<RequestKey, DomainError> {
     RequestKey::new(format!("{run_id}:smoke-outline:1"))
 }
 
+/// Premise-bound request key: a changed premise gets a distinct key.
+pub fn smoke_request_key_for_premise(
+    run_id: &RunId,
+    premise_hash: &ContentHash,
+) -> Result<RequestKey, DomainError> {
+    RequestKey::new(format!(
+        "{}:smoke-outline:{}",
+        run_id.as_str(),
+        premise_hash.as_str()
+    ))
+}
+
+/// Premise-bound subject for the smoke stage ownership.
+pub fn smoke_subject(premise_hash: &ContentHash) -> Result<SubjectKey, DomainError> {
+    SubjectKey::new(format!("smoke:{}", premise_hash.as_str()))
+}
+
+#[allow(clippy::result_large_err)]
+async fn fail_attempt<S: RunStore>(
+    store: &S,
+    lease: &DispatchLease,
+    reservation_id: &str,
+    code: &str,
+    settlement: SpendSettlement,
+) -> Result<(), WorkflowError> {
+    store
+        .update_attempt(
+            lease,
+            AttemptOutcome::Failed {
+                provider_job_id: None,
+                reason: code.to_string(),
+            },
+        )
+        .await?;
+    store.settle_spend(reservation_id, settlement).await?;
+    Ok(())
+}
+
+fn role_error_code(err: &RoleRunnerError) -> (&'static str, bool) {
+    // bool = unknown-outcome (retain reservation, record UnknownOutcome)
+    match err {
+        RoleRunnerError::Cancelled => ("CANCELLED", true),
+        RoleRunnerError::ReconciliationRequired { .. } => ("UNKNOWN_OUTCOME", true),
+        RoleRunnerError::UnauthorizedContext { .. } => ("UNAUTHORIZED_CONTEXT", false),
+        RoleRunnerError::Denied { .. } => ("TOOL_DENIED", false),
+        RoleRunnerError::SchemaRejected { .. } => ("SCHEMA_REJECTED", false),
+        RoleRunnerError::ProviderUnavailable { .. } => ("PROVIDER_UNAVAILABLE", false),
+        RoleRunnerError::RateLimited { .. } => ("RATE_LIMITED", false),
+        RoleRunnerError::BudgetExceeded { .. } => ("BUDGET_EXCEEDED", false),
+    }
+}
+
 /// Run the offline rehearsal smoke workflow against any port adapters.
 ///
 /// Flow: validate the reference timeline -> create the run -> store the
@@ -139,7 +191,6 @@ where
     }
 
     let stage = StageId::new("smoke-outline".to_string())?;
-    let subject = SubjectKey::new("smoke".to_string())?;
     let input_revision = Revision::new(1);
 
     let new_run = NewRun {
@@ -186,14 +237,21 @@ where
         })
         .await?;
 
-    let request_key = smoke_request_key(&request.run_id)?;
+    // Premise-bound identity: key and subject both carry the premise hash,
+    // so a changed premise can never reuse the prior premise's claim.
+    let request_key = smoke_request_key_for_premise(&request.run_id, &premise_ref.hash)?;
+    let subject = smoke_subject(&premise_ref.hash)?;
     let ownership = RequestOwnership {
         run_id: request.run_id.clone(),
         stage: stage.clone(),
         subject: subject.clone(),
         input_revision,
     };
-    let attempt_id = AttemptId::new(format!("{}-attempt-1", request.run_id))?;
+    let prior_attempts = run_store
+        .list_attempts(&request.run_id, &request_key)
+        .await?;
+    let attempt_number = prior_attempts.len() + 1;
+    let attempt_id = AttemptId::new(format!("{}-attempt-{}", request.run_id, attempt_number))?;
     let claim = run_store
         .try_claim_dispatch(
             &ownership,
@@ -211,6 +269,19 @@ where
             let first = output_artifacts.first().cloned().ok_or_else(|| {
                 WorkflowError::Message("completed claim carried no artifacts".to_string())
             })?;
+            // Always verify every output artifact (even if a checkpoint
+            // already exists): a corrupted/missing blob must fail here.
+            for artifact in &output_artifacts {
+                artifacts
+                    .read(
+                        artifact,
+                        &ReadAuthorization {
+                            project_id: request.project_id.clone(),
+                            run_id: Some(request.run_id.clone()),
+                        },
+                    )
+                    .await?;
+            }
             // Recover a missing checkpoint (crash between attempt success
             // and checkpoint commit) before reporting success.
             let existing_cp = run_store
@@ -220,9 +291,6 @@ where
                 cp.status == StageStatus::Succeeded && cp.output_refs == output_artifacts
             });
             if !recovered {
-                for artifact in &output_artifacts {
-                    artifacts.verify(artifact).await?;
-                }
                 let current = run_store.load_run(&request.run_id).await?;
                 run_store
                     .commit_checkpoint(CheckpointCommit {
@@ -255,7 +323,7 @@ where
         }
     };
 
-    let reservation_id = format!("{}-reservation-1", request.run_id);
+    let reservation_id = format!("{}-reservation-{attempt_number}", request.run_id);
     let prepared = async {
         run_store
             .record_attempt(
@@ -338,7 +406,36 @@ where
     }
     run_store.mark_dispatched(&lease).await?;
 
-    let outcome = roles.run_role(role_request).await?;
+    let outcome = match roles.run_role(role_request).await {
+        Ok(o) => o,
+        Err(e) => {
+            let (code, is_unknown) = role_error_code(&e);
+            if is_unknown {
+                let _ = run_store
+                    .update_attempt(
+                        &lease,
+                        AttemptOutcome::UnknownOutcome {
+                            provider_job_id: None,
+                            reason: code.to_string(),
+                        },
+                    )
+                    .await;
+                let _ = run_store
+                    .settle_spend(&reservation_id, SpendSettlement::RetainUnknownOutcome)
+                    .await;
+            } else {
+                let _ = fail_attempt(
+                    run_store,
+                    &lease,
+                    &reservation_id,
+                    code,
+                    SpendSettlement::Released,
+                )
+                .await;
+            }
+            return Err(WorkflowError::RoleRunner(e));
+        }
+    };
     let (output, transcript_ref, actual_cost) = match outcome {
         RoleOutcome::Validated {
             output,
@@ -364,38 +461,58 @@ where
         }
     };
     if !actual_cost.is_zero() {
-        // Persist the factual outcome and settle the actual cost first
-        // (settling over the zero reservation latches the run), and only
-        // then enforce the offline zero-paid-calls policy.
-        run_store
-            .update_attempt(
-                &lease,
-                AttemptOutcome::Succeeded {
-                    provider_job_id: None,
-                    output_artifacts: vec![transcript_ref.clone()],
-                },
-            )
-            .await?;
-        run_store
-            .settle_spend(
-                &reservation_id,
-                SpendSettlement::Settled {
-                    actual_minor: actual_cost,
-                },
-            )
-            .await?;
+        // Never record Succeeded for a paid call: record Failed with the
+        // offline code, settle the actual charge (latching overage in the
+        // real store), then return the policy error. A retry must not hit
+        // AlreadyCompleted or report paid_calls: 0 for this attempt.
+        fail_attempt(
+            run_store,
+            &lease,
+            &reservation_id,
+            "OFFLINE_PAID_CALL_FORBIDDEN",
+            SpendSettlement::Settled {
+                actual_minor: actual_cost,
+            },
+        )
+        .await?;
         return Err(WorkflowError::Message(
-            "offline smoke must make zero paid calls".to_string(),
+            "offline smoke must make zero paid calls (OFFLINE_PAID_CALL_FORBIDDEN)".to_string(),
         ));
     }
     if output.frame_count != verified_frame_count {
+        let code = format!(
+            "INVALID_OUTPUT: role output covers {} frames, expected {verified_frame_count}",
+            output.frame_count
+        );
+        let _ = fail_attempt(
+            run_store,
+            &lease,
+            &reservation_id,
+            &code,
+            SpendSettlement::Settled {
+                actual_minor: MinorUnits::new(0),
+            },
+        )
+        .await;
         return Err(WorkflowError::Message(format!(
             "role output covers {} frames, expected {verified_frame_count}",
             output.frame_count
         )));
     }
 
-    artifacts.verify(&transcript_ref).await?;
+    if let Err(e) = artifacts.verify(&transcript_ref).await {
+        let _ = fail_attempt(
+            run_store,
+            &lease,
+            &reservation_id,
+            "ARTIFACT_VERIFY_FAILED",
+            SpendSettlement::Settled {
+                actual_minor: MinorUnits::new(0),
+            },
+        )
+        .await;
+        return Err(WorkflowError::ArtifactStore(e));
+    }
     run_store
         .update_attempt(
             &lease,

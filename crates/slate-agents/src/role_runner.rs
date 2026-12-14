@@ -87,6 +87,9 @@ where
         // closed RoleInput pins, and skill authorization. Fails closed with
         // zero skill resolutions, zero provider calls, zero tool handlers.
         validate_scoped_request_with_store(&self.store, &self.artifacts, &request).await?;
+        if request.cancellation.is_cancelled() {
+            return Err(RoleRunnerError::Cancelled);
+        }
         enforce_default_deny(&self.allowed_tools, &request.allowed_tools)?;
 
         let Some((output, transcript_ref)) =
@@ -114,5 +117,247 @@ where
             },
             transcript_ref,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct FakeStore {
+        record: Arc<Mutex<Option<RunRecord>>>,
+        cancel_on_load: Arc<Mutex<Option<CancellationToken>>>,
+    }
+    #[allow(clippy::result_large_err)]
+    fn stub<T>(why: &str) -> Result<T, RunStoreError> {
+        Err(RunStoreError::StorageFailed {
+            reason: why.to_string(),
+        })
+    }
+    #[allow(async_fn_in_trait)]
+    impl RunStore for FakeStore {
+        async fn create_run(&self, _run: NewRun) -> Result<RunRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_run(&self, _run_id: &RunId) -> Result<RunRecord, RunStoreError> {
+            if let Some(tok) = self.cancel_on_load.lock().unwrap().clone() {
+                tok.cancel();
+            }
+            self.record
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| RunStoreError::StorageFailed {
+                    reason: "no record".to_string(),
+                })
+        }
+        async fn transition_run_lifecycle(
+            &self,
+            _r: &RunId,
+            _e: Revision,
+            _n: RunLifecycle,
+        ) -> Result<RunRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn commit_checkpoint(
+            &self,
+            _c: CheckpointCommit,
+        ) -> Result<CommittedCheckpoint, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_checkpoint(
+            &self,
+            _r: &RunId,
+            _s: &StageId,
+            _u: &SubjectKey,
+        ) -> Result<Option<Checkpoint>, RunStoreError> {
+            Ok(None)
+        }
+        async fn try_claim_dispatch(
+            &self,
+            _o: &RequestOwnership,
+            _k: &RequestKey,
+            _a: AttemptId,
+            _w: WorkerId,
+            _t: u64,
+        ) -> Result<DispatchClaim, RunStoreError> {
+            stub("unused")
+        }
+        async fn record_attempt(
+            &self,
+            _l: &DispatchLease,
+            _a: AttemptRecord,
+        ) -> Result<AttemptRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn mark_dispatched(&self, _l: &DispatchLease) -> Result<(), RunStoreError> {
+            stub("unused")
+        }
+        async fn release_undispatched_claim(
+            &self,
+            _l: &DispatchLease,
+        ) -> Result<(), RunStoreError> {
+            stub("unused")
+        }
+        async fn update_attempt(
+            &self,
+            _l: &DispatchLease,
+            _o: AttemptOutcome,
+        ) -> Result<AttemptRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn reconcile_unknown_attempt(
+            &self,
+            _k: &RequestKey,
+            _a: &AttemptId,
+            _r: ReconciliationResolution,
+        ) -> Result<ReconciliationRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn list_attempts(
+            &self,
+            _r: &RunId,
+            _k: &RequestKey,
+        ) -> Result<Vec<AttemptRecord>, RunStoreError> {
+            Ok(vec![])
+        }
+        async fn reserve_spend(
+            &self,
+            _l: &DispatchLease,
+            _r: NewSpendReservation,
+        ) -> Result<SpendReservation, RunStoreError> {
+            stub("unused")
+        }
+        async fn settle_spend(
+            &self,
+            _r: &str,
+            _s: SpendSettlement,
+        ) -> Result<SpendReservation, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_reservation(
+            &self,
+            _a: &AttemptId,
+        ) -> Result<Option<SpendReservation>, RunStoreError> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeArtifacts;
+    #[allow(async_fn_in_trait)]
+    impl ArtifactStore for FakeArtifacts {
+        async fn put(&self, _p: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+            Err(ArtifactStoreError::StorageFailed {
+                reason: "unused".to_string(),
+            })
+        }
+        async fn verify(&self, a: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+            Ok(VerifiedArtifact {
+                artifact_ref: a.clone(),
+                size_bytes: a.size_bytes,
+            })
+        }
+        async fn read(
+            &self,
+            _a: &ArtifactRef,
+            _auth: &ReadAuthorization,
+        ) -> Result<Vec<u8>, ArtifactStoreError> {
+            Ok(vec![])
+        }
+        async fn grant(
+            &self,
+            a: &ArtifactRef,
+            auth: &ReadAuthorization,
+        ) -> Result<ArtifactGrant, ArtifactStoreError> {
+            Ok(ArtifactGrant {
+                project_id: auth.project_id.clone(),
+                hash: a.hash.clone(),
+                run_id: auth.run_id.clone(),
+                producing_stage: a.producing_stage.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_validation_returns_cancelled() {
+        let hash = ContentHash::new("a".repeat(64)).unwrap();
+        let skill = PinnedSkillRef {
+            skill_id: "director".to_string(),
+            version: "1".to_string(),
+            content_hash: hash.clone(),
+        };
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let run_id = RunId::new("run-1".to_string()).unwrap();
+        let record = RunRecord::new(
+            run_id.clone(),
+            project.clone(),
+            ShortId::new("short-1".to_string()).unwrap(),
+            Revision::new(1),
+            Revision::new(1),
+            Revision::new(0),
+            StageStatus::Pending,
+            RunLifecycle::Active,
+            vec![skill.clone()],
+        );
+        let store = FakeStore::default();
+        *store.record.lock().unwrap() = Some(record);
+        let token = CancellationToken::new();
+        *store.cancel_on_load.lock().unwrap() = Some(token.clone());
+        let premise_ref = ArtifactRef {
+            hash: ContentHash::new("b".repeat(64)).unwrap(),
+            size_bytes: 3,
+            media_type: "text/plain".to_string(),
+            producing_stage: StageId::new("smoke".to_string()).unwrap(),
+        };
+        let request = RoleRequest {
+            request_key: RequestKey::new("k1".to_string()).unwrap(),
+            run_id,
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+            role: RoleKind::Director,
+            skill,
+            context: ScopedContext {
+                project_id: project,
+                short_id: ShortId::new("short-1".to_string()).unwrap(),
+                allowed_refs: vec![premise_ref.clone()],
+                allowed_skill_refs: vec![PinnedSkillRef {
+                    skill_id: "director".to_string(),
+                    version: "1".to_string(),
+                    content_hash: hash,
+                }],
+                premise: "p".to_string(),
+                audience: "a".to_string(),
+            },
+            allowed_tools: ToolAllowlist { tools: vec![] },
+            model_profile: ModelProfile {
+                profile_id: "p".to_string(),
+                provider: "offline".to_string(),
+                model: "m".to_string(),
+                fallback_profile_ids: vec![],
+                max_cost: CostEstimate {
+                    amount_minor: MinorUnits::new(0),
+                    currency: "USD".to_string(),
+                },
+            },
+            input: RoleInput::Outline(OutlineInput {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                brief_ref: premise_ref,
+                direction_refs: vec![],
+            }),
+            cancellation: token,
+        };
+        let runner = OfflineRecordedRoleRunner::<FakeStore, FakeArtifacts, String>::new(
+            store,
+            FakeArtifacts,
+        );
+        let err = runner.run_role(request).await.unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::Cancelled),
+            "expected Cancelled, got {err:?}"
+        );
     }
 }

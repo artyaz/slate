@@ -23,6 +23,28 @@ fn db_err(reason: impl std::fmt::Display) -> RunStoreError {
         reason: reason.to_string(),
     }
 }
+fn rev_to_i64(rev: Revision) -> Result<i64, RunStoreError> {
+    i64::try_from(rev.value())
+        .map_err(|e| db_err(format!("revision {} overflows i64: {e}", rev.value())))
+}
+#[allow(dead_code)]
+fn minor_to_i64(v: MinorUnits) -> Result<i64, RunStoreError> {
+    i64::try_from(v.value())
+        .map_err(|e| db_err(format!("minor units {} overflows i64: {e}", v.value())))
+}
+fn i64_to_rev(v: i64) -> Result<Revision, RunStoreError> {
+    u64::try_from(v)
+        .map(Revision::new)
+        .map_err(|e| db_err(format!("stored revision {v} is negative or invalid: {e}")))
+}
+#[allow(dead_code)]
+fn i64_to_minor(v: i64) -> Result<MinorUnits, RunStoreError> {
+    u64::try_from(v).map(MinorUnits::new).map_err(|e| {
+        db_err(format!(
+            "stored minor units {v} is negative or invalid: {e}"
+        ))
+    })
+}
 
 #[derive(Debug)]
 struct Inner {
@@ -263,9 +285,9 @@ impl LocalRunStore {
             RunId::new(mk(row.0)).map_err(db_err)?,
             ProjectId::new(row.1).map_err(db_err)?,
             ShortId::new(row.2).map_err(db_err)?,
-            Revision::new(row.3.max(0) as u64),
-            Revision::new(row.4.max(0) as u64),
-            Revision::new(row.5.max(0) as u64),
+            i64_to_rev(row.3)?,
+            i64_to_rev(row.4)?,
+            i64_to_rev(row.5)?,
             status_from(&row.6),
             lifecycle_from(&row.7),
             decode_skills(&row.8)?,
@@ -278,6 +300,15 @@ impl LocalRunStore {
                 if active.attempt_id == lease.attempt_id
                     && active.lease_token == lease.lease_token =>
             {
+                // Expired Preparing leases can no longer progress toward
+                // dispatch (record/reserve/mark_dispatched all fence here
+                // while still Preparing).
+                if active.phase == ClaimPhase::Preparing && now_secs() >= active.lease_expires_at {
+                    return Err(RunStoreError::ClaimConflict {
+                        request_key: lease.request_key.clone(),
+                        reason: "dispatch lease expired while Preparing".to_string(),
+                    });
+                }
                 Ok(())
             }
             _ => Err(RunStoreError::ClaimConflict {
@@ -316,8 +347,8 @@ impl RunStore for LocalRunStore {
                     run.run_id.as_str(),
                     run.project_id.as_str(),
                     run.short_id.as_str(),
-                    run.short_revision.value() as i64,
-                    run.pinned_directory_revision.value() as i64,
+                    rev_to_i64(run.short_revision)?,
+                    rev_to_i64(run.pinned_directory_revision)?,
                     encode_skills(&run.pinned_skill_refs),
                     run.policy_ref,
                 ],
@@ -379,9 +410,9 @@ impl RunStore for LocalRunStore {
                 "UPDATE runs SET lifecycle = ?1, revision = ?2 WHERE run_id = ?3 AND revision = ?4",
                 rusqlite::params![
                     lifecycle_text(new_lifecycle),
-                    next.value() as i64,
+                    rev_to_i64(next)?,
                     run_id.as_str(),
-                    expected_rev.value() as i64
+                    rev_to_i64(expected_rev)?
                 ],
             )
             .map_err(db_err)?;
@@ -408,7 +439,7 @@ impl RunStore for LocalRunStore {
         &self,
         commit: CheckpointCommit,
     ) -> Result<CommittedCheckpoint, RunStoreError> {
-        let inner = self.lock()?;
+        let mut inner = self.lock()?;
         let current = Self::load_run_locked(&inner.conn, &commit.run_id)?;
         // The checkpoint must belong to the run being committed.
         if commit.checkpoint.run_id != commit.run_id {
@@ -437,15 +468,23 @@ impl RunStore for LocalRunStore {
                 .collect::<Vec<_>>(),
         );
         let next = current.revision().next().map_err(db_err)?;
-        let rows = inner
+        let next_i64 = rev_to_i64(next)?;
+        let expected_i64 = rev_to_i64(commit.expected_revision)?;
+        let cp_revision_i64 = rev_to_i64(cp.input_revision)?;
+        let output_refs_enc = encode_refs(&cp.output_refs);
+        // Atomic: revision bump + checkpoint insert in one IMMEDIATE tx.
+        let tx = inner
             .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let rows = tx
             .execute(
                 "UPDATE runs SET revision = ?1, status = ?2 WHERE run_id = ?3 AND revision = ?4",
                 rusqlite::params![
-                    next.value() as i64,
+                    next_i64,
                     status_text(cp.status),
                     commit.run_id.as_str(),
-                    commit.expected_revision.value() as i64
+                    expected_i64
                 ],
             )
             .map_err(db_err)?;
@@ -455,31 +494,21 @@ impl RunStore for LocalRunStore {
                 actual: current.revision(),
             });
         }
-        if let Err(e) = inner.conn.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO checkpoints (run_id, stage, subject, input_revision, \
              output_refs, status, request_keys) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             rusqlite::params![
                 cp.run_id.as_str(),
                 cp.stage.as_str(),
                 cp.subject.as_str(),
-                cp.input_revision.value() as i64,
-                encode_refs(&cp.output_refs),
+                cp_revision_i64,
+                output_refs_enc,
                 status_text(cp.status),
                 keys,
             ],
-        ) {
-            // Roll the revision bump back (best effort under the same lock).
-            let _ = inner.conn.execute(
-                "UPDATE runs SET revision = ?1, status = ?2 WHERE run_id = ?3 AND revision = ?4",
-                rusqlite::params![
-                    current.revision().value() as i64,
-                    status_text(current.status()),
-                    commit.run_id.as_str(),
-                    next.value() as i64
-                ],
-            );
-            return Err(db_err(e));
-        }
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
         Ok(CommittedCheckpoint {
             run_id: commit.run_id.clone(),
             stage: cp.stage.clone(),
@@ -529,7 +558,7 @@ impl RunStore for LocalRunStore {
                     run_id: run_id.clone(),
                     stage: stage.clone(),
                     subject: subject.clone(),
-                    input_revision: Revision::new(input_rev.max(0) as u64),
+                    input_revision: i64_to_rev(input_rev)?,
                     output_refs,
                     status: status_from(&status),
                     request_keys,
@@ -943,19 +972,28 @@ impl RunStore for LocalRunStore {
                 reservation_id: reservation_id.to_string(),
             });
         }
-        if matches!(settlement, SpendSettlement::Released)
-            && !inner
-                .reconciled_attempts
-                .contains(existing.attempt_id.as_str())
-        {
-            let attempt_dispatched = inner
-                .attempts
-                .get(existing.attempt_id.as_str())
-                .is_some_and(|a| a.state == AttemptState::Dispatched);
-            if attempt_dispatched {
-                return Err(RunStoreError::SettlementConflict {
-                    reservation_id: reservation_id.to_string(),
-                });
+        if matches!(settlement, SpendSettlement::Released) {
+            // Released is allowed only for a never-dispatched (Preparing)
+            // attempt or after reconciliation ConfirmedNotExecuted.
+            let reconciled_not_executed = inner.reconciliations.values().any(|r| {
+                r.attempt_id == existing.attempt_id
+                    && matches!(r.resolution, ReconciliationResolution::ConfirmedNotExecuted)
+            });
+            if !reconciled_not_executed {
+                let bad_state = inner
+                    .attempts
+                    .get(existing.attempt_id.as_str())
+                    .is_some_and(|a| {
+                        matches!(
+                            a.state,
+                            AttemptState::Dispatched | AttemptState::UnknownOutcome
+                        )
+                    });
+                if bad_state {
+                    return Err(RunStoreError::SettlementConflict {
+                        reservation_id: reservation_id.to_string(),
+                    });
+                }
             }
         }
         let overage = matches!(
@@ -987,9 +1025,9 @@ impl RunStore for LocalRunStore {
                         "UPDATE runs SET lifecycle = 'OverageLatched', revision = ?1 \
                      WHERE run_id = ?2 AND revision = ?3",
                         rusqlite::params![
-                            next.value() as i64,
+                            rev_to_i64(next)?,
                             run_id.as_str(),
-                            current.revision().value() as i64
+                            rev_to_i64(current.revision())?
                         ],
                     )
                     .map_err(db_err)?;
@@ -1219,6 +1257,224 @@ mod tests {
             })
             .await
             .is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn expired_preparing_lease_is_rejected() {
+        let path = temp_db("expired");
+        let store = LocalRunStore::open(&path).unwrap();
+        let run = store.create_run(new_run()).await.unwrap();
+        let ownership = RequestOwnership {
+            run_id: run.run_id().clone(),
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+        };
+        let key = RequestKey::new("key-exp".to_string()).unwrap();
+        let claim = store
+            .try_claim_dispatch(
+                &ownership,
+                &key,
+                AttemptId::new("att-exp".to_string()).unwrap(),
+                WorkerId::new("w1".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        let lease = match claim {
+            DispatchClaim::Acquired(l) => l,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+        // Expire the active Preparing lease deterministically.
+        {
+            let mut inner = store.lock().unwrap();
+            if let Some(active) = inner.claims.get_mut(key.as_str()) {
+                active.lease_expires_at = 0;
+            }
+        }
+        assert!(matches!(
+            store
+                .reserve_spend(
+                    &lease,
+                    NewSpendReservation {
+                        reservation_id: "res-exp".to_string(),
+                        currency: "USD".to_string(),
+                        amount_minor: MinorUnits::new(0),
+                    },
+                )
+                .await,
+            Err(RunStoreError::ClaimConflict { .. })
+        ));
+        assert!(matches!(
+            store
+                .record_attempt(
+                    &lease,
+                    AttemptRecord {
+                        attempt_id: lease.attempt_id.clone(),
+                        request_key: key.clone(),
+                        run_id: ownership.run_id.clone(),
+                        stage: ownership.stage.clone(),
+                        subject: ownership.subject.clone(),
+                        input_revision: ownership.input_revision,
+                        provider_job_id: None,
+                        output_artifacts: vec![],
+                        state: AttemptState::IntentRecorded,
+                    },
+                )
+                .await,
+            Err(RunStoreError::ClaimConflict { .. })
+        ));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn unknown_outcome_release_is_rejected_until_reconciled_not_executed() {
+        let path = temp_db("unknownrel");
+        let store = LocalRunStore::open(&path).unwrap();
+        let run = store.create_run(new_run()).await.unwrap();
+        let ownership = RequestOwnership {
+            run_id: run.run_id().clone(),
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+        };
+        let key = RequestKey::new("key-unk".to_string()).unwrap();
+        let claim = store
+            .try_claim_dispatch(
+                &ownership,
+                &key,
+                AttemptId::new("att-unk".to_string()).unwrap(),
+                WorkerId::new("w1".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        let lease = match claim {
+            DispatchClaim::Acquired(l) => l,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+        store
+            .record_attempt(
+                &lease,
+                AttemptRecord {
+                    attempt_id: lease.attempt_id.clone(),
+                    request_key: key.clone(),
+                    run_id: ownership.run_id.clone(),
+                    stage: ownership.stage.clone(),
+                    subject: ownership.subject.clone(),
+                    input_revision: ownership.input_revision,
+                    provider_job_id: None,
+                    output_artifacts: vec![],
+                    state: AttemptState::IntentRecorded,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .reserve_spend(
+                &lease,
+                NewSpendReservation {
+                    reservation_id: "res-unk".to_string(),
+                    currency: "USD".to_string(),
+                    amount_minor: MinorUnits::new(0),
+                },
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&lease).await.unwrap();
+        store
+            .update_attempt(
+                &lease,
+                AttemptOutcome::UnknownOutcome {
+                    provider_job_id: None,
+                    reason: "timeout".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            store
+                .settle_spend("res-unk", SpendSettlement::Released)
+                .await,
+            Err(RunStoreError::SettlementConflict { .. })
+        ));
+        store
+            .settle_spend("res-unk", SpendSettlement::RetainUnknownOutcome)
+            .await
+            .unwrap();
+        // Still rejected after retain, before reconciliation.
+        assert!(matches!(
+            store
+                .settle_spend("res-unk", SpendSettlement::Released)
+                .await,
+            Err(RunStoreError::SettlementConflict { .. })
+        ));
+        store
+            .reconcile_unknown_attempt(
+                &key,
+                &lease.attempt_id,
+                ReconciliationResolution::ConfirmedNotExecuted,
+            )
+            .await
+            .unwrap();
+        let released = store
+            .settle_spend("res-unk", SpendSettlement::Released)
+            .await
+            .unwrap();
+        assert_eq!(released.state, ReservationState::Released);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn oversized_revision_is_rejected_not_truncated() {
+        let path = temp_db("bigrev");
+        let store = LocalRunStore::open(&path).unwrap();
+        let mut run = new_run();
+        run.short_revision = Revision::new(i64::MAX as u64 + 1);
+        let err = store.create_run(run).await.unwrap_err();
+        assert!(
+            matches!(err, RunStoreError::StorageFailed { .. }),
+            "got: {err:?}"
+        );
+        // Checkpoint with oversized input revision also fails atomically.
+        let created = store.create_run(new_run()).await.unwrap();
+        let cp = Checkpoint {
+            run_id: created.run_id().clone(),
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(i64::MAX as u64 + 1),
+            output_refs: vec![],
+            status: StageStatus::Succeeded,
+            request_keys: vec![],
+        };
+        assert!(matches!(
+            store
+                .commit_checkpoint(CheckpointCommit {
+                    run_id: created.run_id().clone(),
+                    expected_revision: created.revision(),
+                    checkpoint: cp,
+                })
+                .await,
+            Err(RunStoreError::StorageFailed { .. })
+        ));
+        let loaded = store.load_run(created.run_id()).await.unwrap();
+        assert_eq!(loaded.revision(), created.revision());
+        // Negative stored revision is rejected on load (no clamping to 0).
+        drop(store);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE runs SET short_revision = -5 WHERE run_id = ?1",
+                rusqlite::params![created.run_id().as_str()],
+            )
+            .unwrap();
+        }
+        let reopened = LocalRunStore::open(&path).unwrap();
+        assert!(matches!(
+            reopened.load_run(created.run_id()).await,
+            Err(RunStoreError::StorageFailed { .. })
+        ));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

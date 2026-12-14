@@ -45,10 +45,10 @@ impl std::error::Error for ProcessConfigError {}
 /// One named external binary with hard bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessConfig {
-    pub name: String,
-    pub binary: PathBuf,
-    pub timeout_secs: u64,
-    pub max_output_bytes: usize,
+    name: String,
+    binary: PathBuf,
+    timeout_secs: u64,
+    max_output_bytes: usize,
 }
 impl ProcessConfig {
     pub fn new(
@@ -83,5 +83,17 @@ impl ProcessConfig {
             timeout_secs,
             max_output_bytes,
         })
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn binary(&self) -> &PathBuf {
+        &self.binary
+    }
+    pub fn timeout_secs(&self) -> u64 {
+        self.timeout_secs
+    }
+    pub fn max_output_bytes(&self) -> usize {
+        self.max_output_bytes
     }
 }
