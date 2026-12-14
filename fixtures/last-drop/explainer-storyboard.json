@@ -1,0 +1,153 @@
+{
+  "schema": "slate.storyboard",
+  "schemaVersion": 1,
+  "id": "short:last-drop-gauge-explainer",
+  "ref": "short:last-drop-gauge-explainer@1",
+  "kind": "explainer",
+  "title": "Input-to-Output Gauge Explainer",
+  "description": "Companion explainer cut on the exact same pinned set, chute, basin, bead, timing and motion rule as The Last Drop. The only difference is a short-local override: an empty 1-segment mechanical gauge replaces the flower, and its single amber segment lights after the input lands in the basin.",
+  "projectRef": "proj:last-drop-world@1",
+  "project": { "id": "proj:last-drop-world", "revision": 1 },
+  "format": {
+    "aspectRatio": "9:16",
+    "widthPx": 1080,
+    "heightPx": 1920,
+    "fps": 24,
+    "frameRange": { "start": 0, "end": 360, "endExclusive": true, "displayedFrames": "0..=359" },
+    "durationFrames": 360,
+    "durationSeconds": 15.0
+  },
+  "contactFrame": 228,
+  "motionRuleRef": "motion-ltr@1",
+  "setRef": "set:workshop-chute@1",
+  "chunks": [
+    {
+      "id": "chunk:0",
+      "timing": "untimed",
+      "frameRange": null,
+      "durationFrames": 0,
+      "screenTimeFrames": 0,
+      "description": "Setup: resolve the same pinned project refs as the story cut, then apply this short's local override. Takes no screen time and mutates neither the project directory nor the story cut.",
+      "resolves": [
+        "proj:last-drop-world@1",
+        "set:workshop-chute@1",
+        "camera:vertical-9x16@1",
+        "motion-ltr@1",
+        "chute@2",
+        "basin@1",
+        "bead@3",
+        "flower@1",
+        "sound:room-tone@1",
+        "sound:bead-roll@1",
+        "sound:contact-click@1",
+        "sound:relay-tone@1"
+      ],
+      "localOverrides": [
+        {
+          "replaces": "flower@1",
+          "with": "local:gauge@1",
+          "scope": "this-short-only",
+          "mutatesProjectDirectory": false,
+          "mutatesStoryCut": false,
+          "description": "In place of the drooping mechanical flower, an empty 1-segment mechanical gauge (segment off, matte gray #6E737B) stands on the same bench spot. The project directory default (flower@1) and the story cut are unchanged."
+        }
+      ]
+    },
+    {
+      "id": "chunk:1",
+      "timing": "timed",
+      "frameRange": { "start": 0, "end": 120, "endExclusive": true, "displayedFrames": "0..=119" },
+      "durationFrames": 120,
+      "shots": [
+        {
+          "id": "shot:1",
+          "frameRange": { "start": 0, "end": 120, "endExclusive": true, "displayedFrames": "0..=119" },
+          "cutIn": "film start (no incoming cut)",
+          "camera": {
+            "rigRef": "camera:vertical-9x16@1",
+            "position": [0.0, 0.25, 3.4],
+            "framing": "locked-off wide: whole bench, chute, basin and empty gauge readable (same framing as story Shot 1)",
+            "movement": "locked-off"
+          },
+          "subjectRefs": ["bead@3", "chute@2", "basin@1", "local:gauge@1"],
+          "beats": [
+            { "start": 0, "end": 120, "beat": "A cobalt bead waits balanced above the high end of the chute; beside it the empty gauge shows its single segment off (dark matte gray, no segment lit)." }
+          ],
+          "entryState": { "bead@3": "balanced above chute at [-0.82, 0.62, 0]", "local:gauge@1": "empty, segment off" },
+          "exitState": { "bead@3": "balanced above chute at [-0.82, 0.62, 0]", "local:gauge@1": "empty, segment off" },
+          "audioCueRefs": ["sound:room-tone@1"]
+        }
+      ]
+    },
+    {
+      "id": "chunk:2",
+      "timing": "timed",
+      "frameRange": { "start": 120, "end": 360, "endExclusive": true, "displayedFrames": "120..=239" },
+      "durationFrames": 240,
+      "shots": [
+        {
+          "id": "shot:2",
+          "frameRange": { "start": 120, "end": 240, "endExclusive": true, "displayedFrames": "120..=239" },
+          "cutIn": "hard cut at frame 120",
+          "camera": {
+            "rigRef": "camera:vertical-9x16@1",
+            "position": [-0.15, 0.15, 3.0],
+            "framing": "locked-off medium on chute and basin (same framing as story Shot 2); input path stays left to right in frame",
+            "movement": "locked-off"
+          },
+          "subjectRefs": ["bead@3", "chute@2", "basin@1"],
+          "contactFrame": 228,
+          "beats": [
+            { "start": 120, "end": 228, "beat": "Input transfer: the bead rolls left to right down the chute (motion-ltr@1) toward the basin; bead x increases monotonically until contact at frame 228." },
+            { "start": 228, "end": 240, "beat": "Contact: the bead lands and rests in the basin at [0.62, -0.56, 0]; a sharp mechanical click sounds exactly at frame 228." }
+          ],
+          "entryState": { "bead@3": "balanced above chute at [-0.82, 0.62, 0]" },
+          "exitState": { "bead@3": "resting in basin at [0.62, -0.56, 0]" },
+          "audioCueRefs": ["sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1"]
+        },
+        {
+          "id": "shot:3",
+          "frameRange": { "start": 240, "end": 360, "endExclusive": true, "displayedFrames": "240..=359" },
+          "cutIn": "hard cut at frame 240",
+          "camera": {
+            "rigRef": "camera:vertical-9x16@1",
+            "position": [0.55, -0.1, 2.6],
+            "framing": "locked-off medium-close on the gauge with the resting bead in the basin still visible at frame left (same position as story Shot 3)",
+            "movement": "locked-off"
+          },
+          "subjectRefs": ["local:gauge@1", "bead@3", "basin@1"],
+          "beats": [
+            { "start": 240, "end": 336, "beat": "After contact, the gauge's one segment lights amber (#E89B2D) at frame 240 and stays lit; the bead stays resting in the basin. A gentle indicator relay tone sounds." },
+            { "start": 336, "end": 360, "beat": "Hold the changed state (one amber segment lit) unchanged and readable across frames 336-359." }
+          ],
+          "entryState": { "local:gauge@1": "segment off", "bead@3": "resting in basin at [0.62, -0.56, 0]" },
+          "exitState": { "local:gauge@1": "one segment lit amber, held", "bead@3": "resting in basin at [0.62, -0.56, 0]" },
+          "audioCueRefs": ["sound:room-tone@1", "sound:relay-tone@1"]
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "timedChunks": ["[0, 120)", "[120, 360)"],
+    "shots": ["[0, 120)", "[120, 240)", "[240, 360)"],
+    "equation": "[0, 120) + [120, 240) + [240, 360) == [0, 360)",
+    "gaps": 0,
+    "overlaps": 0,
+    "lastDisplayedFrame": 359
+  },
+  "sharedWithStoryCut": {
+    "projectRef": "proj:last-drop-world@1",
+    "setRef": "set:workshop-chute@1",
+    "assetRefs": ["chute@2", "basin@1", "bead@3"],
+    "motionRuleRef": "motion-ltr@1",
+    "contactFrame": 228,
+    "timing": "identical: cuts at frames 120 and 240, frames [0, 360), final hold [336, 360)"
+  },
+  "relatedFixtures": {
+    "projectDirectory": "project-directory.json",
+    "primitiveAssets": "primitive-assets.json",
+    "audioCues": "audio-cues.json",
+    "expectedPoses": "expected-poses.json",
+    "storyCut": "story-storyboard.json"
+  }
+}

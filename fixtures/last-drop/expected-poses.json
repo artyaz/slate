@@ -1,0 +1,135 @@
+{
+  "schema": "slate.expected-poses",
+  "schemaVersion": 1,
+  "description": "Keyframe pose assertions for automated render verification of both cuts. A checker samples the rendered scene (or its frame manifest) at the listed frames and compares against these values. Positions use the coordinate convention in primitive-assets.json (x right, y up, z toward camera; scene units).",
+  "modelFree": true,
+  "deterministic": true,
+  "fps": 24,
+  "frameRange": { "start": 0, "end": 360, "endExclusive": true, "displayedFrames": "0..=359" },
+  "contactFrame": 228,
+  "finalHoldFrameRange": { "start": 336, "end": 360, "endExclusive": true, "displayedFrames": "336..=359" },
+  "samplingFrames": [0, 119, 120, 144, 168, 192, 216, 222, 227, 228, 239, 240, 264, 288, 312, 335, 336, 359],
+  "coordinateSystem": "primitive-assets.json: x left-to-right, y up, z toward camera, origin at bench centre (z=0)",
+  "beadKeyframes": {
+    "assetRef": "bead@3",
+    "appliesTo": ["story", "explainer"],
+    "interpolation": "linear between keyframes; constant before frame 120 and from frame 228 onward",
+    "restingPositionInBasin": [0.62, -0.56, 0.0],
+    "keyframes": [
+      { "frame": 0, "position": [-0.82, 0.62, 0.0] },
+      { "frame": 60, "position": [-0.82, 0.62, 0.0] },
+      { "frame": 119, "position": [-0.82, 0.62, 0.0] },
+      { "frame": 120, "position": [-0.82, 0.62, 0.0] },
+      { "frame": 144, "position": [-0.66, 0.56, 0.0] },
+      { "frame": 168, "position": [-0.46, 0.48, 0.0] },
+      { "frame": 192, "position": [-0.22, 0.38, 0.0] },
+      { "frame": 216, "position": [0.08, 0.24, 0.0] },
+      { "frame": 222, "position": [0.35, -0.05, 0.0] },
+      { "frame": 227, "position": [0.55, -0.42, 0.0] },
+      { "frame": 228, "position": [0.62, -0.56, 0.0] },
+      { "frame": 240, "position": [0.62, -0.56, 0.0] },
+      { "frame": 336, "position": [0.62, -0.56, 0.0] },
+      { "frame": 359, "position": [0.62, -0.56, 0.0] }
+    ]
+  },
+  "flowerKeyframes": {
+    "assetRef": "flower@1",
+    "appliesTo": ["story"],
+    "petalCount": 5,
+    "property": "petalOpeningAngleDeg (same angle for all 5 petals; 0 deg = closed and drooping, 75 deg = fully open bloom)",
+    "interpolation": "linear between keyframes; constant 0 deg before frame 240 and constant 75 deg from frame 336 onward",
+    "keyframes": [
+      { "frame": 0, "petalOpeningAngleDeg": 0 },
+      { "frame": 119, "petalOpeningAngleDeg": 0 },
+      { "frame": 228, "petalOpeningAngleDeg": 0 },
+      { "frame": 239, "petalOpeningAngleDeg": 0 },
+      { "frame": 240, "petalOpeningAngleDeg": 0 },
+      { "frame": 264, "petalOpeningAngleDeg": 19 },
+      { "frame": 288, "petalOpeningAngleDeg": 38 },
+      { "frame": 312, "petalOpeningAngleDeg": 56 },
+      { "frame": 335, "petalOpeningAngleDeg": 74 },
+      { "frame": 336, "petalOpeningAngleDeg": 75 },
+      { "frame": 359, "petalOpeningAngleDeg": 75 }
+    ]
+  },
+  "gaugeKeyframes": {
+    "assetRef": "local:gauge@1",
+    "appliesTo": ["explainer"],
+    "segmentCount": 1,
+    "property": "segmentState (off = unlit matte gray #6E737B; lit = amber #E89B2D)",
+    "interpolation": "step change at frame 240 (first frame after the Shot 3 cut, after contact at 228); no intermediate states",
+    "keyframes": [
+      { "frame": 0, "segmentState": "off", "segmentHex": "#6E737B" },
+      { "frame": 119, "segmentState": "off", "segmentHex": "#6E737B" },
+      { "frame": 227, "segmentState": "off", "segmentHex": "#6E737B" },
+      { "frame": 228, "segmentState": "off", "segmentHex": "#6E737B" },
+      { "frame": 239, "segmentState": "off", "segmentHex": "#6E737B" },
+      { "frame": 240, "segmentState": "lit", "segmentHex": "#E89B2D" },
+      { "frame": 336, "segmentState": "lit", "segmentHex": "#E89B2D" },
+      { "frame": 359, "segmentState": "lit", "segmentHex": "#E89B2D" }
+    ]
+  },
+  "assertions": [
+    {
+      "id": "assert:bead-x-monotonic-ltr",
+      "appliesTo": ["story", "explainer"],
+      "type": "monotonicIncreasing",
+      "subject": "bead@3",
+      "property": "position.x",
+      "frameRange": { "start": 120, "end": 228, "endExclusive": true },
+      "rule": "bead x strictly increases at every sampled frame from 120 to 228 (left-to-right transfer, motion-ltr@1; no reversal). x is constant on [0, 120) and on [228, 360)."
+    },
+    {
+      "id": "assert:bead-resting-in-basin-at-contact",
+      "appliesTo": ["story", "explainer"],
+      "type": "equalsAtAndAfter",
+      "subject": "bead@3",
+      "property": "position",
+      "frame": 228,
+      "expected": [0.62, -0.56, 0.0],
+      "rule": "At contact frame 228 the bead is at the basin resting position [0.62, -0.56, 0] and remains there for every frame in [228, 360)."
+    },
+    {
+      "id": "assert:flower-petals-open-after-contact",
+      "appliesTo": ["story"],
+      "type": "rangeThenHold",
+      "subject": "flower@1",
+      "property": "petalOpeningAngleDeg",
+      "rule": "Opening angle is 0 deg for all frames in [0, 240), rises monotonically to 75 deg at frame 336, and is held constant at 75 deg for every frame in [336, 360) (frames 336-359)."
+    },
+    {
+      "id": "assert:gauge-segment-lights-after-contact",
+      "appliesTo": ["explainer"],
+      "type": "stepThenHold",
+      "subject": "local:gauge@1",
+      "property": "segmentState",
+      "rule": "The single segment is off (#6E737B) for all frames in [0, 240), switches lit amber (#E89B2D) at frame 240 (after contact at 228), and is held constant lit for every frame in [240, 360), including the readable hold [336, 360)."
+    },
+    {
+      "id": "assert:final-hold-story",
+      "appliesTo": ["story"],
+      "type": "constantPose",
+      "frameRange": { "start": 336, "end": 360, "endExclusive": true },
+      "rule": "Every frame in [336, 360) renders the identical pose as frame 336: bead resting in basin, petals at 75 deg."
+    },
+    {
+      "id": "assert:final-hold-explainer",
+      "appliesTo": ["explainer"],
+      "type": "constantPose",
+      "frameRange": { "start": 336, "end": 360, "endExclusive": true },
+      "rule": "Every frame in [336, 360) renders the identical pose as frame 336: bead resting in basin, gauge segment lit amber."
+    },
+    {
+      "id": "assert:identical-bead-path-both-cuts",
+      "appliesTo": ["story", "explainer"],
+      "type": "identicalKeyframes",
+      "subject": "bead@3",
+      "rule": "Bead keyframes are byte-identical between the two cuts; only the Shot 3 indicator (flower vs gauge) and its tone differ."
+    }
+  ],
+  "tolerances": {
+    "positionSceneUnits": 0.01,
+    "petalAngleDeg": 1,
+    "note": "Segment state and contact frame are exact (no tolerance): contact at frame 228, gauge step at frame 240."
+  }
+}
