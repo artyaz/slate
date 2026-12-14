@@ -6,6 +6,7 @@
 
 #![deny(warnings)]
 
+pub mod cost_telemetry;
 pub mod policy_guard;
 pub mod recovery;
 pub mod shot_gate;
@@ -14,6 +15,7 @@ pub mod stage_executor;
 use slate_domain::*;
 use slate_ports::*;
 
+pub use cost_telemetry::*;
 pub use policy_guard::*;
 pub use recovery::*;
 pub use shot_gate::*;
