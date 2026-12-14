@@ -6,9 +6,14 @@
 #![allow(clippy::result_large_err)]
 
 pub mod artifact_store;
+pub mod provenance;
 pub mod run_store;
 
 pub use artifact_store::LocalArtifactStore;
+pub use provenance::{
+    ArtifactLineage, ArtifactProvenanceError, ArtifactProvenanceRecord, ArtifactProvenanceStore,
+    PublishWithProvenance,
+};
 pub use run_store::LocalRunStore;
 
 use sha2::{Digest, Sha256};
