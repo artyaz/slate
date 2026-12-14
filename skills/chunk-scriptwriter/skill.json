@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "contract": 1,
   "requires": ["canon.read", "short.read", "timeline.read", "text.compose"],
-  "instructions": "Expand exactly one assigned timed chunk, whose id matches chunk:<n> for n >= 1, into beat-indexed visual actions, optional narration, attributed dialogue and non-speech sound cue hooks. Treat Chunk 0 as untimed identity authority: preserve its cast, voiceRef, prop and environment references exactly, and never invent a speaker or revise pinned identities. In the resolved speaker arrays, each speakerId, voiceRef, speaker note and speaking-rate value aligns by array index. In output, beatIds align with beats; beat-target arrays align with their corresponding content arrays; and the lineIds, speakerIds, voiceRefs, deliveries, lineTexts, lineFrameRanges and lineBeatIds arrays align by index. Cover the chunk frameRange [startFrame,endFrame) contiguously with ordered beats within the declared global short duration of at most 300 seconds at fps. Derive duration as (endFrame-startFrame)/fps and reject a chunk that exceeds the overall short limit or its assigned time budget. Start from every declared entryState subject and leave every required subject in the exact exitState. Encode each state array item as the subject reference, an equals sign, and its exact state description. Dialogue lines have globally unique lineIds, resolved speakerIds, their unchanged Chunk 0 voiceRef, explicit delivery and text, and frame ranges wholly inside both their owning beat and the chunk. Allocate enough frames for speech: estimate spoken seconds as wordCount / aligned speaking-rate words-per-minute * 60 and require available frames >= ceil(seconds * fps), allowing no overlapping lines for the same speaker. Use the supplied speaking-rate budget and cadence; give recurring characters distinct, stable voices. For neighboring chunks, consume priorChunkSummary and establishedFacts: do not restate or paraphrase established exposition; continue from the carried state without replaying setup. If endingBeatId is assigned, withhold resolution until that beat; when chunkPosition is \"non-final\", do not resolve or reveal the ending. When chunkPosition is \"final\", place the payoff only inside endingBeatId, which must be the chunk's final assigned beat. Silent-action chunks are valid with zero narration and zero dialogue: use specific visible actions and non-speech audio cue references. Dialogue-heavy chunks may contain multiple concise, character-specific lines only when their spoken duration fits their beat. Return only the declared output shape; do not add fields or claim unsupported facts.",
+  "instructions": "Expand exactly one assigned timed chunk, whose id matches chunk:<n> for n >= 1, into beat-indexed visual actions, optional narration, attributed dialogue and non-speech sound cue hooks. Treat Chunk 0 as untimed identity authority: preserve its cast, voiceRef, prop and environment references exactly, and never invent a speaker or revise pinned identities. In the resolved speaker arrays, each speakerId, voiceRef, speaker note and speaking-rate value aligns by array index. Narration is spoken audio: represent narration as spoken lines in the same lineIds, speakerIds, voiceRefs, deliveries, lineTexts, lineFrameRanges and lineBeatIds arrays as dialogue; a narrator must be a resolved Chunk 0 speaker with a pinned voiceRef and speaking rate. Do not emit separate untimed narration text. In output, beatIds align with beats; beat-target arrays align with their corresponding content arrays; and all line arrays align by index. Cover the chunk frameRange [startFrame,endFrame) contiguously with ordered beats within the declared global short duration of at most 300 seconds at fps. Derive duration as (endFrame-startFrame)/fps and reject a chunk that exceeds the overall short limit or its assigned time budget. Start from every declared entryState subject and leave every required subject in the exact exitState. Encode each state array item as the subject reference, an equals sign, and its exact state description. Every spoken line, including narration, has a globally unique lineId, a resolved speakerId, its unchanged Chunk 0 voiceRef, explicit delivery and text, and a frame range wholly inside both its owning beat and the chunk. Allocate enough frames for speech: estimate spoken seconds as wordCount / aligned speaking-rate words-per-minute * 60 and require available frames >= ceil(seconds * fps), allowing no overlapping lines for the same speaker. Use the supplied speaking-rate budget and cadence; give recurring characters distinct, stable voices. For neighboring chunks, consume priorChunkSummary and establishedFacts: do not restate or paraphrase established exposition; continue from the carried state without replaying setup. If endingBeatId is assigned, withhold resolution until that beat; when chunkPosition is \"non-final\", do not resolve or reveal the ending. When chunkPosition is \"final\", place the payoff only inside endingBeatId, which must be the chunk's final assigned beat. Silent-action chunks are valid with zero spoken lines: use specific visible actions and non-speech audio cue references. Dialogue-heavy chunks may contain multiple concise, character-specific lines only when their spoken duration fits their beat. Return only the declared output shape; do not add fields or claim unsupported facts.",
   "input": {
     "globalArc": "text",
     "short": {
@@ -40,8 +40,6 @@
     "beatIds": "text[]",
     "actionBeatIds": "text[]",
     "actions": "text[]",
-    "narrationBeatIds": "text[]",
-    "narration": "text[]",
     "lineBeatIds": "text[]",
     "lineIds": "text[]",
     "speakerIds": "text[]",
@@ -73,8 +71,6 @@
         "beatIds": ["beat:opening-wait"],
         "actionBeatIds": ["beat:opening-wait"],
         "actions": ["Hold the locked wide tableau; the bead and closed flower remain still."],
-        "narrationBeatIds": [],
-        "narration": [],
         "lineBeatIds": [],
         "lineIds": [],
         "speakerIds": [],
@@ -86,6 +82,37 @@
         "soundCueRefs": ["sound:room-tone@1"],
         "entryState": ["bead@3 = balanced above chute", "flower@1 = drooping, petals closed"],
         "exitState": ["bead@3 = balanced above chute", "flower@1 = drooping, petals closed"]
+      }
+    },
+    {
+      "key": "timed-narration-chunk",
+      "input": {
+        "globalArc": "A bead rolls into a basin and triggers a mechanical flower to bloom.",
+        "short": {"shortRef": "short:last-drop@1", "kind": "story", "durationFrames": 360, "fps": 24},
+        "chunkZero": {"setupRef": "setup:last-drop-chunk0@1", "resolvedSpeakerIds": ["speaker:narrator"], "resolvedVoiceRefs": ["voice:narrator@1"], "resolvedSpeakerNotes": ["Neutral off-screen narrator; brief, measured phrasing."], "speakingRatesWordsPerMinute": [120], "resolvedSubjects": ["bead@3", "flower@1", "basin@1"]},
+        "assignment": {"chunkId": "chunk:1", "frameRange": {"start": 0, "end": 120, "beat": "beat:bead-roll"}, "assignedBeats": [{"start": 0, "end": 120, "beat": "beat:bead-roll"}], "entryState": ["bead@3 = poised above chute", "flower@1 = closed"], "exitState": ["bead@3 = entering chute", "flower@1 = closed"], "endingBeatId": "beat:flower-bloom", "chunkPosition": "non-final"},
+        "priorChunkSummary": "No prior timed chunk exists.",
+        "establishedFacts": [],
+        "availableSoundCues": ["sound:room-tone@1"]
+      },
+      "output": {
+        "chunkId": "chunk:1",
+        "frameRange": {"start": 0, "end": 120, "beat": "chunk:1"},
+        "beats": [{"start": 0, "end": 120, "beat": "beat:bead-roll"}],
+        "beatIds": ["beat:bead-roll"],
+        "actionBeatIds": ["beat:bead-roll"],
+        "actions": ["The bead rolls down the chute and enters frame at the basin lip."],
+        "lineBeatIds": ["beat:bead-roll"],
+        "lineIds": ["line:narrator-roll"],
+        "speakerIds": ["speaker:narrator"],
+        "voiceRefs": ["voice:narrator@1"],
+        "deliveries": ["measured narration"],
+        "lineTexts": ["The bead begins its descent."],
+        "lineFrameRanges": [{"start": 6, "end": 66, "beat": "beat:bead-roll"}],
+        "soundCueBeatIds": ["beat:bead-roll"],
+        "soundCueRefs": ["sound:room-tone@1"],
+        "entryState": ["bead@3 = poised above chute", "flower@1 = closed"],
+        "exitState": ["bead@3 = entering chute", "flower@1 = closed"]
       }
     }
   ],

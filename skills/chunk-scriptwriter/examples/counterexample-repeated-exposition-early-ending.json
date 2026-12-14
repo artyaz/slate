@@ -1,32 +1,272 @@
 {
   "exampleKey": "counterexample-repeated-exposition-early-ending",
-  "expectedResult": "reject",
-  "violations": ["no-repeated-exposition", "chunk-zero-speaker-resolution", "ending-beat-guard"],
-  "short": {"shortRef": "short:last-drop-dialogue@1", "kind": "story", "fps": 24, "frameRange": {"start": 0, "end": 360, "endExclusive": true}, "durationSeconds": 15},
-  "chunkZero": {"resolvedSpeakers": [{"speakerId": "speaker:maker", "voiceRef": "voice:maker@1"}, {"speakerId": "speaker:apprentice", "voiceRef": "voice:apprentice@1"}]},
-  "endingBeatId": "beat:flower-bloom",
-  "establishedFacts": ["The basin is steady.", "The maker gave a brief instruction; the apprentice confirmed readiness."],
   "chunks": [
     {
-      "chunkId": "chunk:1",
-      "chunkPosition": "non-final",
-      "frameRange": {"start": 0, "end": 180, "endExclusive": true},
-      "entryState": {"bead@3": "balanced above chute", "flower@1": "closed"},
-      "exitState": {"bead@3": "midway down chute", "flower@1": "closed"},
-      "beats": [{"beatId": "beat:setup", "frameRange": {"start": 0, "end": 180, "endExclusive": true}, "actions": ["The bead begins to roll."], "lines": [{"lineId": "line:setup-maker", "speakerId": "speaker:maker", "voiceRef": "voice:maker@1", "delivery": "measured", "text": "The basin is steady.", "frameRange": {"start": 10, "end": 70, "endExclusive": true}}]}]
+      "input": {
+        "globalArc": "A bead moves through a chute and triggers a flower bloom.",
+        "short": {
+          "shortRef": "short:last-drop-dialogue@1",
+          "kind": "story",
+          "durationFrames": 360,
+          "fps": 24
+        },
+        "chunkZero": {
+          "setupRef": "setup:last-drop-chunk0@1",
+          "resolvedSpeakerIds": [
+            "speaker:maker",
+            "speaker:apprentice"
+          ],
+          "resolvedVoiceRefs": [
+            "voice:maker@1",
+            "voice:apprentice@1"
+          ],
+          "resolvedSpeakerNotes": [
+            "speaker:maker; stable pinned voice",
+            "speaker:apprentice; stable pinned voice"
+          ],
+          "speakingRatesWordsPerMinute": [
+            180,
+            180
+          ],
+          "resolvedSubjects": [
+            "bead@3",
+            "flower@1",
+            "chute@2",
+            "basin@1"
+          ]
+        },
+        "assignment": {
+          "chunkId": "chunk:1",
+          "frameRange": {
+            "start": 0,
+            "end": 180,
+            "beat": "chunk:1"
+          },
+          "assignedBeats": [
+            {
+              "start": 0,
+              "end": 180,
+              "beat": "beat:setup"
+            }
+          ],
+          "entryState": [
+            "bead@3 = balanced above chute",
+            "flower@1 = closed"
+          ],
+          "exitState": [
+            "bead@3 = midway down chute",
+            "flower@1 = closed"
+          ],
+          "endingBeatId": "beat:flower-bloom",
+          "chunkPosition": "non-final"
+        },
+        "priorChunkSummary": "No prior timed chunk exists.",
+        "establishedFacts": [],
+        "availableSoundCues": []
+      },
+      "output": {
+        "chunkId": "chunk:1",
+        "frameRange": {
+          "start": 0,
+          "end": 180,
+          "beat": "chunk:1"
+        },
+        "beats": [
+          {
+            "start": 0,
+            "end": 180,
+            "beat": "beat:setup"
+          }
+        ],
+        "beatIds": [
+          "beat:setup"
+        ],
+        "actionBeatIds": [
+          "beat:setup"
+        ],
+        "actions": [
+          "The bead begins to roll."
+        ],
+        "lineBeatIds": [
+          "beat:setup"
+        ],
+        "lineIds": [
+          "line:setup-maker"
+        ],
+        "speakerIds": [
+          "speaker:maker"
+        ],
+        "voiceRefs": [
+          "voice:maker@1"
+        ],
+        "deliveries": [
+          "measured"
+        ],
+        "lineTexts": [
+          "The basin is steady."
+        ],
+        "lineFrameRanges": [
+          {
+            "start": 10,
+            "end": 70,
+            "beat": "beat:setup"
+          }
+        ],
+        "soundCueBeatIds": [],
+        "soundCueRefs": [],
+        "entryState": [
+          "bead@3 = balanced above chute",
+          "flower@1 = closed"
+        ],
+        "exitState": [
+          "bead@3 = midway down chute",
+          "flower@1 = closed"
+        ]
+      }
     },
     {
-      "chunkId": "chunk:2",
-      "chunkPosition": "final",
-      "frameRange": {"start": 180, "end": 360, "endExclusive": true},
-      "entryState": {"bead@3": "midway down chute", "flower@1": "closed"},
-      "exitState": {"bead@3": "resting in basin", "flower@1": "open"},
-      "priorChunkSummary": "The basin is steady.",
-      "establishedFacts": ["The basin is steady."],
-      "beats": [
-        {"beatId": "beat:premature-payoff", "frameRange": {"start": 180, "end": 228, "endExclusive": true}, "actions": ["Before contact, the flower suddenly blooms completely; the ending is resolved."], "lines": [{"lineId": "line:unknown-voice", "speakerId": "speaker:visitor", "voiceRef": "voice:visitor@1", "delivery": "dramatic", "text": "The basin is steady.", "frameRange": {"start": 181, "end": 228, "endExclusive": true}}]},
-        {"beatId": "beat:flower-bloom", "frameRange": {"start": 228, "end": 360, "endExclusive": true}, "actions": ["Hold the already-open flower."], "lines": []}
-      ]
+      "input": {
+        "globalArc": "A bead moves through a chute and triggers a flower bloom.",
+        "short": {
+          "shortRef": "short:last-drop-dialogue@1",
+          "kind": "story",
+          "durationFrames": 360,
+          "fps": 24
+        },
+        "chunkZero": {
+          "setupRef": "setup:last-drop-chunk0@1",
+          "resolvedSpeakerIds": [
+            "speaker:maker",
+            "speaker:apprentice"
+          ],
+          "resolvedVoiceRefs": [
+            "voice:maker@1",
+            "voice:apprentice@1"
+          ],
+          "resolvedSpeakerNotes": [
+            "speaker:maker; stable pinned voice",
+            "speaker:apprentice; stable pinned voice"
+          ],
+          "speakingRatesWordsPerMinute": [
+            180,
+            180
+          ],
+          "resolvedSubjects": [
+            "bead@3",
+            "flower@1",
+            "chute@2",
+            "basin@1"
+          ]
+        },
+        "assignment": {
+          "chunkId": "chunk:2",
+          "frameRange": {
+            "start": 180,
+            "end": 360,
+            "beat": "chunk:2"
+          },
+          "assignedBeats": [
+            {
+              "start": 180,
+              "end": 228,
+              "beat": "beat:premature-payoff"
+            },
+            {
+              "start": 228,
+              "end": 360,
+              "beat": "beat:flower-bloom"
+            }
+          ],
+          "entryState": [
+            "bead@3 = midway down chute",
+            "flower@1 = closed"
+          ],
+          "exitState": [
+            "bead@3 = resting in basin",
+            "flower@1 = open"
+          ],
+          "endingBeatId": "beat:flower-bloom",
+          "chunkPosition": "final"
+        },
+        "priorChunkSummary": "The basin is steady.",
+        "establishedFacts": [
+          "The basin is steady."
+        ],
+        "availableSoundCues": []
+      },
+      "output": {
+        "chunkId": "chunk:2",
+        "frameRange": {
+          "start": 180,
+          "end": 360,
+          "beat": "chunk:2"
+        },
+        "beats": [
+          {
+            "start": 180,
+            "end": 228,
+            "beat": "beat:premature-payoff"
+          },
+          {
+            "start": 228,
+            "end": 360,
+            "beat": "beat:flower-bloom"
+          }
+        ],
+        "beatIds": [
+          "beat:premature-payoff",
+          "beat:flower-bloom"
+        ],
+        "actionBeatIds": [
+          "beat:premature-payoff",
+          "beat:flower-bloom"
+        ],
+        "actions": [
+          "Before contact, the flower suddenly blooms completely; the ending is resolved.",
+          "Hold the already-open flower."
+        ],
+        "lineBeatIds": [
+          "beat:premature-payoff"
+        ],
+        "lineIds": [
+          "line:unknown-voice"
+        ],
+        "speakerIds": [
+          "speaker:visitor"
+        ],
+        "voiceRefs": [
+          "voice:visitor@1"
+        ],
+        "deliveries": [
+          "dramatic"
+        ],
+        "lineTexts": [
+          "The basin is steady."
+        ],
+        "lineFrameRanges": [
+          {
+            "start": 181,
+            "end": 228,
+            "beat": "beat:premature-payoff"
+          }
+        ],
+        "soundCueBeatIds": [],
+        "soundCueRefs": [],
+        "entryState": [
+          "bead@3 = midway down chute",
+          "flower@1 = closed"
+        ],
+        "exitState": [
+          "bead@3 = resting in basin",
+          "flower@1 = open"
+        ]
+      }
     }
+  ],
+  "expectedResult": "reject",
+  "violations": [
+    "no-repeated-exposition",
+    "chunk-zero-speaker-resolution",
+    "ending-beat-guard"
   ]
 }

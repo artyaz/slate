@@ -6,8 +6,8 @@ Contract v1 package `slate.chunk-scriptwriter@1.0.0` expands one assigned timed 
 
 - Use the global arc, assigned beats, chunk `[startFrame,endFrame)` and `fps`; the overall short must be at most 300 seconds.
 - Begin in every required `entryState` and end in every required `exitState`. Adjacent chunks carry each prior exit value into the next entry unchanged.
-- Resolve each line's `speakerId` and `voiceRef` exactly against Chunk 0. Keep a recurring character's voice and cadence stable; never invent a speaker.
-- Keep every beat and line inside the chunk. Lines must also fit their owning beat and speaking-rate budget; do not overlap lines from the same speaker.
+- Resolve each spoken line's `speakerId` and `voiceRef` exactly against Chunk 0. Narration is spoken audio: represent it in the same timed line arrays as dialogue, with a Chunk 0 narrator speaker, pinned voice and speaking rate. Never emit separate untimed narration text.
+- Keep every beat and spoken line, including narration, inside the chunk. Lines must also fit their owning beat and speaking-rate budget; do not overlap lines from the same speaker. For each line, require `availableFrames >= ceil(wordCount / speakingRateWordsPerMinute * 60 * fps)`.
 
 ## Continuity and ending
 
@@ -15,6 +15,6 @@ Use `priorChunkSummary` and `establishedFacts` to avoid repeating setup or expos
 
 ## Modes
 
-A silent-action chunk may have zero narration and dialogue lines. Make its visual actions legible and attach only available non-speech sound cue references. A dialogue-heavy chunk may use multiple attributed lines, provided each character voice is distinct and every line fits its beat's duration.
+A silent-action chunk may have zero spoken lines. Make its visual actions legible and attach only available non-speech sound cue references. A narration line uses the same line ID, speaker, voice, delivery, text, beat ID and frame range arrays as character dialogue, so it receives the identical beat-bounds and speaking-rate checks. A dialogue-heavy chunk may use multiple attributed lines, provided each character voice is distinct and every line fits its beat's duration.
 
 Worked examples and evaluation definitions are in `examples/` and `evaluations/`.
