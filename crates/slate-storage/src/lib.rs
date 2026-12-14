@@ -7,6 +7,7 @@
 
 pub mod artifact_store;
 pub mod asset_promotion;
+pub mod invalidation;
 pub mod project_directory;
 pub mod provenance;
 pub mod run_manifest;
@@ -17,6 +18,11 @@ pub use asset_promotion::{
     AssetPromotionStore, CandidateStatus, IntoPromotionApproval, PromotionApproval, PromotionError,
     PromotionPolicy, PromotionStatus, StagedAssetCandidate, StagedPromotionCandidate,
     StagedPromotionStatus,
+};
+pub use invalidation::{
+    local_override_node, pinned_shared_node, preview_invalidation, ArtifactKind, DependencyNode,
+    DependencyNodeId, InputChange, InvalidationError, InvalidationGraph, InvalidationPreview,
+    NodeVersion, PinnedAssetRef, PinnedAssetSkip, RebuildStep, UnpinPolicy,
 };
 pub use project_directory::{
     AssetSource, DirectoryAssetKind, DirectoryEntry, DirectoryError, DirectoryQuery,
