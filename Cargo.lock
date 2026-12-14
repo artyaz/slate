@@ -3013,6 +3013,7 @@ dependencies = [
  "sha2 0.10.9",
  "slate-domain",
  "slate-ports",
+ "slate-storage",
  "tokio",
 ]
 
