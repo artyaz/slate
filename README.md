@@ -50,6 +50,39 @@ Workspace layout: `crates/slate-domain` (pure, zero dependencies),
 the Laravel Rust entry point). The standalone benchmark crate under
 `benchmarks/agent-frameworks` is excluded from this workspace.
 
+## Offline CI & Local Verification
+
+Run the full offline gate locally with one command — the same command
+GitHub Actions runs on every pull request and push to `main` /
+`development` (`.github/workflows/ci.yml`), so local and CI cannot drift:
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+./scripts/ci-offline.sh
+```
+
+No model credentials are needed: `SLATE_PROVIDER_API_KEY` must be unset
+and `SLATE_RUN_MODE=offline`. The script (fail-fast) runs:
+
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo test --workspace` (ignored tests excluded by default)
+4. Hexagonal purity guard: `cargo tree -p slate-domain --edges normal`
+   must list only `slate-domain` (zero external crates).
+5. Offline app smoke test into a temporary directory (cleaned up on
+   exit), run twice: `slate-app -- smoke` must exit 0 with
+   `verified_frame_count=360`, `mode=offline`, `paid_calls=0`, and
+   identical idempotent replay output.
+6. JSON/contract gate: every `.json` fixture under `fixtures/`, `docs/`,
+   and `skills/` must parse with no duplicate keys (a malformed fixture
+   blocks acceptance), plus `cargo test` for the standalone
+   `benchmarks/agent-frameworks` crate when its `Cargo.lock` is present.
+
+Tests requiring real media binaries (`ffmpeg`, `blender` — the documented
+`real-media` feature gated behind `#[ignore]`) or live model providers
+(`live-capped` mode, run with `--ignored`) are separated from this default
+offline job: they run manually only, never in the default PR CI gate.
+
 ## Branch & Contribution Workflow
 
 - `development` is the active integration branch.
