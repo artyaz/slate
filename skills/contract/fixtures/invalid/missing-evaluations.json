@@ -1,0 +1,13 @@
+{
+  "id": "slate.creative-director",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [],
+  "instructions": "Return a concise visual direction with a complete timed payoff.",
+  "input": {"kind": "story|explainer", "fps": "positiveInteger", "frameCount": "positiveInteger"},
+  "output": {"fps": "positiveInteger", "frameCount": "positiveInteger", "pacing": "beat[]"},
+  "examples": [
+    {"key": "minimal", "input": {}, "output": {}}
+  ],
+  "evaluations": []
+}
