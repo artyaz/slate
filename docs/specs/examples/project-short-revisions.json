@@ -1,0 +1,295 @@
+{
+  "$comment": "SLA-26 worked example for docs/specs/product-contract.md Section 6. Project directory revision 1 defines Mira; Short 1 pins revision 1 in the blue jacket; Short 2 pins the same char:mira@1 and voice:mira-warm@1 while overriding the costume to a yellow raincoat, introduces local supporting character Theo, and promotes him to create project directory revision 2 without mutating revision 1.",
+  "contract": "slate.product-contract",
+  "contractVersion": 1,
+  "issue": "SLA-26",
+  "title": "Project and short revisions: Mira worked example",
+  "spec": "docs/specs/product-contract.md",
+  "deliverable": {
+    "primary": "one ready-to-play 9:16 vertical MP4 with a synchronized audio track",
+    "aspectRatio": "9:16",
+    "container": "MP4",
+    "audioTrack": "synchronized audio track required; verified in the decoded file",
+    "separateRecord": "provenance, cost, and audit record (separate from the MP4)",
+    "durationSeconds": {
+      "minExclusive": 0,
+      "maxInclusive": 300,
+      "rule": "duration must be strictly greater than 0 and at most 300 seconds"
+    },
+    "frameRanges": "integer frame ranges [start, end) throughout; frameCount = end - start; last displayed frame = end - 1",
+    "exampleFps": 24,
+    "maxFramesAtExampleFps": 7200,
+    "boundaryAtExampleFps": {
+      "passes": "[0, 7200)",
+      "fails": "7201 frames"
+    },
+    "audioRules": {
+      "silentCharactersValid": true,
+      "missingAudioTrackRejected": true,
+      "nonSpeechAudioSatisfiesTrackRequirement": "a valid foley and ambient audio track counts as the synchronized audio track for a cut whose characters are silent"
+    }
+  },
+  "entities": {
+    "Project": {
+      "owns": "shared ideas, references, style, cast, voices, sets, props and skills, as immutable directory revisions",
+      "stability": "stable identities, revision history and project boundaries; a published directory revision never changes in place"
+    },
+    "Short": {
+      "owns": "brief, chosen outline, local overrides, setup (Chunk 0), timed chunks 1..N, and the edit",
+      "stability": "an edit to one short never changes another short or the pinned project directory"
+    },
+    "Run": {
+      "owns": "one attempt at a specific short revision: pinned inputs, budgets, tool access, stage results and costs",
+      "stability": "a retry uses the same inputs; changed inputs produce a new short revision"
+    },
+    "Artifact": {
+      "owns": "a script, scene, recording, frame set, mix or export",
+      "stability": "immutable content hash, producing stage and upstream revisions"
+    }
+  },
+  "chunkRules": {
+    "chunk0": {
+      "kind": "untimed setup",
+      "resolves": [
+        "cast",
+        "voices",
+        "sets",
+        "lighting anchors",
+        "prop states"
+      ],
+      "screenTimeSeconds": 0,
+      "framesInEdit": 0,
+      "speechInEdit": 0,
+      "captionsInEdit": 0,
+      "timeAssignedRejected": true
+    },
+    "timedChunks": {
+      "numbering": "1..N",
+      "coverage": "[0, totalFrames) exactly, with no gaps and no overlaps"
+    }
+  },
+  "project": {
+    "id": "project:slate-demo",
+    "directoryRevisions": [
+      {
+        "revision": 1,
+        "immutable": true,
+        "characters": [
+          {
+            "id": "char:mira@1",
+            "name": "Mira",
+            "defaultCostume": "blue jacket",
+            "defaultVoice": "voice:mira-warm@1"
+          }
+        ],
+        "voices": [
+          {
+            "id": "voice:mira-warm@1",
+            "name": "Mira warm voice",
+            "forCharacter": "char:mira@1"
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "immutable": true,
+        "createdBy": "promotion from Short 2 of its local supporting character Theo",
+        "characters": [
+          {
+            "id": "char:mira@1",
+            "name": "Mira",
+            "defaultCostume": "blue jacket",
+            "defaultVoice": "voice:mira-warm@1"
+          },
+          {
+            "id": "char:theo@1",
+            "name": "Theo",
+            "role": "supporting character",
+            "promotedFromLocalId": "local:theo",
+            "promotedFromShort": "short:2"
+          }
+        ],
+        "voices": [
+          {
+            "id": "voice:mira-warm@1",
+            "name": "Mira warm voice",
+            "forCharacter": "char:mira@1"
+          }
+        ],
+        "note": "Directory revision 2 adds Theo for future runs. Directory revision 1 is unchanged and is not mutated in place."
+      }
+    ]
+  },
+  "shorts": [
+    {
+      "id": "short:1",
+      "title": "Short 1",
+      "pinsDirectoryRevision": 1,
+      "cast": [
+        {
+          "character": "char:mira@1",
+          "voice": "voice:mira-warm@1",
+          "costume": "blue jacket",
+          "costumeSource": "project directory revision 1 default (no local override)"
+        }
+      ],
+      "localCharacters": [],
+      "chunk0": {
+        "timed": false,
+        "screenTimeSeconds": 0,
+        "framesInEdit": 0,
+        "speechInEdit": 0,
+        "captionsInEdit": 0,
+        "resolves": [
+          "cast: char:mira@1",
+          "voices: voice:mira-warm@1",
+          "sets",
+          "lighting anchors",
+          "prop states"
+        ]
+      },
+      "timedChunks": [
+        {
+          "chunk": 1,
+          "frames": "[0, 360)",
+          "beatIds": [
+            "short1-beat-1",
+            "short1-beat-2",
+            "short1-beat-3"
+          ]
+        }
+      ],
+      "effect": "Short 1 uses Mira in her blue jacket, exactly as defined by char:mira@1 in directory revision 1."
+    },
+    {
+      "id": "short:2",
+      "title": "Short 2",
+      "pinsDirectoryRevision": 1,
+      "cast": [
+        {
+          "character": "char:mira@1",
+          "voice": "voice:mira-warm@1",
+          "costume": "yellow raincoat",
+          "costumeSource": "Short 2 local override of the directory revision 1 default blue jacket",
+          "override": {
+            "field": "costume",
+            "from": "blue jacket",
+            "to": "yellow raincoat",
+            "scope": "short:2 only"
+          }
+        }
+      ],
+      "localCharacters": [
+        {
+          "localId": "local:theo",
+          "name": "Theo",
+          "role": "supporting character",
+          "scope": "short:2 only, until promoted",
+          "notInDirectoryRevision": 1
+        }
+      ],
+      "chunk0": {
+        "timed": false,
+        "screenTimeSeconds": 0,
+        "framesInEdit": 0,
+        "speechInEdit": 0,
+        "captionsInEdit": 0,
+        "resolves": [
+          "cast: char:mira@1 (pinned), local:theo (short-local)",
+          "voices: voice:mira-warm@1",
+          "sets",
+          "lighting anchors",
+          "prop states"
+        ]
+      },
+      "timedChunks": [
+        {
+          "chunk": 1,
+          "frames": "[0, 360)",
+          "beatIds": [
+            "short2-beat-1",
+            "short2-beat-2",
+            "short2-beat-3"
+          ]
+        }
+      ],
+      "promotion": {
+        "action": "promote/publish local supporting character Theo to the project",
+        "fromLocalId": "local:theo",
+        "toCharacter": "char:theo@1",
+        "createsDirectoryRevision": 2,
+        "mutatesDirectoryRevision1InPlace": false,
+        "availableTo": "future runs and shorts that pin directory revision 2"
+      },
+      "effect": "Short 2 pins the same char:mira@1 and voice:mira-warm@1 as Short 1, but Mira wears a yellow raincoat in Short 2 only. Neither the project directory revision 1 default (blue jacket) nor Short 1 changes."
+    }
+  ],
+  "invariantsProved": [
+    "Directory revision 1 still defines char:mira@1 with default blue jacket and voice:mira-warm@1 after Short 2's yellow raincoat override.",
+    "Short 1 still uses Mira in her blue jacket after Short 2's override; an edit to Short 2 never changes Short 1.",
+    "Theo starts as a Short 2 local entry (local:theo) and is promoted to char:theo@1 in project directory revision 2.",
+    "Promotion creates directory revision 2 for future runs without mutating directory revision 1 in place, and without retroactively changing Short 1 or Short 2, which both pinned revision 1."
+  ],
+  "acceptanceRejectionMatrix": [
+    {
+      "id": "A1",
+      "case": "Valid 15s cut with silent characters",
+      "input": "15s (360 frames at 24fps), range [0, 360), silent characters, valid foley/ambient audio track synchronized to the picture",
+      "expected": "Accept"
+    },
+    {
+      "id": "A2",
+      "case": "Exact 300s boundary",
+      "input": "300s (7200 frames at 24fps), range [0, 7200), full coverage, synchronized audio track present",
+      "expected": "Accept"
+    },
+    {
+      "id": "R1",
+      "case": "Overlength cut",
+      "input": "7201 frames at 24fps (more than 300 seconds), e.g. [0, 7201)",
+      "expected": "Reject"
+    },
+    {
+      "id": "R2",
+      "case": "Export missing audio track",
+      "input": "MP4 with complete picture but no audio track in the decoded file",
+      "expected": "Reject"
+    },
+    {
+      "id": "R3",
+      "case": "Empty cut",
+      "input": "0 frames, [0, 0)",
+      "expected": "Reject"
+    },
+    {
+      "id": "R4",
+      "case": "Time/frames assigned to Chunk 0",
+      "input": "Chunk 0 given a frame range, duration, speech, or captions in the edit",
+      "expected": "Reject"
+    },
+    {
+      "id": "R5",
+      "case": "Duplicate beat IDs",
+      "input": "same beat ID assigned more than once in a short",
+      "expected": "Reject"
+    },
+    {
+      "id": "R6",
+      "case": "Unknown speaker reference",
+      "input": "line attributed to a speaker resolving in neither Chunk 0 nor the pinned directory revision",
+      "expected": "Reject"
+    },
+    {
+      "id": "R7",
+      "case": "Timeline gaps",
+      "input": "timed chunks leave frames uncovered inside [0, totalFrames)",
+      "expected": "Reject"
+    },
+    {
+      "id": "R8",
+      "case": "Timeline overlaps",
+      "input": "timed chunks share frames inside [0, totalFrames)",
+      "expected": "Reject"
+    }
+  ]
+}
