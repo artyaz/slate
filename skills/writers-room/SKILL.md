@@ -26,4 +26,4 @@ Every pitch returns `canonUsed`, `strategy`, `hook`, `payoff`, `beats`, `duratio
 - Never exceed 300 seconds or return an incomplete, gapped, overlapping, or out-of-range timeline.
 - Never hide a required payoff, reverse a pinned motion direction, or add unrequested narration or characters.
 
-Packages are declarative Contract v1 data. Runtimes validate the package, capabilities, references, values, and complete timeline before using its instructions; examples are normative.
+Packages are declarative Contract v1 data. Contract v1 runtimes validate the package, capabilities, references, values, and contiguous `[0, frameCount)` timeline before using its instructions, while Slate domain validation and the `timeline-invalid` rubric gate enforce the `frameCount <= fps * 300` (300-second) product ceiling; examples are normative.
