@@ -1,0 +1,14 @@
+[package]
+name = "slate-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Pure domain types and validation rules for Slate (zero external dependencies)."
+
+# Intentionally no dependencies: `cargo tree -p slate-domain` must show
+# only slate-domain itself. See docs/architecture/rust-modules.md section 5.
+[dependencies]
+
+[lints]
+workspace = true

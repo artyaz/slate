@@ -1,0 +1,20 @@
+//! Storage adapters: SQLite-backed `LocalRunStore` and local
+//! content-addressed `LocalArtifactStore`.
+
+#![deny(warnings)]
+// The spec-pinned RunStoreError is large by design; helpers return it directly.
+#![allow(clippy::result_large_err)]
+
+pub mod artifact_store;
+pub mod run_store;
+
+pub use artifact_store::LocalArtifactStore;
+pub use run_store::LocalRunStore;
+
+use sha2::{Digest, Sha256};
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}

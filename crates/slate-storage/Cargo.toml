@@ -1,0 +1,19 @@
+[package]
+name = "slate-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "SQLite run store and local content-addressed artifact store for Slate."
+
+[dependencies]
+slate-domain.workspace = true
+slate-ports.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+sha2.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

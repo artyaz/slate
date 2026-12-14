@@ -1,0 +1,16 @@
+[package]
+name = "slate-ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Port traits and typed contracts for Slate adapters."
+
+[dependencies]
+slate-domain.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

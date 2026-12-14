@@ -1,0 +1,1061 @@
+//! Local content-addressed artifact store.
+//!
+//! Blobs are keyed by SHA-256 alone and are immutable: bytes go to a temp
+//! file, are hashed and verified, fsynced, then renamed into place. An
+//! existing blob is never overwritten. Per-project grants live in a separate
+//! append-only grant record keyed by `(project_id, hash)`; reads require the
+//! caller's own grant.
+
+use crate::sha256_hex;
+use slate_domain::*;
+use slate_ports::*;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+struct ArtifactStoreInner {
+    root: PathBuf,
+    grants: Mutex<HashMap<(String, String), ArtifactGrant>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalArtifactStore {
+    inner: Arc<ArtifactStoreInner>,
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn from_hex(s: &str) -> Result<Vec<u8>, ArtifactStoreError> {
+    if !s.len().is_multiple_of(2) {
+        return Err(storage_err("malformed grant encoding"));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| storage_err("malformed grant encoding"))?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| storage_err("malformed grant encoding"))?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
+
+/// Verify an already-existing blob without unbounded allocation: check
+/// metadata length against the expected length first, then read at most
+/// `expected + 1` bytes and hash exactly those bytes.
+fn verify_existing_blob(
+    path: &Path,
+    expected_hash: &ContentHash,
+    expected_len: u64,
+) -> Result<(), ArtifactStoreError> {
+    let file = std::fs::File::open(path).map_err(storage_err)?;
+    let metadata_len = file
+        .metadata()
+        .map_err(|e| storage_err(format!("artifact metadata failed: {e}")))?
+        .len();
+    if metadata_len != expected_len {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: expected_len,
+            actual: metadata_len,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(expected_len.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(storage_err)?;
+    if bytes.len() as u64 > expected_len {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: expected_len,
+            actual: bytes.len() as u64,
+        });
+    }
+    let actual = ContentHash::new(sha256_hex(&bytes))
+        .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
+    if actual != *expected_hash {
+        return Err(ArtifactStoreError::HashMismatch {
+            expected: expected_hash.clone(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+fn storage_err(reason: impl std::fmt::Display) -> ArtifactStoreError {
+    ArtifactStoreError::StorageFailed {
+        reason: reason.to_string(),
+    }
+}
+
+/// Read a blob through a bounded reader: metadata length is checked against
+/// the expected size before any allocation, and at most `expected + 1`
+/// bytes are read, so an oversized/corrupt blob cannot exhaust memory.
+/// Hash and exact size are validated over the bytes actually read.
+fn read_blob_bounded(path: &Path, artifact: &ArtifactRef) -> Result<Vec<u8>, ArtifactStoreError> {
+    let file = std::fs::File::open(path).map_err(|_| ArtifactStoreError::NotFound {
+        hash: artifact.hash.clone(),
+    })?;
+    let metadata_len = file
+        .metadata()
+        .map_err(|e| storage_err(format!("artifact metadata failed: {e}")))?
+        .len();
+    if metadata_len != artifact.size_bytes {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: artifact.size_bytes,
+            actual: metadata_len,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(artifact.size_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(storage_err)?;
+    if bytes.len() as u64 > artifact.size_bytes {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: artifact.size_bytes,
+            actual: bytes.len() as u64,
+        });
+    }
+    let actual_hash = ContentHash::new(sha256_hex(&bytes))
+        .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
+    if actual_hash != artifact.hash {
+        return Err(ArtifactStoreError::HashMismatch {
+            expected: artifact.hash.clone(),
+            actual: actual_hash,
+        });
+    }
+    if bytes.len() as u64 != artifact.size_bytes {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: artifact.size_bytes,
+            actual: bytes.len() as u64,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Per-grant lock file guard for the no-hard-link grant publish fallback.
+/// Acquired with `create_new` (exclusive) and removed on drop, so every
+/// exit path this process controls cleans the lock up. A crash can leave
+/// the lock file behind; the holder only needs a single rename under it,
+/// so a lock untouched for 30 seconds is reclaimed as stale. Leftover
+/// lock files are ignored on open (they do not end in `.grant`).
+struct GrantPublishLock {
+    path: PathBuf,
+}
+
+impl GrantPublishLock {
+    fn acquire(lock_path: &Path) -> Result<Self, ArtifactStoreError> {
+        for _ in 0..200 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(lock_path)
+            {
+                Ok(file) => {
+                    let _ = file.sync_all();
+                    return Ok(Self {
+                        path: lock_path.to_path_buf(),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(metadata) = std::fs::metadata(lock_path) {
+                        let stale = metadata
+                            .modified()
+                            .map(|modified| {
+                                modified
+                                    .elapsed()
+                                    .map(|age| age.as_secs() >= 30)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        if stale {
+                            let _ = std::fs::remove_file(lock_path);
+                            continue;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(storage_err(e)),
+            }
+        }
+        Err(storage_err(
+            "timed out acquiring grant publish lock (fail closed)",
+        ))
+    }
+}
+
+impl Drop for GrantPublishLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl LocalArtifactStore {
+    /// Open (creating if needed) the store at `root`. Creates `blobs/` and
+    /// loads any existing grant records.
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ArtifactStoreError> {
+        let root = root.as_ref().to_path_buf();
+        let blobs = root.join("blobs");
+        std::fs::create_dir_all(&blobs).map_err(storage_err)?;
+        let mut grants = HashMap::new();
+        // Per-grant atomic files: grants/<project_hex>/<hash>.grant
+        // Leftover `.tmp-*` files from a crashed write are ignored.
+        let grants_dir = root.join("grants");
+        if grants_dir.exists() {
+            for proj_entry in std::fs::read_dir(&grants_dir).map_err(storage_err)? {
+                let proj_entry = proj_entry.map_err(storage_err)?;
+                let proj_path = proj_entry.path();
+                if !proj_path.is_dir() {
+                    continue;
+                }
+                for entry in std::fs::read_dir(&proj_path).map_err(storage_err)? {
+                    let entry = entry.map_err(storage_err)?;
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if name_str.starts_with(".tmp-") {
+                        continue;
+                    }
+                    if !name_str.ends_with(".grant") {
+                        continue;
+                    }
+                    let text = std::fs::read_to_string(entry.path()).map_err(storage_err)?;
+                    let line = text.trim_end_matches(['\n', '\r']);
+                    if line.is_empty() {
+                        return Err(storage_err("malformed grant file: empty"));
+                    }
+                    // Any malformed complete grant file is a hard error:
+                    // never silently accept a forged/corrupt grant record.
+                    let grant = parse_grant_line(line)?;
+                    // File location must match its content.
+                    let expected_name = format!("{}.grant", grant.hash.as_str());
+                    if name_str != expected_name
+                        || proj_path.file_name().and_then(|n| n.to_str())
+                            != Some(to_hex(grant.project_id.as_str().as_bytes()).as_str())
+                    {
+                        return Err(storage_err(
+                            "malformed grant file: location does not match content",
+                        ));
+                    }
+                    let key = (
+                        grant.project_id.as_str().to_string(),
+                        grant.hash.as_str().to_string(),
+                    );
+                    grants.insert(key, grant);
+                }
+            }
+        }
+        Ok(Self {
+            inner: Arc::new(ArtifactStoreInner {
+                root,
+                grants: Mutex::new(grants),
+            }),
+        })
+    }
+
+    fn blobs_dir(&self) -> PathBuf {
+        self.inner.root.join("blobs")
+    }
+    fn root(&self) -> &Path {
+        &self.inner.root
+    }
+
+    /// Blob path for a validated hash. The hash is 64 lowercase hex, so it
+    /// cannot escape `blobs/`; the parent check is defense in depth.
+    fn blob_path(&self, hash: &ContentHash) -> Result<PathBuf, ArtifactStoreError> {
+        let blobs = self.blobs_dir();
+        let path = blobs.join(hash.as_str());
+        let parent_ok = path.parent().map(|p| p == blobs).unwrap_or(false);
+        if !parent_ok || hash.as_str().contains('/') || hash.as_str().contains('\\') {
+            return Err(storage_err("artifact hash escapes the blob directory"));
+        }
+        Ok(path)
+    }
+
+    fn grant_dest(&self, grant: &ArtifactGrant) -> (PathBuf, PathBuf) {
+        let proj_hex = to_hex(grant.project_id.as_str().as_bytes());
+        let dir = self.root().join("grants").join(&proj_hex);
+        let dest = dir.join(format!("{}.grant", grant.hash.as_str()));
+        (dir, dest)
+    }
+
+    /// Load and validate the durable grant file at `dest`.
+    fn load_grant_file(dest: &Path) -> Result<ArtifactGrant, ArtifactStoreError> {
+        let text = std::fs::read_to_string(dest).map_err(storage_err)?;
+        let line = text.trim_end_matches(['\n', '\r']);
+        if line.is_empty() {
+            return Err(storage_err("malformed grant file: empty"));
+        }
+        let grant = parse_grant_line(line)?;
+        let expected_name = format!("{}.grant", grant.hash.as_str());
+        let dir_hex = dest
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if dest.file_name().and_then(|n| n.to_str()) != Some(expected_name.as_str())
+            || dir_hex != to_hex(grant.project_id.as_str().as_bytes())
+        {
+            return Err(storage_err(
+                "malformed grant file: location does not match content",
+            ));
+        }
+        Ok(grant)
+    }
+
+    fn record_grant(&self, grant: &ArtifactGrant) -> Result<(), ArtifactStoreError> {
+        // Hold the lock across persistence, and persist+fsync BEFORE the
+        // in-memory insert, so an I/O failure never leaves a volatile grant.
+        // Grants are immutable: publish is no-replace (hard link), and an
+        // existing durable grant is authoritative — a conflicting request
+        // (different run_id scope or producing_stage) is rejected and the
+        // durable grant is never overwritten or replaced in memory.
+        let mut map = self
+            .inner
+            .grants
+            .lock()
+            .map_err(|_| storage_err("grant lock poisoned"))?;
+        let key = (
+            grant.project_id.as_str().to_string(),
+            grant.hash.as_str().to_string(),
+        );
+        let enc = |s: &str| to_hex(s.as_bytes());
+        let line = format!(
+            "{}\t{}\t{}\t{}\n",
+            enc(grant.project_id.as_str()),
+            enc(grant.hash.as_str()),
+            enc(grant.run_id.as_ref().map_or("", |r| r.as_str())),
+            enc(grant.producing_stage.as_str())
+        );
+        let (dir, dest) = self.grant_dest(grant);
+        // Reconcile with an existing durable/cached grant: identical reuse
+        // is Ok; any scope/stage conflict is an error and the authoritative
+        // existing grant stays cached.
+        let reconcile = |map: &mut HashMap<(String, String), ArtifactGrant>,
+                         existing: &ArtifactGrant|
+         -> Result<(), ArtifactStoreError> {
+            if existing == grant {
+                map.insert(key.clone(), existing.clone());
+                Ok(())
+            } else {
+                map.insert(key.clone(), existing.clone());
+                Err(ArtifactStoreError::Unauthorized {
+                    hash: grant.hash.clone(),
+                })
+            }
+        };
+        if dest.exists() {
+            let existing = Self::load_grant_file(&dest)?;
+            return reconcile(&mut map, &existing);
+        }
+        if let Some(existing) = map.get(&key).cloned() {
+            return reconcile(&mut map, &existing);
+        }
+        std::fs::create_dir_all(&dir).map_err(storage_err)?;
+        // Unique exclusive temp -> write -> fsync -> hard-link publish
+        // (no-replace). A crash before publish leaves only a `.tmp-*`
+        // leftover (ignored on open), never a torn grant.
+        let mut tmp_path = PathBuf::new();
+        let mut file_opt: Option<std::fs::File> = None;
+        for _ in 0..64 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+            let candidate = dir.join(format!(
+                ".tmp-{}-{}-{seq}",
+                grant.hash.as_str(),
+                std::process::id()
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    tmp_path = candidate;
+                    file_opt = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(storage_err(e)),
+            }
+        }
+        let mut file = match file_opt {
+            Some(f) => f,
+            None => return Err(storage_err("could not create unique grant temp file")),
+        };
+        if let Err(e) = file
+            .write_all(line.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(storage_err(e));
+        }
+        drop(file);
+        match std::fs::hard_link(&tmp_path, &dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                // Best-effort directory fsync so the publish is durable.
+                if let Ok(d) = std::fs::File::open(&dir) {
+                    let _ = d.sync_all();
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // A concurrent store published first: the durable grant
+                // wins. Load it and reconcile instead of overwriting.
+                let _ = std::fs::remove_file(&tmp_path);
+                let existing = Self::load_grant_file(&dest)?;
+                return reconcile(&mut map, &existing);
+            }
+            Err(e) => {
+                // Filesystem without hard links: never open/write directly
+                // into dest — a crash or power loss mid-write would leave
+                // a torn/partial authoritative `.grant` file that bricks
+                // the store on reopen. `tmp_path` already holds the
+                // complete line, written and fsynced above before the
+                // hard-link attempt. Publish that synced temp file by
+                // rename under a per-grant lock file, verifying dest is
+                // still absent inside the lock (rename alone would
+                // replace a concurrent publisher's grant). The lock guard
+                // removes the lock file on every exit path here; a crash
+                // can leave only ignored temp/lock leftovers, never a
+                // torn dest.
+                let lock_path = dir.join(format!(".{}.grant.lock", grant.hash.as_str()));
+                let _lock = match GrantPublishLock::acquire(&lock_path) {
+                    Ok(lock) => lock,
+                    Err(lock_err) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        return Err(lock_err);
+                    }
+                };
+                if dest.exists() {
+                    // A concurrent publisher won under the lock: the
+                    // durable grant wins, reconciled like the hard-link
+                    // AlreadyExists path above.
+                    let _ = std::fs::remove_file(&tmp_path);
+                    let existing = Self::load_grant_file(&dest)?;
+                    return reconcile(&mut map, &existing);
+                }
+                match std::fs::rename(&tmp_path, &dest) {
+                    Ok(()) => {
+                        if let Ok(d) = std::fs::File::open(&dir) {
+                            let _ = d.sync_all();
+                        }
+                    }
+                    Err(e2) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        return Err(storage_err(format!("publishing grant failed: {e2}: {e}")));
+                    }
+                }
+                // `_lock` drops at the end of this arm, removing the
+                // lock file after the rename is durable.
+            }
+        }
+        map.insert(key, grant.clone());
+        Ok(())
+    }
+
+    fn own_grant(
+        &self,
+        hash: &ContentHash,
+        auth: &ReadAuthorization,
+    ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        let map = self
+            .inner
+            .grants
+            .lock()
+            .map_err(|_| storage_err("grant lock poisoned"))?;
+        let key = (
+            auth.project_id.as_str().to_string(),
+            hash.as_str().to_string(),
+        );
+        let grant = map
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| ArtifactStoreError::Unauthorized { hash: hash.clone() })?;
+        // Run-scoped grants are bound to exactly one run: a caller with
+        // a different run (or no run) must not use them. Project-wide
+        // grants (run_id == None) remain readable by runs in the project.
+        if let Some(grant_run) = &grant.run_id {
+            if auth.run_id.as_ref() != Some(grant_run) {
+                return Err(ArtifactStoreError::Unauthorized { hash: hash.clone() });
+            }
+        }
+        Ok(grant)
+    }
+}
+
+fn parse_grant_line(line: &str) -> Result<ArtifactGrant, ArtifactStoreError> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() != 4 {
+        return Err(storage_err("malformed grant row: wrong field count"));
+    }
+    let dec = |s: &str| -> Result<String, ArtifactStoreError> {
+        String::from_utf8(from_hex(s)?).map_err(|_| storage_err("malformed grant row: utf8"))
+    };
+    let run_raw = dec(parts[2])?;
+    // Domain constructors reject control characters, so a forged row
+    // smuggling newline/tab into an ID fails here.
+    Ok(ArtifactGrant {
+        project_id: ProjectId::new(dec(parts[0])?).map_err(storage_err)?,
+        hash: ContentHash::new(dec(parts[1])?).map_err(storage_err)?,
+        run_id: if run_raw.is_empty() {
+            None
+        } else {
+            Some(RunId::new(run_raw).map_err(storage_err)?)
+        },
+        producing_stage: StageId::new(dec(parts[3])?).map_err(storage_err)?,
+    })
+}
+
+#[allow(async_fn_in_trait)]
+impl ArtifactStore for LocalArtifactStore {
+    async fn put(&self, put: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+        let hash = ContentHash::new(sha256_hex(&put.content))
+            .map_err(|e| storage_err(format!("computed hash invalid: {e}")))?;
+        let dest = self.blob_path(&hash)?;
+        if dest.exists() {
+            // Never mutate an existing blob: verify it still matches
+            // (metadata length first, then bounded read), then reuse.
+            verify_existing_blob(&dest, &hash, put.content.len() as u64)?;
+        } else {
+            // Unique per-operation temp file, exclusively created, so
+            // concurrent identical puts never share a temp path.
+            let mut tmp = PathBuf::new();
+            let mut file: Option<std::fs::File> = None;
+            for _ in 0..64 {
+                let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+                let candidate = self.root().join(format!(
+                    ".tmp-{}-{}-{seq}",
+                    hash.as_str(),
+                    std::process::id()
+                ));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&candidate)
+                {
+                    Ok(f) => {
+                        tmp = candidate;
+                        file = Some(f);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(storage_err(e)),
+                }
+            }
+            let mut file = match file {
+                Some(f) => f,
+                None => return Err(storage_err("could not create unique temp file")),
+            };
+            let write_result = file.write_all(&put.content).and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(e) = write_result {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(storage_err(e));
+            }
+            // Publish without clobbering an already-present blob: hard-link
+            // fails with AlreadyExists if a concurrent put won the race.
+            match std::fs::hard_link(&tmp, &dest) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = std::fs::remove_file(&tmp);
+                    verify_existing_blob(&dest, &hash, put.content.len() as u64)?;
+                }
+                Err(e) => {
+                    // Filesystems without hard links: rename only if dest absent.
+                    if dest.exists() {
+                        // Dest appeared (or was already there) despite the
+                        // failed hard link: never assume it matches. Verify
+                        // it with the bounded hash+size verifier and
+                        // propagate any mismatch before recording a grant.
+                        let verify_result =
+                            verify_existing_blob(&dest, &hash, put.content.len() as u64);
+                        let _ = std::fs::remove_file(&tmp);
+                        verify_result?;
+                    } else if let Err(e2) = std::fs::rename(&tmp, &dest) {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(storage_err(format!("publishing blob failed: {e2}: {e}")));
+                    }
+                }
+            }
+        }
+        let grant = ArtifactGrant {
+            project_id: put.grant.project_id.clone(),
+            hash: hash.clone(),
+            run_id: put.grant.run_id.clone(),
+            producing_stage: put.grant.producing_stage.clone(),
+        };
+        self.record_grant(&grant)?;
+        Ok(ArtifactRef {
+            hash,
+            size_bytes: put.content.len() as u64,
+            media_type: put.media_type.clone(),
+            producing_stage: put.grant.producing_stage.clone(),
+        })
+    }
+
+    async fn verify(&self, artifact: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+        let path = self.blob_path(&artifact.hash)?;
+        let bytes = read_blob_bounded(&path, artifact)?;
+        Ok(VerifiedArtifact {
+            artifact_ref: artifact.clone(),
+            size_bytes: bytes.len() as u64,
+        })
+    }
+
+    async fn read(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<Vec<u8>, ArtifactStoreError> {
+        self.own_grant(&artifact.hash, auth)?;
+        // Single bounded read: verify hash and length over these exact
+        // bytes and return them (no verify-then-reread TOCTOU window).
+        let path = self.blob_path(&artifact.hash)?;
+        read_blob_bounded(&path, artifact)
+    }
+
+    async fn grant(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        self.own_grant(&artifact.hash, auth)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("slate-artifact-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[tokio::test]
+    async fn put_read_verify_and_grants_are_per_project() {
+        let dir = temp_dir("basic");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let put_ref = store
+            .put(PutArtifact {
+                content: b"hello slate".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(put_ref.size_bytes, 11);
+        let auth = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: None,
+        };
+        assert_eq!(store.read(&put_ref, &auth).await.unwrap(), b"hello slate");
+        assert!(store.verify(&put_ref).await.is_ok());
+
+        // Another project has no grant for this hash.
+        let other = ReadAuthorization {
+            project_id: ProjectId::new("proj-b".to_string()).unwrap(),
+            run_id: None,
+        };
+        assert!(matches!(
+            store.read(&put_ref, &other).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+
+        // Identical bytes from project B reuse the blob, gain B's own grant,
+        // and never touch A's grant.
+        let bref = store
+            .put(PutArtifact {
+                content: b"hello slate".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: ProjectId::new("proj-b".to_string()).unwrap(),
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(bref.hash, put_ref.hash);
+        assert_eq!(store.read(&put_ref, &auth).await.unwrap(), b"hello slate");
+        assert_eq!(
+            store
+                .grant(&put_ref, &auth)
+                .await
+                .unwrap()
+                .project_id
+                .as_str(),
+            "proj-a"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn grants_survive_reopen_and_corruption_is_detected() {
+        let dir = temp_dir("persist");
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let (store, artifact_ref) = {
+            let store = LocalArtifactStore::new(&dir).unwrap();
+            let artifact_ref = store
+                .put(PutArtifact {
+                    content: b"persisted".to_vec(),
+                    media_type: "text/plain".to_string(),
+                    grant: NewArtifactGrant {
+                        project_id: project.clone(),
+                        run_id: None,
+                        producing_stage: stage,
+                    },
+                })
+                .await
+                .unwrap();
+            (store, artifact_ref)
+        };
+        drop(store);
+        let reopened = LocalArtifactStore::new(&dir).unwrap();
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert_eq!(
+            reopened.read(&artifact_ref, &auth).await.unwrap(),
+            b"persisted"
+        );
+
+        // Corrupt the blob; verification must fail.
+        let blob = dir.join("blobs").join(artifact_ref.hash.as_str());
+        std::fs::write(&blob, b"tampered!").unwrap();
+        assert!(matches!(
+            reopened.verify(&artifact_ref).await,
+            Err(ArtifactStoreError::HashMismatch { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn forged_grant_lines_are_rejected_on_load() {
+        let dir = temp_dir("forge");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: b"secret".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project,
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        drop(store);
+        // Forged per-grant file for proj-evil with raw (non-hex) content.
+        let evil_hex = to_hex(b"proj-evil");
+        let forged_dir = dir.join("grants").join(&evil_hex);
+        std::fs::create_dir_all(&forged_dir).unwrap();
+        let forged = format!("proj-evil\t{}\t\tsmoke\n", artifact_ref.hash.as_str());
+        std::fs::write(
+            forged_dir.join(format!("{}.grant", artifact_ref.hash.as_str())),
+            forged,
+        )
+        .unwrap();
+        assert!(LocalArtifactStore::new(&dir).is_err());
+        // Control-character IDs cannot even be constructed.
+        assert!(ProjectId::new("evil\nproj-b".to_string()).is_err());
+        assert!(ProjectId::new("evil\tproj-b".to_string()).is_err());
+        assert!(ProjectId::new("evil\u{0}proj-b".to_string()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn leftover_tmp_grant_files_do_not_brick_open() {
+        let dir = temp_dir("crashsafe");
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = {
+            let store = LocalArtifactStore::new(&dir).unwrap();
+            store
+                .put(PutArtifact {
+                    content: b"crash safe".to_vec(),
+                    media_type: "text/plain".to_string(),
+                    grant: NewArtifactGrant {
+                        project_id: project.clone(),
+                        run_id: None,
+                        producing_stage: stage,
+                    },
+                })
+                .await
+                .unwrap()
+        };
+        // Simulate a crash mid-grant-write: torn temps in grants tree.
+        let proj_hex = to_hex(project.as_str().as_bytes());
+        let gdir = dir.join("grants").join(&proj_hex);
+        std::fs::write(gdir.join(".tmp-torn-1-999"), b"partial garbage\t\t").unwrap();
+        std::fs::write(dir.join(".tmp-blah"), b"torn").unwrap();
+        let reopened = LocalArtifactStore::new(&dir).unwrap();
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert_eq!(
+            reopened.read(&artifact_ref, &auth).await.unwrap(),
+            b"crash safe"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oversized_blob_is_rejected_without_returning_data() {
+        let dir = temp_dir("oversized");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: b"tiny".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        // Corrupt the blob into a much larger one on disk.
+        let blob = dir.join("blobs").join(artifact_ref.hash.as_str());
+        std::fs::write(&blob, vec![b'x'; 1_000_000]).unwrap();
+        assert!(matches!(
+            store.verify(&artifact_ref).await,
+            Err(ArtifactStoreError::SizeMismatch { .. })
+        ));
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert!(matches!(
+            store.read(&artifact_ref, &auth).await,
+            Err(ArtifactStoreError::SizeMismatch { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_scoped_grant_is_rejected_for_other_run() {
+        let dir = temp_dir("runscoped");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: b"run-a only".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(RunId::new("run-a".to_string()).unwrap()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        let auth_a = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: Some(RunId::new("run-a".to_string()).unwrap()),
+        };
+        assert_eq!(
+            store.read(&artifact_ref, &auth_a).await.unwrap(),
+            b"run-a only"
+        );
+        assert!(store.grant(&artifact_ref, &auth_a).await.is_ok());
+        // Same project, different run: rejected.
+        let auth_b = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: Some(RunId::new("run-b".to_string()).unwrap()),
+        };
+        assert!(matches!(
+            store.read(&artifact_ref, &auth_b).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+        assert!(matches!(
+            store.grant(&artifact_ref, &auth_b).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+        // No run in auth: also rejected for a run-scoped grant.
+        let auth_none = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: None,
+        };
+        assert!(matches!(
+            store.read(&artifact_ref, &auth_none).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+        // Project-wide grant remains readable by any run in the project.
+        let wide_ref = store
+            .put(PutArtifact {
+                content: b"wide".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.read(&wide_ref, &auth_b).await.unwrap(), b"wide");
+        assert_eq!(store.read(&wide_ref, &auth_none).await.unwrap(), b"wide");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn put_rejects_oversized_preexisting_blob_cleanly() {
+        let dir = temp_dir("putoversized");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let content = b"tiny".to_vec();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        let blob = dir.join("blobs").join(artifact_ref.hash.as_str());
+        std::fs::write(&blob, vec![b'x'; 1_000_000]).unwrap();
+        let result = store
+            .put(PutArtifact {
+                content,
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project,
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await;
+        assert!(
+            matches!(result, Err(ArtifactStoreError::SizeMismatch { .. })),
+            "got: {result:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn second_store_conflicting_grant_rejects_and_preserves_durable() {
+        let dir = temp_dir("concurrent-grant");
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let run_a = RunId::new("run-a".to_string()).unwrap();
+        // Both stores opened before either writes: B's in-memory map is
+        // empty when A publishes, simulating a concurrent store.
+        let store_a = LocalArtifactStore::new(&dir).unwrap();
+        let store_b = LocalArtifactStore::new(&dir).unwrap();
+        let content = b"immutable grant".to_vec();
+        let first = store_a
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(run_a.clone()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        // Same content, same project, different run scope: conflict.
+        let conflict_run = store_b
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(RunId::new("run-b".to_string()).unwrap()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await;
+        assert!(
+            matches!(conflict_run, Err(ArtifactStoreError::Unauthorized { .. })),
+            "got: {conflict_run:?}"
+        );
+        // Same content and run, different producing stage: conflict.
+        let conflict_stage = store_b
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(run_a.clone()),
+                    producing_stage: StageId::new("other-stage".to_string()).unwrap(),
+                },
+            })
+            .await;
+        assert!(
+            matches!(conflict_stage, Err(ArtifactStoreError::Unauthorized { .. })),
+            "got: {conflict_stage:?}"
+        );
+        // Identical grant from the second store reuses the durable grant.
+        let identical = store_b
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(run_a.clone()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(identical.hash, first.hash);
+        // The original durable scope is preserved after reopening.
+        drop(store_a);
+        drop(store_b);
+        let reopened = LocalArtifactStore::new(&dir).unwrap();
+        let auth_a = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: Some(run_a),
+        };
+        let grant = reopened.grant(&first, &auth_a).await.unwrap();
+        assert_eq!(grant.producing_stage.as_str(), "smoke");
+        assert_eq!(grant.run_id.as_ref().unwrap().as_str(), "run-a");
+        assert_eq!(
+            reopened.read(&first, &auth_a).await.unwrap(),
+            b"immutable grant"
+        );
+        let auth_b = ReadAuthorization {
+            project_id: project,
+            run_id: Some(RunId::new("run-b".to_string()).unwrap()),
+        };
+        assert!(matches!(
+            reopened.read(&first, &auth_b).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

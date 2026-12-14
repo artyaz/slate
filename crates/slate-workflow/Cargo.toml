@@ -1,0 +1,17 @@
+[package]
+name = "slate-workflow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Stage orchestration over Slate ports (offline rehearsal smoke workflow)."
+
+[dependencies]
+slate-domain.workspace = true
+slate-ports.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

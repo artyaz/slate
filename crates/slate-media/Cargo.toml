@@ -1,0 +1,18 @@
+[package]
+name = "slate-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Offline fake media adapters and bounded process configuration for Slate."
+
+[dependencies]
+slate-domain.workspace = true
+slate-ports.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true
