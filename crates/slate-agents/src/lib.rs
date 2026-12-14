@@ -10,6 +10,7 @@ pub mod adk_runner;
 pub mod policy;
 pub mod role_runner;
 pub mod skill_loader;
+pub mod versioned_registry;
 
 pub use adk_runner::{
     AdkRoleRunner, ConfiguredProviderConfig, RecordedLlm, RecordedTurn, RoleOutputValidator,
@@ -20,4 +21,8 @@ pub use role_runner::OfflineRecordedRoleRunner;
 pub use skill_loader::{
     canonical_skill_content_hash, canonicalize_skill_package, validate_skill_package,
     InMemorySkillRegistry, SUPPORTED_CAPABILITIES,
+};
+pub use versioned_registry::{
+    canonical_json_string, load_package_file, load_package_str, RevisionKind, SkillRevisionRecord,
+    SkillSnapshot, VersionedSkillRegistry, VersionedSkillRegistryError,
 };
