@@ -187,8 +187,12 @@ python3 - <<'PY'
 import json, re, subprocess
 from jsonschema import Draft202012Validator
 
-SHA40 = re.compile(r"^[0-9a-f]{40}$")
-ISSUE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-[0-9]+$")
+SHA40 = re.compile(r"\A[0-9a-f]{40}\Z")
+ISSUE = re.compile(r"\A[A-Z][A-Z0-9]{1,9}-[0-9]+\Z")
+
+
+def _single_line(val):
+    return isinstance(val, str) and not any(ch in val for ch in "\r\n\u2028\u2029")
 # WP-6 heuristics (not an exact-string blocklist): generic filler verbs or
 # phrases with no concrete object, plus a positive concrete-signal check.
 GENERIC = re.compile(
@@ -211,6 +215,8 @@ def in_git(*args):
 
 def semantic_errors(p):
     errs = []
+    if not _single_line(p.get("issueRef", "")) or not ISSUE.match(p.get("issueRef", "")):
+        errs.append("WP-2")
     objective = p.get("objective", "")
     if (len(objective) < 20 or GENERIC.search(objective)
             or not CONCRETE.search(objective) or not p.get("outOfScope")):
@@ -226,11 +232,12 @@ def semantic_errors(p):
                 or ".." in segments or "." in segments):
             errs.append("WP-7")
     for ref in p.get("relevantContracts") or []:
-        m = re.match(r"^(.+)@([0-9a-f]{40})$", ref)
+        m = re.match(r"\A(.+)@([0-9a-f]{40})\Z", ref) if _single_line(ref) else None
         if not m or not in_git("cat-file", "-e", f"{m.group(2)}:{m.group(1)}"):
             errs.append("WP-8")
     for pre in p.get("prerequisites") or []:
         if (pre.get("status") != "resolved" or not (pre.get("evidence") or "").strip()
+                or not _single_line(pre.get("issueRef", ""))
                 or not ISSUE.match(pre.get("issueRef", ""))):
             errs.append("WP-9")
     for field in ("acceptanceCriteria", "verificationChecks", "relevantContracts", "outOfScope"):
@@ -240,7 +247,8 @@ def semantic_errors(p):
     if p.get("workType") == "skill" and not any(a.endswith("/") for a in allowed):
         errs.append("WP-11")
     base_sha = p.get("baseSha", "")
-    if not SHA40.match(base_sha) or not in_git("cat-file", "-e", f"{base_sha}^{{commit}}"):
+    if (not _single_line(base_sha) or not SHA40.match(base_sha)
+            or not in_git("cat-file", "-e", f"{base_sha}^{{commit}}")):
         errs.append("WP-12")
     return sorted(set(errs))
 
@@ -271,6 +279,9 @@ for packet_name, evidence_name in (
     evidence = json.load(open(f"{base}/{evidence_name}.json"))
     ran = {c["command"]: c.get("exitCode") for c in evidence.get("checksRun", [])}
     assert all(ran.get(cmd) == 0 for cmd in packet["verificationChecks"]), evidence_name
+# Trailing-newline probe: \Z (not $) and the single-line guard reject it.
+assert not ISSUE.match("SLA-35\n") and not _single_line("SLA-35\n")
+assert "WP-2" in semantic_errors({**probe, "objective": probe["objective"], "issueRef": "SLA-35\n"})
 print("work-packet examples behave as documented")
 PY
 ```
