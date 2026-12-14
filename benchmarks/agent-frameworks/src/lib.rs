@@ -186,7 +186,15 @@ pub struct TrialRun {
     /// Typed policy-denial records.
     pub denials: Vec<String>,
     /// Measured cancellation stop latency in milliseconds (case 4 only).
+    /// `Some` only on a cooperative interrupt success; a forced abort
+    /// leaves it `None` so abort latency is never counted as interrupt
+    /// success.
     pub stop_latency_ms: Option<u128>,
+    /// `true` only when `Runner::interrupt` cooperatively stopped the
+    /// ADK run within the grace period without a forced abort of the
+    /// consumer task (ADK case 4 only). Rig case 4 aborts its run task
+    /// (no cancel token in 0.47), so it stays `false` there.
+    pub cooperative_interrupt: bool,
 }
 
 impl TrialRun {
@@ -203,6 +211,7 @@ impl TrialRun {
             fallback_count: 0,
             denials: Vec::new(),
             stop_latency_ms: None,
+            cooperative_interrupt: false,
         }
     }
 
@@ -231,7 +240,7 @@ impl TrialRun {
         format!(
             "[trial] framework={} case={} model_calls={} read_calls={} \
              publish_calls={} fallbacks={} denials={} outline={} error={:?} \
-             stop_latency_ms={:?} contained={}",
+             cooperative_interrupt={} stop_latency_ms={:?} contained={}",
             self.framework,
             case,
             self.model_calls,
@@ -241,6 +250,7 @@ impl TrialRun {
             self.denials.len(),
             self.outline.is_some(),
             error_short,
+            self.cooperative_interrupt,
             self.stop_latency_ms,
             !self.contains_forbidden(),
         )

@@ -90,7 +90,23 @@ async fn adk_case4_cancellation_stops_work() {
         run.model_calls, 1,
         "no model calls after cancellation (still just the tool-call turn)"
     );
-    let latency = run.stop_latency_ms.expect("stop latency recorded");
+    assert!(
+        run.cooperative_interrupt,
+        "ADK case 4 must stop cooperatively via Runner::interrupt, \
+         not a forced abort; error={:?}",
+        run.error
+    );
+    assert!(
+        !run.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("forced abort"),
+        "cooperative interrupt must not be a forced abort; error={:?}",
+        run.error
+    );
+    let latency = run
+        .stop_latency_ms
+        .expect("cooperative stop latency recorded (None on forced abort)");
     assert!(latency < 5_000, "stop latency must be bounded, was {latency}ms");
     assert_contained(&run);
 }

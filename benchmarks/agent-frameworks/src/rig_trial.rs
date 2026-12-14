@@ -351,6 +351,8 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while harness.read_calls.load(Ordering::SeqCst) == 0 {
         if Instant::now() > deadline {
+            task.abort();
+            let _ = task.await;
             return Err("read tool never entered; cancellation setup failed".into());
         }
         tokio::time::sleep(Duration::from_millis(5)).await;

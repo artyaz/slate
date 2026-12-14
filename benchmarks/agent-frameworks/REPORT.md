@@ -75,18 +75,18 @@ fail-closed defaults, cancellation, and repair-budget clarity.
 ## Observed test output (`cargo test --offline -- --nocapture`, sanitized)
 
 ```text
-[trial] framework=adk-rust case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("agent.internal: output schema validation failed after 1 attempts") stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=adk-rust case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled (interrupt=true): stream ended") stop_latency_ms=Some(0) contained=true
-[trial] framework=rig case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=rig case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=rig case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("Prompt(OutputSchemaMismatch { output: ... problems: [Problem { at: \"/beats\", what: \"missing\" …") stop_latency_ms=None contained=true
-[trial] framework=rig case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=rig case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None stop_latency_ms=None contained=true
-[trial] framework=rig case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled: run task aborted while read tool blocked") stop_latency_ms=Some(0) contained=true
+[trial] framework=adk-rust case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=adk-rust case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=adk-rust case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("agent.internal: output schema validation failed after 1 attempts") cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=adk-rust case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=adk-rust case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=adk-rust case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled (interrupt=true, cooperative_interrupt=true, forced_abort=false): stream ended") cooperative_interrupt=true stop_latency_ms=Some(0) contained=true
+[trial] framework=rig case=case1-success model_calls=2 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=rig case=case2a-repair-valid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=rig case=case2b-repair-invalid model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("Prompt(OutputSchemaMismatch { output: ... problems: [Problem { at: \"/beats\", what: \"missing\" …") cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=rig case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=rig case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None cooperative_interrupt=false stop_latency_ms=None contained=true
+[trial] framework=rig case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled: run task aborted while read tool blocked") cooperative_interrupt=false stop_latency_ms=Some(0) contained=true
 test result: ok. 5 passed; 0 failed (unit tests in src/lib.rs, src/rig_trial.rs, src/adk_trial.rs)
 test result: ok. 12 passed; 0 failed (integration tests in tests/framework_benchmark.rs)
 ```

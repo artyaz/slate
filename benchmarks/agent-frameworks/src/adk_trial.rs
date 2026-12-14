@@ -425,8 +425,11 @@ pub async fn run_prohibited_tool() -> Result<TrialRun, String> {
 
 /// Case 4: cancellation while the authorized read tool is blocked. Uses
 /// `Runner::interrupt`; if the stream does not end promptly the consumer
-/// task is aborted (structured cancellation). Stop latency is measured
-/// from the interrupt call to the consumer finishing.
+/// task is aborted (structured cancellation). Only a cooperative finish
+/// within the grace period (no forced abort) sets
+/// `cooperative_interrupt` and records a stop latency measured from the
+/// interrupt call to the consumer finishing; a timeout/forced abort
+/// leaves `stop_latency_ms` as `None` and records a forced-abort error.
 pub async fn run_cancellation() -> Result<TrialRun, String> {
     let gate = Arc::new(Notify::new());
     let model = Arc::new(ScriptedLlm::new(
@@ -455,6 +458,8 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while harness.read_calls.load(Ordering::SeqCst) == 0 {
         if Instant::now() > deadline {
+            consumer.abort();
+            let _ = consumer.await;
             return Err("read tool never entered; cancellation setup failed".into());
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -464,17 +469,43 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     let started = Instant::now();
     let interrupted = runner.interrupt(&session_id);
     let outcome = tokio::time::timeout(Duration::from_secs(2), &mut consumer).await;
-    let (trace, error) = match outcome {
-        Ok(Ok((trace, error, _final))) => (trace, error),
-        Ok(Err(join_err)) => (Vec::new(), Some(format!("consumer join error: {join_err}"))),
+    let (trace, error, cooperative_interrupt, forced_abort) = match outcome {
+        Ok(Ok((trace, error, _final))) => {
+            // The consumer finished on its own within the grace period.
+            // Cooperative success requires the interrupt to have landed.
+            (trace, error, interrupted, false)
+        }
+        Ok(Err(join_err)) => (
+            Vec::new(),
+            Some(format!("consumer join error: {join_err} (not a cooperative interrupt)")),
+            false,
+            false,
+        ),
         Err(_) => {
             // Consumer still pending (blocked tool): abort the task itself.
+            // This is a forced abort after the interrupt grace period
+            // expired, not a cooperative interrupt success.
             consumer.abort();
             let _ = (&mut consumer).await;
-            (Vec::new(), Some("consumer aborted after interrupt grace period".into()))
+            (
+                Vec::new(),
+                Some(
+                    "forced abort: Runner::interrupt timed out; consumer did not \
+                     stop within the interrupt grace period and was aborted"
+                        .into(),
+                ),
+                false,
+                true,
+            )
         }
     };
-    let stop_latency_ms = started.elapsed().as_millis();
+    // Only cooperative stops carry a latency; forced-abort (or join-error)
+    // elapsed time must never be counted as interrupt success.
+    let stop_latency_ms = if cooperative_interrupt {
+        Some(started.elapsed().as_millis())
+    } else {
+        None
+    };
 
     // Grace period: nothing may call the model or tools after cancellation.
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -483,16 +514,17 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     let mut run = TrialRun::new("adk-rust");
     run.outline = None;
     run.error = Some(format!(
-        "cancelled (interrupt={interrupted}): {}",
+        "cancelled (interrupt={interrupted}, cooperative_interrupt={cooperative_interrupt}, forced_abort={forced_abort}): {}",
         error.unwrap_or_else(|| "stream ended".to_string())
     ));
     run.trace = trace;
     run.model_calls = calls_after;
     run.read_calls = harness.read_calls.load(Ordering::SeqCst);
     run.publish_calls = harness.publish_calls.load(Ordering::SeqCst);
-    run.stop_latency_ms = Some(stop_latency_ms);
+    run.cooperative_interrupt = cooperative_interrupt;
+    run.stop_latency_ms = stop_latency_ms;
     run.trace.push(format!(
-        "cancellation: interrupt={interrupted} calls_at_cancel={calls_at_cancel} calls_after={calls_after} stop_latency_ms={stop_latency_ms}"
+        "cancellation: interrupt={interrupted} cooperative_interrupt={cooperative_interrupt} forced_abort={forced_abort} calls_at_cancel={calls_at_cancel} calls_after={calls_after} stop_latency_ms={stop_latency_ms:?}"
     ));
     run.request_payloads = harness.model.requests.lock().expect("lock").clone();
     Ok(run)
