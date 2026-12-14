@@ -4,6 +4,7 @@
 
 #![deny(warnings)]
 
+pub mod export_verifier;
 pub mod ffmpeg_encoder;
 pub mod process_config;
 
@@ -11,6 +12,13 @@ use sha2::{Digest, Sha256};
 use slate_domain::*;
 use slate_ports::*;
 
+pub use export_verifier::{
+    build_decode_args, probe_and_verify_file, verify_probed_export, ExpectedExportSpec,
+    ExportRejectionReason, ExportVerifier, ExportVerifierConfig, ProbedExport,
+    VerifiedExportReport, DEFAULT_MAX_AV_DRIFT_MS, DEFAULT_MAX_EXPORT_BYTES,
+    DEFAULT_MAX_SYNC_OFFSET_MS, DEFAULT_VERIFY_DECODE_TIMEOUT_SECS,
+    DEFAULT_VERIFY_PROBE_TIMEOUT_SECS, MAX_EXPORT_DURATION_MS,
+};
 pub use ffmpeg_encoder::{
     build_ffmpeg_args, build_ffprobe_args, encode_pcm16_wav_mono, encode_sine_tone_wav,
     encode_solid_color_png, sort_and_verify_frame_records, EncoderLimits, FfmpegVideoEncoder,
