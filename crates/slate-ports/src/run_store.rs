@@ -300,6 +300,18 @@ pub enum RunStoreError {
         existing: RequestOwnership,
         presented: RequestOwnership,
     },
+    CrossProjectReference {
+        project_id: ProjectId,
+        short_id: Option<ShortId>,
+        detail: String,
+    },
+    CatalogNotFound {
+        entity: String,
+        id: String,
+    },
+    CatalogConflict {
+        detail: String,
+    },
     DomainRejected {
         rule: String,
     },
@@ -349,6 +361,20 @@ impl std::fmt::Display for RunStoreError {
             }
             Self::KeyOwnershipMismatch { request_key, .. } => {
                 write!(f, "request key {request_key} is owned by different work")
+            }
+            Self::CrossProjectReference {
+                project_id,
+                short_id,
+                detail,
+            } => write!(
+                f,
+                "cross-project reference rejected for project {project_id} short {short_id:?}: {detail}"
+            ),
+            Self::CatalogNotFound { entity, id } => {
+                write!(f, "{entity} not found: {id}")
+            }
+            Self::CatalogConflict { detail } => {
+                write!(f, "catalog conflict: {detail}")
             }
             Self::DomainRejected { rule } => write!(f, "domain rejected: {rule}"),
             Self::StorageFailed { reason } => write!(f, "storage failed: {reason}"),
@@ -457,4 +483,163 @@ pub trait RunStore: Send + Sync {
         &self,
         attempt_id: &AttemptId,
     ) -> Result<Option<SpendReservation>, RunStoreError>;
+}
+
+/// Kind of film a short is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShortKind {
+    Story,
+    Explainer,
+}
+impl ShortKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Story => "story",
+            Self::Explainer => "explainer",
+        }
+    }
+    #[allow(clippy::result_large_err)]
+    pub fn from_db(text: &str) -> Result<Self, RunStoreError> {
+        match text {
+            "story" => Ok(Self::Story),
+            "explainer" => Ok(Self::Explainer),
+            other => Err(RunStoreError::StorageFailed {
+                reason: format!("unknown short kind: {other}"),
+            }),
+        }
+    }
+}
+
+/// Caller-supplied project creation input. Holds no credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewProject {
+    pub project_id: ProjectId,
+    pub owner_id: String,
+    pub title: String,
+    pub created_at_ms: u64,
+}
+
+/// Stored project row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRecord {
+    pub project_id: ProjectId,
+    pub owner_id: String,
+    pub title: String,
+    pub created_at_ms: u64,
+    pub latest_directory_rev: Option<Revision>,
+}
+
+/// Caller-supplied immutable directory revision input.
+/// `content_hash` references an immutable blob in the artifact store;
+/// no directory bytes, credentials, or generated media live in the DB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewDirectoryRevision {
+    pub project_id: ProjectId,
+    pub revision: Revision,
+    pub content_hash: ContentHash,
+    pub parent_revision: Option<Revision>,
+    pub created_at_ms: u64,
+}
+
+/// Stored immutable directory revision row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryRevisionRecord {
+    pub project_id: ProjectId,
+    pub revision: Revision,
+    pub content_hash: ContentHash,
+    pub parent_revision: Option<Revision>,
+    pub created_at_ms: u64,
+}
+
+/// Caller-supplied short creation input. Holds no credentials or media.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewShort {
+    pub short_id: ShortId,
+    pub project_id: ProjectId,
+    pub kind: ShortKind,
+    pub title: String,
+    pub fps: u32,
+    pub target_duration_frames: u32,
+    pub pinned_directory_rev: Revision,
+    pub created_at_ms: u64,
+}
+
+/// Stored short row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortRecord {
+    pub short_id: ShortId,
+    pub project_id: ProjectId,
+    pub kind: ShortKind,
+    pub title: String,
+    pub fps: u32,
+    pub target_duration_frames: u32,
+    pub pinned_directory_rev: Revision,
+    pub latest_short_rev: Revision,
+    pub created_at_ms: u64,
+}
+
+/// Caller-supplied immutable short revision input. `premise_hash` and
+/// `spec_hash` are immutable content references, never secrets or media.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewShortRevision {
+    pub short_id: ShortId,
+    pub project_id: ProjectId,
+    pub revision: Revision,
+    pub directory_rev: Revision,
+    pub premise_hash: ContentHash,
+    pub spec_hash: ContentHash,
+    pub created_at_ms: u64,
+}
+
+/// Stored immutable short revision row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortRevisionRecord {
+    pub short_id: ShortId,
+    pub project_id: ProjectId,
+    pub revision: Revision,
+    pub directory_rev: Revision,
+    pub premise_hash: ContentHash,
+    pub spec_hash: ContentHash,
+    pub created_at_ms: u64,
+}
+
+/// Durable project/short catalog. Implementations enforce cross-project
+/// isolation at the store boundary: a short may only be created under an
+/// existing project pinning that project's directory revision, a short
+/// revision may only reference a directory revision of the short's own
+/// project, and `create_scoped_run` rejects a run whose project does not
+/// own the short or whose pinned revisions do not exist for that pair.
+#[allow(async_fn_in_trait)]
+pub trait ProjectCatalogStore: Send + Sync {
+    async fn create_project(&self, project: NewProject) -> Result<ProjectRecord, RunStoreError>;
+    async fn load_project(&self, project_id: &ProjectId) -> Result<ProjectRecord, RunStoreError>;
+    async fn append_directory_revision(
+        &self,
+        revision: NewDirectoryRevision,
+    ) -> Result<DirectoryRevisionRecord, RunStoreError>;
+    async fn load_directory_revision(
+        &self,
+        project_id: &ProjectId,
+        revision: Revision,
+    ) -> Result<DirectoryRevisionRecord, RunStoreError>;
+    async fn create_short(&self, short: NewShort) -> Result<ShortRecord, RunStoreError>;
+    async fn load_short(&self, short_id: &ShortId) -> Result<ShortRecord, RunStoreError>;
+    async fn append_short_revision(
+        &self,
+        revision: NewShortRevision,
+    ) -> Result<ShortRevisionRecord, RunStoreError>;
+    async fn load_short_revision(
+        &self,
+        short_id: &ShortId,
+        revision: Revision,
+    ) -> Result<ShortRevisionRecord, RunStoreError>;
+    /// Catalog-validated run creation, distinct from the legacy permissive
+    /// `RunStore::create_run`: the project must exist, the short must belong
+    /// to that project, and both pinned revisions must exist for that pair.
+    async fn create_scoped_run(&self, run: NewRun) -> Result<RunRecord, RunStoreError> {
+        let _ = run;
+        Err(RunStoreError::StorageFailed {
+            reason: "create_scoped_run is not implemented by this store".to_string(),
+        })
+    }
 }

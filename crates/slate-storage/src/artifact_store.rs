@@ -140,63 +140,6 @@ fn read_blob_bounded(path: &Path, artifact: &ArtifactRef) -> Result<Vec<u8>, Art
     Ok(bytes)
 }
 
-/// Per-grant lock file guard for the no-hard-link grant publish fallback.
-/// Acquired with `create_new` (exclusive) and removed on drop, so every
-/// exit path this process controls cleans the lock up. A crash can leave
-/// the lock file behind; the holder only needs a single rename under it,
-/// so a lock untouched for 30 seconds is reclaimed as stale. Leftover
-/// lock files are ignored on open (they do not end in `.grant`).
-struct GrantPublishLock {
-    path: PathBuf,
-}
-
-impl GrantPublishLock {
-    fn acquire(lock_path: &Path) -> Result<Self, ArtifactStoreError> {
-        for _ in 0..200 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(lock_path)
-            {
-                Ok(file) => {
-                    let _ = file.sync_all();
-                    return Ok(Self {
-                        path: lock_path.to_path_buf(),
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Ok(metadata) = std::fs::metadata(lock_path) {
-                        let stale = metadata
-                            .modified()
-                            .map(|modified| {
-                                modified
-                                    .elapsed()
-                                    .map(|age| age.as_secs() >= 30)
-                                    .unwrap_or(false)
-                            })
-                            .unwrap_or(false);
-                        if stale {
-                            let _ = std::fs::remove_file(lock_path);
-                            continue;
-                        }
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(e) => return Err(storage_err(e)),
-            }
-        }
-        Err(storage_err(
-            "timed out acquiring grant publish lock (fail closed)",
-        ))
-    }
-}
-
-impl Drop for GrantPublishLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
 impl LocalArtifactStore {
     /// Open (creating if needed) the store at `root`. Creates `blobs/` and
     /// loads any existing grant records.
@@ -226,6 +169,30 @@ impl LocalArtifactStore {
                         continue;
                     }
                     let text = std::fs::read_to_string(entry.path()).map_err(storage_err)?;
+                    if Self::grant_text_is_torn(&text) {
+                        // A torn grant (empty or no trailing newline) is
+                        // an unpublished exclusive-create claim from the
+                        // no-hard-link fallback. A fresh torn file may
+                        // be a live writer between claim and write, so
+                        // fail closed; a stale one (30s+) is a crashed
+                        // claim that was never acknowledged — remove it
+                        // and continue. Complete malformed grants below
+                        // remain hard errors.
+                        let stale = std::fs::metadata(entry.path())
+                            .and_then(|m| m.modified())
+                            .map(|modified| {
+                                modified
+                                    .elapsed()
+                                    .map(|age| age.as_secs() >= 30)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        if stale {
+                            let _ = std::fs::remove_file(entry.path());
+                            continue;
+                        }
+                        return Err(storage_err("malformed grant file: torn grant"));
+                    }
                     let line = text.trim_end_matches(['\n', '\r']);
                     if line.is_empty() {
                         return Err(storage_err("malformed grant file: empty"));
@@ -283,6 +250,48 @@ impl LocalArtifactStore {
         let dir = self.root().join("grants").join(&proj_hex);
         let dest = dir.join(format!("{}.grant", grant.hash.as_str()));
         (dir, dest)
+    }
+
+    /// A grant file is torn when it is empty or lacks the trailing
+    /// newline every acknowledged publish ends with.
+    fn grant_text_is_torn(text: &str) -> bool {
+        text.is_empty() || !text.ends_with('\n')
+    }
+
+    fn dest_is_claim(dest: &Path, path_ino: u64) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(dest)
+                .map(|m| m.ino() == path_ino)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (dest, path_ino);
+            dest.exists()
+        }
+    }
+
+    fn remove_claim_if_ours(dest: &Path, path_ino: u64) {
+        if Self::dest_is_claim(dest, path_ino) {
+            let _ = std::fs::remove_file(dest);
+        }
+    }
+
+    /// Load a durable grant, briefly waiting for a live exclusive-create
+    /// claimant to finish writing its line before declaring it torn.
+    fn load_grant_file_waiting(dest: &Path) -> Result<ArtifactGrant, ArtifactStoreError> {
+        for _ in 0..100 {
+            match std::fs::read_to_string(dest) {
+                Ok(text) if !Self::grant_text_is_torn(&text) => {
+                    return Self::load_grant_file(dest);
+                }
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(e) => return Err(storage_err(e)),
+            }
+        }
+        Self::load_grant_file(dest)
     }
 
     /// Load and validate the durable grant file at `dest`.
@@ -413,47 +422,73 @@ impl LocalArtifactStore {
                 return reconcile(&mut map, &existing);
             }
             Err(e) => {
-                // Filesystem without hard links: never open/write directly
-                // into dest — a crash or power loss mid-write would leave
-                // a torn/partial authoritative `.grant` file that bricks
-                // the store on reopen. `tmp_path` already holds the
-                // complete line, written and fsynced above before the
-                // hard-link attempt. Publish that synced temp file by
-                // rename under a per-grant lock file, verifying dest is
-                // still absent inside the lock (rename alone would
-                // replace a concurrent publisher's grant). The lock guard
-                // removes the lock file on every exit path here; a crash
-                // can leave only ignored temp/lock leftovers, never a
-                // torn dest.
-                let lock_path = dir.join(format!(".{}.grant.lock", grant.hash.as_str()));
-                let _lock = match GrantPublishLock::acquire(&lock_path) {
-                    Ok(lock) => lock,
-                    Err(lock_err) => {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        return Err(lock_err);
-                    }
-                };
-                if dest.exists() {
-                    // A concurrent publisher won under the lock: the
-                    // durable grant wins, reconciled like the hard-link
-                    // AlreadyExists path above.
-                    let _ = std::fs::remove_file(&tmp_path);
-                    let existing = Self::load_grant_file(&dest)?;
-                    return reconcile(&mut map, &existing);
-                }
-                match std::fs::rename(&tmp_path, &dest) {
-                    Ok(()) => {
+                // Filesystem without hard links: publish by an atomic
+                // exclusive create of dest itself. `create_new` is the
+                // no-replace claim — a conflicting publisher gets
+                // AlreadyExists and reconciles with the durable winner,
+                // so a conflicting rename/write can NEVER overwrite an
+                // existing `.grant`, stale lock or not (no lock file is
+                // involved). The complete line goes into the claimed
+                // file in one write + fsync; a crash before that leaves
+                // a torn file with no trailing newline, which open()
+                // treats as an unpublished stale claim (removed after
+                // 30s) and reconcile waits briefly for a live writer to
+                // finish. Before acknowledging success the claim holder
+                // verifies the path still names its own file, so a
+                // removed claim fails closed instead of reporting a
+                // durable grant that is not on disk.
+                let _ = std::fs::remove_file(&tmp_path);
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&dest)
+                {
+                    Ok(mut claimed) => {
+                        let path_ino = claimed
+                            .metadata()
+                            .map(|m| {
+                                #[cfg(unix)]
+                                {
+                                    use std::os::unix::fs::MetadataExt;
+                                    m.ino()
+                                }
+                                #[cfg(not(unix))]
+                                {
+                                    0
+                                }
+                            })
+                            .unwrap_or(0);
+                        let write_result = claimed
+                            .write_all(line.as_bytes())
+                            .and_then(|()| claimed.sync_all());
+                        if let Err(write_err) = write_result {
+                            drop(claimed);
+                            Self::remove_claim_if_ours(&dest, path_ino);
+                            return Err(storage_err(format!(
+                                "publishing grant failed: {write_err}: {e}"
+                            )));
+                        }
+                        drop(claimed);
+                        if !Self::dest_is_claim(&dest, path_ino) {
+                            return Err(storage_err(
+                                "grant publish claim was lost before completion (fail closed)",
+                            ));
+                        }
                         if let Ok(d) = std::fs::File::open(&dir) {
                             let _ = d.sync_all();
                         }
                     }
+                    Err(e2) if e2.kind() == std::io::ErrorKind::AlreadyExists => {
+                        // A concurrent publisher claimed dest first: the
+                        // durable grant wins, reconciled like the
+                        // hard-link path above.
+                        let existing = Self::load_grant_file_waiting(&dest)?;
+                        return reconcile(&mut map, &existing);
+                    }
                     Err(e2) => {
-                        let _ = std::fs::remove_file(&tmp_path);
                         return Err(storage_err(format!("publishing grant failed: {e2}: {e}")));
                     }
                 }
-                // `_lock` drops at the end of this arm, removing the
-                // lock file after the rename is durable.
             }
         }
         map.insert(key, grant.clone());
