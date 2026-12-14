@@ -743,6 +743,9 @@ fn writer_prompt(
     director: &DirectorBriefOutput,
     writer_skill_id: &str,
 ) -> String {
+    let effective_budget = director
+        .duration_budget_seconds
+        .min(brief.duration_budget_seconds);
     format!(
         "You are writer {writer} for project {project} short {short} run {run}, working in isolation. \
          You receive only the approved brief below; no other writer's pitch exists for you.\n\
@@ -762,7 +765,7 @@ fn writer_prompt(
         intent = director.intent,
         constraints = director.premise_constraints.join("; "),
         cast = director.recurring_cast.join(", "),
-        budget = brief.duration_budget_seconds,
+        budget = effective_budget,
         max = MAX_DURATION_SECONDS,
         facts = brief
             .verified_facts
@@ -1033,13 +1036,18 @@ fn validate_director_output(
     check_cast(&director.recurring_cast).map_err(|_| StoryRoomError::InvalidDirectorBrief {
         reason: "director recurring cast has empty or duplicate members".into(),
     })?;
-    // Effective verified set: brief facts plus director-added facts. A
-    // director fact reusing a brief fact_id must not change its statement.
+    // Verified explainer evidence comes strictly from the caller-supplied
+    // brief. The director may only echo brief facts verbatim; it can never
+    // invent or alter a verified fact. Unknown or altered director facts
+    // are rejected and never merged into the effective brief.
     let mut effective = brief.clone();
-    let mut by_id: BTreeMap<String, String> = effective
+    effective.duration_budget_seconds = director
+        .duration_budget_seconds
+        .min(brief.duration_budget_seconds);
+    let by_id: BTreeMap<&str, &str> = brief
         .verified_facts
         .iter()
-        .map(|f| (f.fact_id.clone(), f.statement.clone()))
+        .map(|f| (f.fact_id.as_str(), f.statement.as_str()))
         .collect();
     for fact in &director.verified_facts {
         check_text(&fact.fact_id, "director fact_id", |r| {
@@ -1048,7 +1056,7 @@ fn validate_director_output(
         check_text(&fact.statement, "director fact statement", |r| {
             StoryRoomError::InvalidDirectorBrief { reason: r }
         })?;
-        match by_id.get(&fact.fact_id) {
+        match by_id.get(fact.fact_id.as_str()) {
             Some(existing) if *existing != fact.statement => {
                 return Err(StoryRoomError::ConflictingNarrativeFact {
                     detail: format!(
@@ -1059,8 +1067,13 @@ fn validate_director_output(
             }
             Some(_) => {}
             None => {
-                by_id.insert(fact.fact_id.clone(), fact.statement.clone());
-                effective.verified_facts.push(fact.clone());
+                return Err(StoryRoomError::InvalidDirectorBrief {
+                    reason: format!(
+                        "director invented verified fact {} that is not in the brief; \
+                         verified facts must come from the caller-supplied brief",
+                        fact.fact_id
+                    ),
+                });
             }
         }
     }
@@ -1485,8 +1498,14 @@ pub fn run_story_room<B: StoryRoomBackend>(
     }
 
     // 5. Build the single versioned outline and validate it fail-closed.
+    // The outline version is assigned atomically by the store at save
+    // time (see `save_next_version`); the placeholder here is replaced
+    // under the store lock together with the content hashes.
+    let effective_budget = director
+        .duration_budget_seconds
+        .min(brief.duration_budget_seconds);
     let mut outline = VersionedGlobalOutline {
-        outline_version: store.next_outline_version(&brief.project_id, &brief.short_id)?,
+        outline_version: 0,
         project_id: brief.project_id.as_str().to_string(),
         short_id: brief.short_id.as_str().to_string(),
         run_id: brief.run_id.as_str().to_string(),
@@ -1499,7 +1518,7 @@ pub fn run_story_room<B: StoryRoomBackend>(
         recurring_cast: selected.recurring_cast.clone(),
         ending: selected.ending.clone(),
         duration_seconds: selected.duration_seconds,
-        duration_budget_seconds: brief.duration_budget_seconds,
+        duration_budget_seconds: effective_budget,
         claims: selected.claims.clone(),
         pinned_skill_refs: pinned_records.clone(),
         content_hash: String::new(),
@@ -1508,7 +1527,12 @@ pub fn run_story_room<B: StoryRoomBackend>(
     validate_global_outline(&effective_brief, &outline)?;
 
     // 6. Persist the full artifact so local writers can reload it.
-    let mut artifact = StoryRoomArtifact {
+    // The persisted director carries the caller-supplied verified facts
+    // (the only verified explainer evidence); the director could only
+    // echo them verbatim, never add to them (checked above).
+    let mut director = director;
+    director.verified_facts = brief.verified_facts.clone();
+    let artifact = StoryRoomArtifact {
         project_id: brief.project_id.as_str().to_string(),
         short_id: brief.short_id.as_str().to_string(),
         run_id: brief.run_id.as_str().to_string(),
@@ -1520,9 +1544,7 @@ pub fn run_story_room<B: StoryRoomBackend>(
         pinned_skill_refs: pinned_records,
         content_hash: String::new(),
     };
-    artifact.finalize_content_hash();
-    store.save(&artifact)?;
-    store.get(&brief.project_id, &brief.short_id, &brief.run_id)
+    store.save_next_version(artifact)
 }
 
 fn err_missing_rejected<T>(
@@ -1538,14 +1560,185 @@ fn err_missing_rejected<T>(
     Err(StoryRoomError::MissingRejectedAlternative { pitch_id: missing })
 }
 
+/// Validate every semantic invariant the store persists against.
+///
+/// A correct content hash alone is not enough: a hand-crafted artifact
+/// with a recomputed hash but empty beats, a contradictory ending, an
+/// uncited explainer claim, or broken pinned-skill/rejected-alternative
+/// records must never enter the store. The persisted verified facts
+/// are `artifact.director.verified_facts`, which `run_story_room`
+/// fills strictly from the caller-supplied brief.
+fn validate_artifact_for_store(artifact: &StoryRoomArtifact) -> Result<(), StoryRoomError> {
+    if artifact.content_hash.is_empty() || artifact.content_hash != artifact.compute_content_hash()
+    {
+        return Err(StoryRoomError::InvalidArtifact {
+            reason: "artifact content_hash does not match recomputed canonical hash".into(),
+        });
+    }
+    let outline = &artifact.outline;
+    if outline.content_hash.is_empty() || outline.content_hash != outline.compute_content_hash() {
+        return Err(StoryRoomError::InvalidArtifact {
+            reason: "outline content_hash does not match recomputed canonical hash".into(),
+        });
+    }
+    if artifact.project_id != outline.project_id
+        || artifact.short_id != outline.short_id
+        || artifact.run_id != outline.run_id
+        || artifact.format != outline.format
+    {
+        return Err(StoryRoomError::InvalidArtifact {
+            reason: "artifact scope does not match its outline scope".into(),
+        });
+    }
+    if outline.outline_version == 0 {
+        return Err(StoryRoomError::InvalidArtifact {
+            reason: "outline_version must be positive".into(),
+        });
+    }
+    // Pinned skill refs: well-formed hashes, and the artifact-level set
+    // must be exactly the outline-level set.
+    for record in artifact
+        .pinned_skill_refs
+        .iter()
+        .chain(outline.pinned_skill_refs.iter())
+    {
+        record.clone().into_pinned()?;
+    }
+    let artifact_pins: BTreeSet<&PinnedSkillRefRecord> =
+        artifact.pinned_skill_refs.iter().collect();
+    let outline_pins: BTreeSet<&PinnedSkillRefRecord> = outline.pinned_skill_refs.iter().collect();
+    if artifact_pins != outline_pins {
+        return Err(StoryRoomError::InvalidArtifact {
+            reason: "artifact pinned_skill_refs do not match outline pinned_skill_refs".into(),
+        });
+    }
+    // Director shape (budget is cross-checked against the outline below).
+    check_text(&artifact.director.intent, "director intent", |r| {
+        StoryRoomError::InvalidArtifact { reason: r }
+    })?;
+    if artifact.director.duration_budget_seconds == 0
+        || artifact.director.duration_budget_seconds > MAX_DURATION_SECONDS
+    {
+        return Err(StoryRoomError::InvalidArtifact {
+            reason: format!(
+                "director duration budget {} outside 1..={MAX_DURATION_SECONDS}",
+                artifact.director.duration_budget_seconds
+            ),
+        });
+    }
+    for constraint in &artifact.director.premise_constraints {
+        check_text(constraint, "director constraint", |r| {
+            StoryRoomError::InvalidArtifact { reason: r }
+        })?;
+    }
+    check_cast(&artifact.director.recurring_cast).map_err(|_| StoryRoomError::InvalidArtifact {
+        reason: "director recurring cast has empty or duplicate members".into(),
+    })?;
+    let mut seen_facts: HashSet<&str> = HashSet::new();
+    for fact in &artifact.director.verified_facts {
+        check_text(&fact.fact_id, "verified fact_id", |r| {
+            StoryRoomError::InvalidArtifact { reason: r }
+        })?;
+        check_text(&fact.statement, "verified fact statement", |r| {
+            StoryRoomError::InvalidArtifact { reason: r }
+        })?;
+        if !seen_facts.insert(fact.fact_id.as_str()) {
+            return Err(StoryRoomError::InvalidArtifact {
+                reason: format!("duplicate verified fact_id {}", fact.fact_id),
+            });
+        }
+    }
+    // Critic must have selected exactly the persisted outline's pitch.
+    check_text(&artifact.critic.rationale, "critic rationale", |r| {
+        StoryRoomError::InvalidArtifact { reason: r }
+    })?;
+    if artifact.critic.selected_pitch_id != outline.selected_pitch_id {
+        return Err(StoryRoomError::InvalidArtifact {
+            reason: "critic selected_pitch_id does not match outline selected_pitch_id".into(),
+        });
+    }
+    let selected_score = artifact
+        .critic
+        .scores
+        .get(&outline.selected_pitch_id)
+        .ok_or_else(|| StoryRoomError::InvalidArtifact {
+            reason: "critic has no score for the selected pitch".into(),
+        })?;
+    selected_score
+        .validate(&outline.selected_pitch_id)
+        .map_err(|e| StoryRoomError::InvalidArtifact {
+            reason: format!("invalid critic score for selected pitch: {e}"),
+        })?;
+    // Rejected alternatives: well-formed, unique, never the winner.
+    let mut seen_rejected: HashSet<&str> = HashSet::new();
+    for rejected in &artifact.rejected_alternatives {
+        check_text(&rejected.pitch_id, "rejected pitch_id", |r| {
+            StoryRoomError::InvalidArtifact { reason: r }
+        })?;
+        check_text(&rejected.summary, "rejected summary", |r| {
+            StoryRoomError::InvalidArtifact { reason: r }
+        })?;
+        check_text(&rejected.rejection_reason, "rejection reason", |r| {
+            StoryRoomError::InvalidArtifact { reason: r }
+        })?;
+        rejected.writer_skill_ref.clone().into_pinned()?;
+        if rejected.pitch_id == outline.selected_pitch_id {
+            return Err(StoryRoomError::InvalidArtifact {
+                reason: format!(
+                    "selected pitch {} also recorded as rejected alternative",
+                    rejected.pitch_id
+                ),
+            });
+        }
+        if !seen_rejected.insert(rejected.pitch_id.as_str()) {
+            return Err(StoryRoomError::InvalidArtifact {
+                reason: format!("duplicate rejected alternative {}", rejected.pitch_id),
+            });
+        }
+    }
+    // Full semantic outline validation against a brief synthesized from
+    // the persisted artifact: the persisted verified facts are the only
+    // explainer evidence, and the effective budget is the tighter of
+    // the director and outline budgets (equality is then enforced).
+    let synthetic_brief = StoryBrief {
+        project_id: ProjectId::new(artifact.project_id.clone()).map_err(|e| {
+            StoryRoomError::InvalidArtifact {
+                reason: format!("bad project_id: {e}"),
+            }
+        })?,
+        short_id: ShortId::new(artifact.short_id.clone()).map_err(|e| {
+            StoryRoomError::InvalidArtifact {
+                reason: format!("bad short_id: {e}"),
+            }
+        })?,
+        run_id: RunId::new(artifact.run_id.clone()).map_err(|e| {
+            StoryRoomError::InvalidArtifact {
+                reason: format!("bad run_id: {e}"),
+            }
+        })?,
+        format: artifact.format,
+        premise: outline.premise.clone(),
+        audience: "story room audience".to_string(),
+        duration_budget_seconds: artifact
+            .director
+            .duration_budget_seconds
+            .min(outline.duration_budget_seconds),
+        fps: 24,
+        canon_refs: Vec::new(),
+        verified_facts: artifact.director.verified_facts.clone(),
+    };
+    validate_global_outline(&synthetic_brief, outline)
+}
+
 /// Durable project-isolated store for story-room artifacts.
 ///
-/// Artifacts are keyed by (project, short, run); outline versions
-/// increase monotonically per (project, short). JSONL export/import
-/// and bounded file persistence let local chunk writers reload the
-/// exact versioned outline across restarts. Import rejects oversized
-/// input, duplicate JSON keys, and hash mismatches.
-type ArtifactKey = (String, String, String);
+/// Artifacts are keyed by (project, short, run, outline version);
+/// outline versions increase monotonically per (project, short).
+/// JSONL export/import and bounded file persistence let local chunk
+/// writers reload the exact versioned outline across restarts. Import
+/// rejects oversized input, duplicate JSON keys, hash mismatches, and
+/// semantically invalid outlines.
+type ArtifactKey = (String, String, String, u64);
 type ArtifactMap = BTreeMap<ArtifactKey, StoryRoomArtifact>;
 
 #[derive(Debug, Default)]
@@ -1568,70 +1761,83 @@ impl StoryRoomStore {
             .lock()
             .map_err(|_| StoryRoomError::LockPoisoned)
     }
+    fn key_for(artifact: &StoryRoomArtifact) -> ArtifactKey {
+        (
+            artifact.project_id.clone(),
+            artifact.short_id.clone(),
+            artifact.run_id.clone(),
+            artifact.outline.outline_version,
+        )
+    }
+    fn max_version_in(map: &ArtifactMap, project_id: &str, short_id: &str) -> u64 {
+        map.values()
+            .filter(|a| a.project_id == project_id && a.short_id == short_id)
+            .map(|a| a.outline.outline_version)
+            .max()
+            .unwrap_or(0)
+    }
     pub fn next_outline_version(
         &self,
         project_id: &ProjectId,
         short_id: &ShortId,
     ) -> Result<u64, StoryRoomError> {
         let map = self.lock()?;
-        let max = map
-            .values()
-            .filter(|a| a.project_id == project_id.as_str() && a.short_id == short_id.as_str())
-            .map(|a| a.outline.outline_version)
-            .max()
-            .unwrap_or(0);
-        Ok(max + 1)
+        Ok(Self::max_version_in(&map, project_id.as_str(), short_id.as_str()) + 1)
     }
     pub fn save(&self, artifact: &StoryRoomArtifact) -> Result<(), StoryRoomError> {
-        if artifact.content_hash.is_empty()
-            || artifact.content_hash != artifact.compute_content_hash()
-        {
-            return Err(StoryRoomError::InvalidArtifact {
-                reason: "artifact content_hash does not match recomputed canonical hash".into(),
-            });
-        }
-        let outline = &artifact.outline;
-        if outline.content_hash.is_empty() || outline.content_hash != outline.compute_content_hash()
-        {
-            return Err(StoryRoomError::InvalidArtifact {
-                reason: "outline content_hash does not match recomputed canonical hash".into(),
-            });
-        }
-        if artifact.project_id != outline.project_id
-            || artifact.short_id != outline.short_id
-            || artifact.run_id != outline.run_id
-        {
-            return Err(StoryRoomError::InvalidArtifact {
-                reason: "artifact scope does not match its outline scope".into(),
-            });
-        }
-        let key = (
-            artifact.project_id.clone(),
-            artifact.short_id.clone(),
-            artifact.run_id.clone(),
-        );
+        validate_artifact_for_store(artifact)?;
+        let key = Self::key_for(artifact);
         let mut map = self.lock()?;
         if map.contains_key(&key) {
             return Err(StoryRoomError::DuplicateArtifact {
-                detail: format!("artifact {}:{}:{} already persisted", key.0, key.1, key.2),
+                detail: format!(
+                    "artifact {}:{}:{} v{} already persisted",
+                    key.0, key.1, key.2, key.3
+                ),
             });
         }
-        let previous_max = map
-            .values()
-            .filter(|a| a.project_id == key.0 && a.short_id == key.1)
-            .map(|a| a.outline.outline_version)
-            .max()
-            .unwrap_or(0);
-        if outline.outline_version <= previous_max {
+        let previous_max = Self::max_version_in(&map, &key.0, &key.1);
+        if artifact.outline.outline_version <= previous_max {
             return Err(StoryRoomError::VersionConflict {
                 detail: format!(
                     "outline_version {} is not greater than existing version {previous_max} for {}:{}",
-                    outline.outline_version, key.0, key.1
+                    artifact.outline.outline_version, key.0, key.1
                 ),
             });
         }
         map.insert(key, artifact.clone());
         Ok(())
+    }
+    /// Atomically assign the next outline version, hash, validate, and
+    /// insert under one lock acquisition. Concurrent story-room runs
+    /// for the same (project, short) therefore receive distinct
+    /// sequential versions (`1`, `2`, ...) instead of racing on one
+    /// version and discarding a valid result.
+    pub fn save_next_version(
+        &self,
+        mut artifact: StoryRoomArtifact,
+    ) -> Result<StoryRoomArtifact, StoryRoomError> {
+        let mut map = self.lock()?;
+        let next = Self::max_version_in(
+            &map,
+            &artifact.project_id.clone(),
+            &artifact.short_id.clone(),
+        ) + 1;
+        artifact.outline.outline_version = next;
+        artifact.outline.finalize_content_hash();
+        artifact.finalize_content_hash();
+        validate_artifact_for_store(&artifact)?;
+        let key = Self::key_for(&artifact);
+        if map.contains_key(&key) {
+            return Err(StoryRoomError::DuplicateArtifact {
+                detail: format!(
+                    "artifact {}:{}:{} v{} already persisted",
+                    key.0, key.1, key.2, key.3
+                ),
+            });
+        }
+        map.insert(key, artifact.clone());
+        Ok(artifact)
     }
     pub fn get(
         &self,
@@ -1640,15 +1846,21 @@ impl StoryRoomStore {
         run_id: &RunId,
     ) -> Result<StoryRoomArtifact, StoryRoomError> {
         let map = self.lock()?;
-        let key = (
-            project_id.as_str().to_string(),
-            short_id.as_str().to_string(),
-            run_id.as_str().to_string(),
-        );
-        map.get(&key)
+        map.values()
+            .filter(|a| {
+                a.project_id == project_id.as_str()
+                    && a.short_id == short_id.as_str()
+                    && a.run_id == run_id.as_str()
+            })
+            .max_by_key(|a| a.outline.outline_version)
             .cloned()
             .ok_or_else(|| StoryRoomError::ArtifactNotFound {
-                detail: format!("{}:{}:{}", key.0, key.1, key.2),
+                detail: format!(
+                    "{}:{}:{}",
+                    project_id.as_str(),
+                    short_id.as_str(),
+                    run_id.as_str()
+                ),
             })
     }
     pub fn get_handoff(
@@ -1684,7 +1896,10 @@ impl StoryRoomStore {
             });
         }
         reject_duplicate_json_keys(raw)?;
-        let mut count = 0usize;
+        // Stage and fully validate the whole batch first; nothing is
+        // committed until every line is valid, so a failure on line 2
+        // leaves line 1 out of the store.
+        let mut staged: Vec<StoryRoomArtifact> = Vec::new();
         for line in raw.lines() {
             if line.trim().is_empty() {
                 continue;
@@ -1693,8 +1908,43 @@ impl StoryRoomStore {
                 serde_json::from_str(line).map_err(|e| StoryRoomError::InvalidArtifact {
                     reason: format!("invalid artifact JSONL line: {e}"),
                 })?;
-            self.save(&artifact)?;
-            count += 1;
+            validate_artifact_for_store(&artifact)?;
+            staged.push(artifact);
+        }
+        // Check duplicates and version conflicts within the batch and
+        // against the store under one lock acquisition, then commit.
+        let mut map = self.lock()?;
+        let mut staged_keys: HashSet<ArtifactKey> = HashSet::new();
+        let mut staged_max: BTreeMap<(String, String), u64> = BTreeMap::new();
+        for artifact in &staged {
+            let key = Self::key_for(artifact);
+            if map.contains_key(&key) || !staged_keys.insert(key.clone()) {
+                return Err(StoryRoomError::DuplicateArtifact {
+                    detail: format!(
+                        "artifact {}:{}:{} v{} already persisted",
+                        key.0, key.1, key.2, key.3
+                    ),
+                });
+            }
+            let scope = (key.0.clone(), key.1.clone());
+            let previous_max = staged_max
+                .get(&scope)
+                .copied()
+                .unwrap_or_else(|| Self::max_version_in(&map, &key.0, &key.1));
+            if artifact.outline.outline_version <= previous_max {
+                return Err(StoryRoomError::VersionConflict {
+                    detail: format!(
+                        "outline_version {} is not greater than existing version {previous_max} for {}:{}",
+                        artifact.outline.outline_version, key.0, key.1
+                    ),
+                });
+            }
+            staged_max.insert(scope, artifact.outline.outline_version);
+        }
+        let count = staged.len();
+        for artifact in staged {
+            let key = Self::key_for(&artifact);
+            map.insert(key, artifact);
         }
         Ok(count)
     }
@@ -1830,17 +2080,37 @@ fn reject_duplicate_json_keys(raw: &str) -> Result<(), StoryRoomError> {
                     self.string()?;
                     Ok(())
                 }
+                Some(',' | '}' | ']') => {
+                    // A delimiter where a value is expected is malformed;
+                    // fail immediately instead of returning without
+                    // advancing (which would loop forever at top level).
+                    Err(self.err("unexpected delimiter where a value was expected"))
+                }
                 Some(_) => {
+                    let start = self.pos;
                     while self
                         .peek()
-                        .is_some_and(|c| !matches!(c, ',' | '}' | ']' | '\n'))
+                        .is_some_and(|c| !c.is_whitespace() && !matches!(c, ',' | '}' | ']'))
                     {
                         self.bump();
+                    }
+                    if self.pos == start {
+                        return Err(self.err("primitive value did not advance scanner"));
                     }
                     Ok(())
                 }
                 None => Err(self.err("unexpected end of input")),
             }
+        }
+        fn hex4(&mut self) -> Result<u32, StoryRoomError> {
+            let mut value: u32 = 0;
+            for _ in 0..4 {
+                match self.bump().and_then(|c| c.to_digit(16)) {
+                    Some(d) => value = value * 16 + d,
+                    None => return Err(self.err("bad \\u escape")),
+                }
+            }
+            Ok(value)
         }
         fn string(&mut self) -> Result<String, StoryRoomError> {
             if self.bump() != Some('"') {
@@ -1851,10 +2121,38 @@ fn reject_duplicate_json_keys(raw: &str) -> Result<(), StoryRoomError> {
                 match self.bump() {
                     Some('"') => return Ok(out),
                     Some('\\') => match self.bump() {
+                        Some('"') => out.push('"'),
+                        Some('\\') => out.push('\\'),
+                        Some('/') => out.push('/'),
+                        Some('b') => out.push('\u{8}'),
+                        Some('f') => out.push('\u{c}'),
                         Some('n') => out.push('\n'),
-                        Some('t') => out.push('\t'),
                         Some('r') => out.push('\r'),
-                        Some(other) => out.push(other),
+                        Some('t') => out.push('\t'),
+                        Some('u') => {
+                            let cp = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&cp) {
+                                if self.bump() != Some('\\') || self.bump() != Some('u') {
+                                    return Err(self.err("bad surrogate pair"));
+                                }
+                                let lo = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&lo) {
+                                    return Err(self.err("bad surrogate pair"));
+                                }
+                                let combined = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                out.push(
+                                    char::from_u32(combined)
+                                        .ok_or_else(|| self.err("bad \\u escape"))?,
+                                );
+                            } else if (0xDC00..0xE000).contains(&cp) {
+                                return Err(self.err("lone surrogate"));
+                            } else {
+                                out.push(
+                                    char::from_u32(cp).ok_or_else(|| self.err("bad \\u escape"))?,
+                                );
+                            }
+                        }
+                        Some(other) => return Err(self.err(&format!("bad escape {other:?}"))),
                         None => return Err(self.err("unterminated escape")),
                     },
                     Some(c) => out.push(c),
@@ -1872,6 +2170,45 @@ fn reject_duplicate_json_keys(raw: &str) -> Result<(), StoryRoomError> {
         if scanner.peek().is_none() {
             return Ok(());
         }
+        let before = scanner.pos;
         scanner.value(0)?;
+        if scanner.pos == before {
+            return Err(scanner.err("scanner did not advance"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{reject_duplicate_json_keys, StoryRoomError};
+
+    #[test]
+    fn scanner_rejects_leading_delimiters_immediately() {
+        for raw in [",", "}", "]", "{,}"] {
+            let err = reject_duplicate_json_keys(raw)
+                .expect_err("leading delimiter must be rejected, not hang");
+            assert!(
+                matches!(err, StoryRoomError::InvalidArtifact { .. }),
+                "{raw:?} gave unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn scanner_rejects_escaped_duplicate_keys() {
+        let raw = r#"{"content_hash":"a","content_\u0068ash":"b"}"#;
+        let err =
+            reject_duplicate_json_keys(raw).expect_err("escaped duplicate key must be rejected");
+        assert!(
+            matches!(err, StoryRoomError::InvalidArtifact { .. }),
+            "unexpected: {err}"
+        );
+        // Plain duplicates are still rejected.
+        assert!(reject_duplicate_json_keys(r#"{"a":1,"a":2}"#).is_err());
+        // Distinct keys, including surrogate-pair escapes, pass.
+        assert!(reject_duplicate_json_keys(r#"{"a":"\uD800\uDC00","b":1}"#).is_ok());
+        // Lone/bad surrogates are malformed.
+        assert!(reject_duplicate_json_keys(r#"{"a":"\uD800x"}"#).is_err());
+        assert!(reject_duplicate_json_keys(r#"{"a":"\uDC00"}"#).is_err());
     }
 }

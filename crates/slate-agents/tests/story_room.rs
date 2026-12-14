@@ -801,3 +801,235 @@ fn writer_pitch_structural_validation_rejects_bad_beats() {
         "unexpected: {err}"
     );
 }
+
+#[test]
+fn director_invented_verified_fact_is_rejected_and_cannot_support_claims() {
+    let reg = registry();
+    let brief = explainer_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+
+    // Director invents a verified fact and the winning writer cites it.
+    let mut pitches = explainer_pitches(&snap);
+    pitches[0].claims[0].fact_id = Some("vf-invented".to_string());
+    let mut d = director(60);
+    d.verified_facts = explainer_facts();
+    d.verified_facts.push(VerifiedFact {
+        fact_id: "vf-invented".to_string(),
+        statement: "The director made this up.".to_string(),
+    });
+    let mut backend = RecordedStoryRoomBackend::new();
+    backend.with_director(d);
+    for (skill_id, pitch) in WRITER_SKILL_IDS.iter().zip(pitches) {
+        backend.with_writer(skill_id, pitch);
+    }
+    backend.with_critic(critic("pitch-a"));
+    let store = StoryRoomStore::new();
+    let err = run_story_room(&brief, &snap, &mut backend, &store)
+        .expect_err("director-invented verified fact must be rejected cleanly");
+    assert!(
+        matches!(err, StoryRoomError::InvalidDirectorBrief { .. }),
+        "unexpected: {err}"
+    );
+    assert!(store.is_empty().expect("store readable"));
+
+    // Altering a brief fact's statement is likewise rejected.
+    let mut pitches = explainer_pitches(&snap);
+    pitches[0].claims[0].fact_id = Some("vf-invented".to_string());
+    let mut d = director(60);
+    d.verified_facts = vec![VerifiedFact {
+        fact_id: "vf-input".to_string(),
+        statement: "A completely different statement.".to_string(),
+    }];
+    let mut backend = RecordedStoryRoomBackend::new();
+    backend.with_director(d);
+    for (skill_id, pitch) in WRITER_SKILL_IDS.iter().zip(pitches) {
+        backend.with_writer(skill_id, pitch);
+    }
+    backend.with_critic(critic("pitch-a"));
+    let store = StoryRoomStore::new();
+    let err = run_story_room(&brief, &snap, &mut backend, &store)
+        .expect_err("director-altered verified fact must be rejected");
+    assert!(
+        matches!(err, StoryRoomError::ConflictingNarrativeFact { .. }),
+        "unexpected: {err}"
+    );
+    assert!(store.is_empty().expect("store readable"));
+}
+
+#[test]
+fn store_rejects_hash_valid_but_semantically_invalid_artifacts() {
+    let reg = registry();
+    let brief = narrative_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+    let mut backend = recorded_narrative(&snap, last_drop_pitches(&snap), critic("pitch-b"));
+    let seed = StoryRoomStore::new();
+    let good = run_story_room(&brief, &snap, &mut backend, &seed).expect("seed artifact");
+
+    // Empty beats with a recomputed, matching hash.
+    let mut invalid = good.clone();
+    invalid.outline.beats.clear();
+    invalid.outline.beat_order.clear();
+    invalid.outline.duration_seconds = 0;
+    invalid.outline.finalize_content_hash();
+    invalid.finalize_content_hash();
+    let store = StoryRoomStore::new();
+    let err = store
+        .save(&invalid)
+        .expect_err("empty-beat outline must be rejected by save");
+    assert!(
+        matches!(err, StoryRoomError::InvalidBeatOrder { .. }),
+        "unexpected: {err}"
+    );
+    let line = serde_json::to_string(&invalid).expect("serialize");
+    assert!(store.import_jsonl(&format!("{line}\n")).is_err());
+    assert!(store.is_empty().expect("store readable"));
+
+    // Contradictory ending with a recomputed, matching hash.
+    let mut invalid = good.clone();
+    invalid.outline.ending = "The flower stays shut forever.".to_string();
+    invalid.outline.finalize_content_hash();
+    invalid.finalize_content_hash();
+    let store = StoryRoomStore::new();
+    assert!(
+        store.save(&invalid).is_err(),
+        "contradictory ending must be rejected by save"
+    );
+    let line = serde_json::to_string(&invalid).expect("serialize");
+    assert!(store.import_jsonl(&format!("{line}\n")).is_err());
+    assert!(store.is_empty().expect("store readable"));
+
+    // Uncited explainer claim with a recomputed, matching hash.
+    let ebrief = explainer_brief();
+    let esnap = snapshot(&reg, &ebrief.project_id);
+    let mut backend = recorded_explainer(&esnap, explainer_pitches(&esnap));
+    let eseed = StoryRoomStore::new();
+    let good_explainer =
+        run_story_room(&ebrief, &esnap, &mut backend, &eseed).expect("explainer seed");
+    let mut invalid = good_explainer;
+    invalid.outline.claims[0].fact_id = None;
+    invalid.outline.finalize_content_hash();
+    invalid.finalize_content_hash();
+    let store = StoryRoomStore::new();
+    let err = store
+        .save(&invalid)
+        .expect_err("uncited explainer claim must be rejected by save");
+    assert!(
+        matches!(err, StoryRoomError::UnsupportedClaim { .. }),
+        "unexpected: {err}"
+    );
+    let line = serde_json::to_string(&invalid).expect("serialize");
+    assert!(store.import_jsonl(&format!("{line}\n")).is_err());
+    assert!(store.is_empty().expect("store readable"));
+}
+
+#[test]
+fn director_tighter_budget_caps_writer_outline() {
+    let reg = registry();
+    let brief = narrative_brief(); // 60s brief budget
+    let snap = snapshot(&reg, &brief.project_id);
+    let mut pitches = last_drop_pitches(&snap);
+    for beat in &mut pitches[1].beats {
+        beat.duration_seconds = 15;
+    }
+    pitches[1].duration_seconds = 45;
+    let mut backend = RecordedStoryRoomBackend::new();
+    backend.with_director(director(30)); // Director tightens to 30s.
+    for (skill_id, pitch) in WRITER_SKILL_IDS.iter().zip(pitches) {
+        backend.with_writer(skill_id, pitch);
+    }
+    backend.with_critic(critic("pitch-b"));
+    let store = StoryRoomStore::new();
+    let err = run_story_room(&brief, &snap, &mut backend, &store)
+        .expect_err("45s outline must exceed the 30s director budget");
+    assert!(
+        matches!(
+            err,
+            StoryRoomError::DurationBudgetExceeded {
+                total_seconds: 45,
+                budget_seconds: 30
+            }
+        ),
+        "unexpected: {err}"
+    );
+    // Writers were prompted with the effective 30s budget, not 60s.
+    let writer_reqs = backend.requests_for(StoryRoomStage::IndependentWriters, WRITER_SKILL_IDS[1]);
+    assert_eq!(writer_reqs.len(), 1);
+    assert!(
+        writer_reqs[0]
+            .prompt
+            .contains("Duration budget: 30 seconds"),
+        "writer prompt must carry the director-tightened budget: {}",
+        writer_reqs[0].prompt
+    );
+    assert!(store.is_empty().expect("store readable"));
+}
+
+#[test]
+fn concurrent_runs_assign_distinct_sequential_outline_versions() {
+    let reg = registry();
+    let brief = narrative_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+    let store = StoryRoomStore::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for index in 0..2 {
+            let snap = snap.clone();
+            let store_ref = &store;
+            let mut thread_brief = brief.clone();
+            thread_brief.run_id = run(&format!("run-concurrent-{}", index + 1));
+            handles.push(scope.spawn(move || {
+                let mut backend =
+                    recorded_narrative(&snap, last_drop_pitches(&snap), critic("pitch-b"));
+                run_story_room(&thread_brief, &snap, &mut backend, store_ref)
+            }));
+        }
+        let mut versions: Vec<u64> = handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .expect("thread panicked")
+                    .expect("concurrent run must succeed")
+                    .outline
+                    .outline_version
+            })
+            .collect();
+        versions.sort_unstable();
+        assert_eq!(versions, [1, 2], "distinct sequential versions expected");
+    });
+    assert_eq!(store.len().expect("store readable"), 2);
+}
+
+#[test]
+fn failed_jsonl_import_commits_nothing() {
+    let reg = registry();
+    let brief = narrative_brief();
+    let snap = snapshot(&reg, &brief.project_id);
+    let mut backend = recorded_narrative(&snap, last_drop_pitches(&snap), critic("pitch-b"));
+    let seed = StoryRoomStore::new();
+    run_story_room(&brief, &snap, &mut backend, &seed).expect("seed artifact");
+    let exported = seed.export_jsonl(&brief.project_id).expect("export");
+
+    // Line 1 valid, line 2 malformed: line 1 must not be committed.
+    let store = StoryRoomStore::new();
+    let raw = format!("{exported}{{bad json}}\n");
+    let err = store
+        .import_jsonl(&raw)
+        .expect_err("malformed second line must fail the whole import");
+    assert!(
+        matches!(err, StoryRoomError::InvalidArtifact { .. }),
+        "unexpected: {err}"
+    );
+    assert!(
+        store.is_empty().expect("store readable"),
+        "line 1 must not be committed when line 2 fails"
+    );
+    assert!(store
+        .get(&brief.project_id, &brief.short_id, &brief.run_id)
+        .is_err());
+
+    // Line 1 valid, line 2 a conflicting duplicate: still nothing committed.
+    let store = StoryRoomStore::new();
+    let raw = format!("{exported}{exported}");
+    assert!(store.import_jsonl(&raw).is_err());
+    assert!(store.is_empty().expect("store readable"));
+}
