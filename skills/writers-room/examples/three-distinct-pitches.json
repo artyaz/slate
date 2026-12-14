@@ -1,0 +1,54 @@
+{
+  "pitches": [
+    {
+      "key": "narrative",
+      "profile": "slate.writer-narrative",
+      "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+      "strategy": "An emotional arc of suspended hope, vulnerable travel, and the flower's caring response.",
+      "hook": "Hold on the bead balanced at the start of the complete route, with the closed flower waiting in the same quiet world.",
+      "payoff": "The bead lands with its click at frame 228; after the frame-240 cut, the flower opens and stays readable through the final hold.",
+      "beats": [
+        {"start": 0, "end": 120, "beat": "Let the poised bead and closed flower share a still tableau long enough for anticipation to form."},
+        {"start": 120, "end": 240, "beat": "After the hard cut at 120, follow the bead continuously left-to-right; show basin contact and the click at 228, then let the landed state register."},
+        {"start": 240, "end": 360, "beat": "After the hard cut at 240, reveal the five petals opening as a response; settle into the unchanged open pose on 336–359."}
+      ],
+      "durationFrames": 360,
+      "requiredAssets": ["vertical 9:16 locked camera", "workshop chute set", "cobalt bead", "receiving basin", "five-petal mechanical flower", "room tone", "bead-roll foley", "contact click at frame 228", "bloom chime"]
+    },
+    {
+      "key": "visual",
+      "profile": "slate.writer-visual",
+      "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+      "strategy": "Use the chute diagonal as a graphic vector, the bead as a kinetic line, and the amber bloom as the image's causal punctuation.",
+      "hook": "In a single locked composition, align the poised bead, descending chute, basin, and closed flower so the geometry maps the cause and its possible consequence.",
+      "payoff": "Keep the left-to-right path and contact visible at 228 with the click; after the cut at 240, contrast the gray set with opening amber petals and hold the final shape.",
+      "beats": [
+        {"start": 0, "end": 120, "beat": "Compose a readable visual map: bead at the chute entrance, uninterrupted route, basin, and closed flower all fit in the vertical frame."},
+        {"start": 120, "end": 240, "beat": "After the hard cut at 120, let the cobalt bead draw a continuous left-to-right kinetic line down the chute into the basin; show contact and click together at 228."},
+        {"start": 240, "end": 360, "beat": "After the hard cut at 240, make the five amber petals' opening the dominant shape against the quiet gray set; hold that image unchanged on 336–359."}
+      ],
+      "durationFrames": 360,
+      "requiredAssets": ["vertical 9:16 locked camera", "workshop chute set", "cobalt bead", "receiving basin", "five-petal mechanical flower", "room tone", "bead-roll foley", "contact click at frame 228", "bloom chime"]
+    },
+    {
+      "key": "experimental",
+      "profile": "slate.writer-experimental",
+      "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+      "strategy": "Make a three-part visual sentence that shifts scale: a dot in negative space, a moving verb, then an unexpectedly intimate reveal.",
+      "hook": "Treat the cobalt bead as a tiny point suspended in a broad still frame; the closed flower is an unexplained shape waiting at the edge of the composition.",
+      "payoff": "The bead follows the fixed route and clicks into the basin at 228; after 240, a tighter perspective reveals the opened flower, held unchanged on 336–359.",
+      "beats": [
+        {"start": 0, "end": 120, "beat": "Hold a wide graphic tableau with negative space; bead is a small dot, chute a line, and flower stays closed."},
+        {"start": 120, "end": 240, "beat": "At the allowed cut on 120, shift to a closer view that turns the chute into a kinetic path; bead rolls continuously left-to-right and contacts basin at 228 with the click."},
+        {"start": 240, "end": 360, "beat": "At the allowed cut on 240, switch to a tighter contrasting perspective for the five-petal opening; hold the revealed shape unchanged on 336–359."}
+      ],
+      "durationFrames": 360,
+      "requiredAssets": ["vertical 9:16 locked camera", "workshop chute set", "cobalt bead", "receiving basin", "five-petal mechanical flower", "room tone", "bead-roll foley", "contact click at frame 228", "bloom chime"]
+    }
+  ],
+  "distinctionCheck": {
+    "passed": true,
+    "comparison": "Narrative derives progression from emotional anticipation and empathy; visual derives it from spatial geometry and kinetic composition; experimental derives it from a scale-shifting three-part visual sentence and perspective reveal.",
+    "sharedConstraints": ["same approved direction", "same pinned canon", "motion-ltr", "contact click at frame 228", "flower opens after contact", "final hold on frames 336–359"]
+  }
+}

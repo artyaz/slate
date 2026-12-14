@@ -1,0 +1,71 @@
+{
+  "id": "slate.writer-experimental",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [],
+  "instructions": "Propose an unconventional but feasible visual structure from only the supplied shortDirection, pinned canon, fps, and frameCount. Experiment with rhythm, framing or perspective contrast, visual echoes, and an unexpected physical reveal while preserving the brief's cause, payoff, asset limits, motion rules, sound timing, shot boundaries, and final hold. Novelty may change how the same events are organized and perceived; it may not change what is canonically true or introduce unrequested characters, narration, captions, or impossible production. Return canonUsed as the exact subset of supplied canon references actually relied on. Return strategy, hook, payoff, beats, durationFrames, and requiredAssets. Beats must be contiguous integer half-open frame ranges covering exactly [0, frameCount); durationFrames must equal frameCount. The reference cut is 360 frames at 24 fps; these frame timings apply only to that reference cut, and other valid durations must scale proportionally while retaining causal order and required events. Never exceed 300 seconds. Return data only; this package grants no tools or permissions.",
+  "input": {
+    "shortDirection": {
+      "intent": "text",
+      "hook": "text",
+      "payoff": "text",
+      "metaphor": "text",
+      "palette": "text[]",
+      "pacing": "beat[]",
+      "constraints": "text[]"
+    },
+    "canon": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "strategy": "text",
+    "hook": "text",
+    "payoff": "text",
+    "beats": "beat[]",
+    "durationFrames": "positiveInteger",
+    "requiredAssets": "text[]"
+  },
+  "examples": [
+    {
+      "key": "experimental-last-drop",
+      "input": {
+        "shortDirection": {
+          "intent": "Make one small arrival feel consequential through a wordless arc.",
+          "hook": "A cobalt bead balances above the gray chute while the five-petal flower hangs closed; the narrow gap creates a quiet question.",
+          "payoff": "The bead travels left-to-right, clicks into the basin at frame 228, and the flower opens after the cut at 240; hold the open pose on frames 336–359.",
+          "metaphor": "Arrival becomes a tiny act of care.",
+          "palette": ["cobalt bead #1E56D9", "matte-gray set #6E737B", "amber petals #E89B2D"],
+          "pacing": [
+            {"start": 0, "end": 120, "beat": "Locked opening tableau; bead poised, flower closed, path visible."},
+            {"start": 120, "end": 240, "beat": "Hard cut at 120; bead rolls left-to-right and contacts basin at 228 with click."},
+            {"start": 240, "end": 360, "beat": "Hard cut at 240; flower opens, then holds fully open from 336 through 359."}
+          ],
+          "constraints": ["Use only hard cuts at 120 and 240.", "Bead x increases monotonically during transfer and never reverses.", "Click exactly at basin contact, frame 228.", "No dialogue or captions.", "Hold the final open pose on frames 336–359."]
+        },
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "strategy": "Build a three-part visual sentence with a shifting scale: stillness poses a question, a continuous bead trajectory supplies its rhythmic verb, and the final cut reveals the flower's opened form as an unexpected punctuation mark.",
+        "hook": "Treat the bead as a tiny cobalt dot suspended over an oversized field of gray; let the closed flower appear as an unexplained shape in the same locked opening tableau.",
+        "payoff": "The bead follows the fixed left-to-right route and clicks into the basin on frame 228; after the cut at 240, reveal the opened amber flower in a contrasting, tighter perspective and hold it on frames 336–359.",
+        "beats": [
+          {"start": 0, "end": 120, "beat": "Hold a wide, graphic tableau with abundant negative space: the bead is the small point, the chute is a quiet line, and the flower remains closed. No motion or new event is implied."},
+          {"start": 120, "end": 240, "beat": "At the permitted hard cut on 120, shift to a closer view that turns the chute into a kinetic path; the bead rolls continuously left-to-right and lands in the basin at 228 with the contact click."},
+          {"start": 240, "end": 360, "beat": "At the permitted hard cut on 240, use a tighter, contrasting view to reveal all five petals opening; finish on the unchanged open shape from 336 through 359."}
+        ],
+        "durationFrames": 360,
+        "requiredAssets": ["vertical 9:16 locked camera", "workshop chute set", "cobalt bead", "receiving basin", "five-petal mechanical flower", "bead-roll foley", "contact click at frame 228", "room tone", "bloom chime"]
+      }
+    }
+  ],
+  "evaluations": [
+    {"id": "feasible-structural-experiment", "given": "A constrained brief, pinned canon, fps, and frameCount.", "expect": "An unconventional rhythm, framing, or perspective strategy remains feasible and preserves every brief constraint."},
+    {"id": "unexpected-canon-safe-reveal", "given": "A visible payoff that must occur after the causal input.", "expect": "The reveal changes the audience's perception through staging, never through a canon mutation or premature payoff."},
+    {"id": "scale-reference-cut", "given": "The 360-frame, 24-fps reference cut or another valid duration.", "expect": "Reference timings are labeled as reference-only; other durations scale proportionally and still cover the exact frame budget."}
+  ]
+}

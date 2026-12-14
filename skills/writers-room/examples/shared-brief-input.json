@@ -1,0 +1,42 @@
+{
+  "key": "the-last-drop-24fps-360f",
+  "input": {
+    "shortDirection": {
+      "intent": "Make one small arrival feel consequential by showing the bead's journey and the flower's response in one wordless 15-second arc.",
+      "hook": "Open wide and still: the cobalt bead balances above the gray chute while the five-petal mechanical flower hangs closed; show the path and leave a quiet anticipation.",
+      "payoff": "The bead travels left-to-right and contacts the basin at frame 228 with a synchronized click. After the cut at 240, all five amber petals open; hold the fully open pose unchanged for frames 336–359.",
+      "metaphor": "A delivered drop becomes a tiny act of care: arrival at the basin is the visible cause that wakes the flower.",
+      "palette": ["cobalt bead #1E56D9", "matte-gray chute, basin, flower stem and hub #6E737B", "amber flower petals #E89B2D"],
+      "pacing": [
+        {"start": 0, "end": 120, "beat": "Locked opening tableau; bead poised above chute, flower closed; establish the full path and anticipation."},
+        {"start": 120, "end": 240, "beat": "Hard cut at 120; bead rolls continuously left-to-right and contacts basin at 228; click exactly on contact."},
+        {"start": 240, "end": 360, "beat": "Hard cut at 240; five petals open from 0 to 75 degrees; hold fully open and unchanged on frames 336–359."}
+      ],
+      "constraints": [
+        "Preserve every cited canon fact and exact pinned revision; the project directory is read-only.",
+        "Bead x-position increases monotonically during transfer and never reverses.",
+        "Use hard cuts only at frames 120 and 240; keep camera locked within each shot.",
+        "Show the whole bead path in shot 2 and keep the flower closed through frame 239.",
+        "Sync contact-click exactly to basin contact at frame 228.",
+        "No dialogue, narration, captions, or additional characters.",
+        "Hold the fully open flower pose unchanged on frames 336–359."
+      ]
+    },
+    "canon": [
+      "proj:last-drop-world@1",
+      "set:workshop-chute@1",
+      "camera:vertical-9x16@1",
+      "motion-ltr@1",
+      "chute@2",
+      "basin@1",
+      "bead@3",
+      "flower@1",
+      "sound:room-tone@1",
+      "sound:bead-roll@1",
+      "sound:contact-click@1",
+      "sound:bloom-chime@1"
+    ],
+    "fps": 24,
+    "frameCount": 360
+  }
+}

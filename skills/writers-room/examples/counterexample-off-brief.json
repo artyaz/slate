@@ -1,0 +1,19 @@
+{
+  "key": "off-brief-reversal-narration-added-payoff-omitted",
+  "profile": "slate.writer-visual",
+  "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:contact-click@1"],
+  "strategy": "Add an announcer and a dramatic reversal to surprise the viewer.",
+  "hook": "A new human narrator tells the viewer to watch the bead.",
+  "payoff": "End before the flower responds, leaving the result unexplained.",
+  "beats": [
+    {"start": 0, "end": 120, "beat": "Narrator speaks over the opening tableau."},
+    {"start": 120, "end": 240, "beat": "Bead reverses direction and rolls right-to-left; the contact click is omitted."},
+    {"start": 240, "end": 360, "beat": "Cut away before the flower opens; no final payoff hold."}
+  ],
+  "durationFrames": 360,
+  "annotation": {
+    "hardFailCheck": "off-brief-violation",
+    "failedRules": ["Reverses motion-ltr", "adds unrequested narration and a character", "omits contact click and required flower payoff", "omits final hold"],
+    "expected": "Reject before quality scoring."
+  }
+}

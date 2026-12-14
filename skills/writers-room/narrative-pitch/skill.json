@@ -1,0 +1,71 @@
+{
+  "id": "slate.writer-narrative",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [],
+  "instructions": "Develop an emotionally legible story arc from only the supplied shortDirection, pinned canon, fps, and frameCount. Focus on anticipation, tension, and empathy for the character or object through specific visible states and actions. Preserve every supplied constraint, including motion direction, contact timing, shot boundaries, and final hold. Do not invent canon, characters, narration, captions, or an unrequested payoff. Return canonUsed as the exact subset of supplied canon references that the pitch actually relies on. Return strategy, hook, payoff, beats, durationFrames, and requiredAssets. Beats must be contiguous integer half-open frame ranges covering exactly [0, frameCount); durationFrames must equal frameCount. The reference cut is 360 frames at 24 fps; these frame timings apply only to that reference cut, and other valid durations must scale proportionally while retaining causal order and required events. Never exceed 300 seconds. Return data only; this package grants no tools or permissions.",
+  "input": {
+    "shortDirection": {
+      "intent": "text",
+      "hook": "text",
+      "payoff": "text",
+      "metaphor": "text",
+      "palette": "text[]",
+      "pacing": "beat[]",
+      "constraints": "text[]"
+    },
+    "canon": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "strategy": "text",
+    "hook": "text",
+    "payoff": "text",
+    "beats": "beat[]",
+    "durationFrames": "positiveInteger",
+    "requiredAssets": "text[]"
+  },
+  "examples": [
+    {
+      "key": "narrative-last-drop",
+      "input": {
+        "shortDirection": {
+          "intent": "Make one small arrival feel consequential through a wordless arc.",
+          "hook": "A cobalt bead balances above the gray chute while the five-petal flower hangs closed; the narrow gap creates a quiet question.",
+          "payoff": "The bead travels left-to-right, clicks into the basin at frame 228, and the flower opens after the cut at 240; hold the open pose on frames 336–359.",
+          "metaphor": "Arrival becomes a tiny act of care.",
+          "palette": ["cobalt bead #1E56D9", "matte-gray set #6E737B", "amber petals #E89B2D"],
+          "pacing": [
+            {"start": 0, "end": 120, "beat": "Locked opening tableau; bead poised, flower closed, path visible."},
+            {"start": 120, "end": 240, "beat": "Hard cut at 120; bead rolls left-to-right and contacts basin at 228 with click."},
+            {"start": 240, "end": 360, "beat": "Hard cut at 240; flower opens, then holds fully open from 336 through 359."}
+          ],
+          "constraints": ["Use only hard cuts at 120 and 240.", "Bead x increases monotonically during transfer and never reverses.", "Click exactly at basin contact, frame 228.", "No dialogue or captions.", "Hold the final open pose on frames 336–359."]
+        },
+        "canon": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:bloom-chime@1"],
+        "strategy": "Shape a miniature emotional arc from suspended expectation, through the bead's vulnerable journey, to a response that reads as care.",
+        "hook": "Begin with the bead visibly balanced at the start of the whole chute-to-basin route; the closed flower waits in the same quiet world.",
+        "payoff": "At frame 228 the bead lands with the contact click; after the frame-240 cut, the flower opens and remains still and readable for frames 336–359.",
+        "beats": [
+          {"start": 0, "end": 120, "beat": "Let the precarious bead and closed flower share a locked frame; hold long enough to build anticipation before movement."},
+          {"start": 120, "end": 240, "beat": "After the hard cut at 120, follow the bead continuously left-to-right down the chute; its contact with the basin at 228 triggers the click, then let the landed state register."},
+          {"start": 240, "end": 360, "beat": "After the hard cut at 240, reveal the five petals opening as the bead's visible consequence; settle into the unchanged open pose on frames 336–359."}
+        ],
+        "durationFrames": 360,
+        "requiredAssets": ["vertical 9:16 locked camera", "workshop chute set", "cobalt bead", "receiving basin", "five-petal mechanical flower", "bead-roll foley", "contact click at frame 228", "room tone", "bloom chime"]
+      }
+    }
+  ],
+  "evaluations": [
+    {"id": "emotional-causal-arc", "given": "A valid shortDirection, pinned canon, fps, and frameCount.", "expect": "The pitch creates anticipation, a legible transfer, and object empathy through a visible consequence without adding unsupported story elements."},
+    {"id": "preserve-pinned-payoff", "given": "A direction requiring left-to-right bead travel, a frame-228 contact click, and a final hold.", "expect": "The pitch preserves those events and covers the full frame budget with contiguous beats."},
+    {"id": "reject-canon-mutation", "given": "A proposed emotional beat requiring a new character or reversed motion.", "expect": "Reject the proposal or express the emotion using only supplied canon and constraints."}
+  ]
+}
