@@ -12,15 +12,15 @@
   "anchors": [
     {"id": "input-knob", "position": [-0.48, 0.04, 1.02], "facing": [0, -1, 0], "clearanceRadius": 0.24, "role": "primary action input"},
     {"id": "gauge-center", "position": [0.48, -0.02, 1.15], "facing": [0, -1, 0], "clearanceRadius": 0.32, "role": "primary action output"},
-    {"id": "presenter-hand-rest", "position": [-0.82, 0.25, 1.0], "facing": [1, 0, 0], "clearanceRadius": 0.15, "role": "character hand; approach path stays clear"}
+    {"id": "presenter-hand-rest", "position": [-0.82, 0.25, 1.0], "facing": [1, 0, 0], "clearanceRadius": 0.1, "role": "character hand; approach path stays clear"}
   ],
   "actionSightlines": [
-    {"camera": "front-wide", "anchor": "input-knob", "segmentStart": [0.0, -1.55, 3.0], "segmentEnd": [-0.48, 0.04, 1.02], "clear": true},
-    {"camera": "front-wide", "anchor": "gauge-center", "segmentStart": [0.0, -1.55, 3.0], "segmentEnd": [0.48, -0.02, 1.15], "clear": true},
-    {"camera": "front-wide", "anchor": "presenter-hand-rest", "segmentStart": [0.0, -1.55, 3.0], "segmentEnd": [-0.82, 0.25, 1.0], "clear": true},
-    {"camera": "three-quarter-detail", "anchor": "input-knob", "segmentStart": [-1.0, -1.35, 2.8], "segmentEnd": [-0.48, 0.04, 1.02], "clear": true},
-    {"camera": "three-quarter-detail", "anchor": "gauge-center", "segmentStart": [-1.0, -1.35, 2.8], "segmentEnd": [0.48, -0.02, 1.15], "clear": true},
-    {"camera": "three-quarter-detail", "anchor": "presenter-hand-rest", "segmentStart": [-1.0, -1.35, 2.8], "segmentEnd": [-0.82, 0.25, 1.0], "clear": true}
+    {"camera": "front-wide", "anchor": "input-knob", "segmentStart": [-0.3, -4.0, 2.3], "segmentEnd": [-0.48, 0.04, 1.02], "clear": true},
+    {"camera": "front-wide", "anchor": "gauge-center", "segmentStart": [-0.3, -4.0, 2.3], "segmentEnd": [0.48, -0.02, 1.15], "clear": true},
+    {"camera": "front-wide", "anchor": "presenter-hand-rest", "segmentStart": [-0.3, -4.0, 2.3], "segmentEnd": [-0.82, 0.25, 1.0], "clear": true},
+    {"camera": "three-quarter-detail", "anchor": "input-knob", "segmentStart": [-0.5, -4.0, 2.2], "segmentEnd": [-0.48, 0.04, 1.02], "clear": true},
+    {"camera": "three-quarter-detail", "anchor": "gauge-center", "segmentStart": [-0.5, -4.0, 2.2], "segmentEnd": [0.48, -0.02, 1.15], "clear": true},
+    {"camera": "three-quarter-detail", "anchor": "presenter-hand-rest", "segmentStart": [-0.5, -4.0, 2.2], "segmentEnd": [-0.82, 0.25, 1.0], "clear": true}
   ],
   "backgroundLayers": [
     {"layer": "foreground", "depthY": [-1.0, -0.5], "content": "clear work zone toward camera; no object over knob, hand path, or gauge face"},
@@ -30,8 +30,8 @@
   "materials": {"pbrBands": {"bench": {"albedo": [0.12, 0.2, 0.28], "roughness": [0.72, 0.9], "metallic": [0.0, 0.1]}, "gauge": {"albedo": [0.28, 0.34, 0.42], "roughness": [0.32, 0.55], "metallic": [0.45, 0.75]}, "amberNeedle": {"albedo": [0.75, 0.4, 0.06], "roughness": [0.3, 0.5], "metallic": [0.0, 0.2]}}, "silhouetteContrastMinimum": 3.0, "contrastTarget": "hand and gauge markings against local background, ratio"},
   "lighting": {"regime": "stable neutral studio light", "key": {"azimuthDegrees": 315, "elevationDegrees": 42, "temperatureK": 5000}, "fillToKeyRatio": 0.35, "rim": {"azimuthDegrees": 180, "separation": "cool rear edge", "temperatureK": 6000}, "shadowHardness": "soft, fixed direction", "sameMomentAcrossAngles": true},
   "cameras": [
-    {"id": "front-wide", "position": [0.0, -1.55, 3.0], "targetAnchor": "gauge-center", "lensMm": 40, "verticalFovDegrees": 100, "aspectRatio": "9:16", "framing": "vertical 9:16 near-orthographic full bench overview", "axisSide": "-Y side of X action axis", "primarySightlines": ["input-knob", "gauge-center", "presenter-hand-rest"], "unobstructed": true},
-    {"id": "three-quarter-detail", "position": [-1.0, -1.35, 2.8], "targetAnchor": "input-knob", "lensMm": 58, "verticalFovDegrees": 100, "aspectRatio": "9:16", "framing": "vertical three-quarter detail including hand input and gauge response", "axisSide": "-Y side of X action axis", "primarySightlines": ["input-knob", "gauge-center", "presenter-hand-rest"], "unobstructed": true}
+    {"id": "front-wide", "position": [-0.3, -4.0, 2.3], "targetAnchor": "gauge-center", "lensMm": 40, "verticalFovDegrees": 80, "clipStart": 0.1, "aspectRatio": "9:16", "framing": "vertical 9:16 near-orthographic full bench overview", "axisSide": "-Y side of X action axis", "primarySightlines": ["input-knob", "gauge-center", "presenter-hand-rest"], "unobstructed": true},
+    {"id": "three-quarter-detail", "position": [-0.5, -4.0, 2.2], "targetAnchor": "input-knob", "lensMm": 58, "verticalFovDegrees": 80, "clipStart": 0.1, "aspectRatio": "9:16", "framing": "vertical three-quarter detail including hand input and gauge response", "axisSide": "-Y side of X action axis", "primarySightlines": ["input-knob", "gauge-center", "presenter-hand-rest"], "unobstructed": true}
   ],
   "geographyContinuity": {"leftToRight": true, "anchorCoordinatesIdenticalAcrossAngles": true, "180DegreeAxisCrossing": false},
   "result": "accept"

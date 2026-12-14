@@ -33,12 +33,12 @@
       "output": {
         "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1"],
         "setupTiming": {"chunkId": "chunk:0", "timingPolicy": "untimed-setup-zero-screen-time"},
-        "setMap": "See examples/valid-last-drop-two-angles.json; right-handed Z-up meters, +X stage-right, +Y depth away from camera, -Y toward camera, +Z up; bounds x[-1.7,1.7] y[-1.4,1.4] z[-1.0,1.8].",
+        "setMap": "See examples/valid-last-drop-two-angles.json; right-handed Z-up meters, +X stage-right, +Y depth away from camera, -Y toward camera, +Z up; bounds x[-1.7,1.7] y[-1.4,1.4] z[-1.0,1.8], benchTopZ=-0.83 after [x,y,z]legacy -> [x,-z,y]Zup.",
         "anchorPoints": ["bead-start [-0.82,0,0.62], chute-path-high [-0.8,0,0.28] to chute-path-low [0.46,0,-0.15], basin-contact [0.62,0,-0.56], flower-hub [0.95,0.05,0.06]; see fixture for facing and clearances."],
         "backgroundLayers": ["Foreground clear action corridor toward -Y; midground bench and canonical props; background greenhouse panes and foliage toward +Y; all layers retain 9:16 action margins."],
         "materialsAndPalette": ["Use pinned cobalt #1E56D9, matte gray #6E737B, and amber #E89B2D; hero subject luminance/silhouette contrast at least 3:1 against its immediate background; PBR bands in example."],
         "lightingRig": "One continuous cool daylight rig; key azimuth 34 deg / elevation 36 deg, fill ratio 0.27, warm rear rim, 5600 K key; see example for all pinned light anchors and shadow rules.",
-        "permissibleCameras": ["Establishing front-quarter camera [-1.15,-3,3], target basin-contact; low hero camera [0.35,-2.8,2.8], target flower-hub. Both use vertical 9:16 framing with 100-degree vertical FOV and remain on the -Y camera side; exact anchor sightlines are in the fixture."],
+        "permissibleCameras": ["Establishing front-quarter camera [-0.7,-5.2,2], target basin-contact; low hero camera [-0.1,-6,1.8], target flower-hub. Both use vertical 9:16 framing with 80-degree vertical FOV and clipStart=0.1 m, remain on the -Y camera side, and frame every action anchor inside the 90% safe frustum; exact anchor sightlines are in the fixture."],
         "continuityRules": ["Both angles show identical anchor coordinates and light rig; maintain bead travel screen-left to screen-right; no opaque foreground occlusion or clearance intrusion."]
       }
     },
@@ -58,7 +58,7 @@
         "backgroundLayers": ["Keep bench, hand and gauge in central vertical safe area; foreground lies toward -Y, midground holds the work surface, and background details lie toward +Y."],
         "materialsAndPalette": ["Matte slate bench, low-sheen steel gauge, amber needle; roughness 0.35-0.8 and metallic 0.0-0.75; maintain at least 3:1 subject silhouette contrast."],
         "lightingRig": "Stable neutral studio rig: camera-left key, soft front fill at 0.35, cool rear rim; key 5000 K and shadow edges soft.",
-        "permissibleCameras": ["Front-wide camera [0,-1.55,3], target gauge-center; three-quarter camera [-1,-1.35,2.8], target input-knob. Both use vertical 9:16 framing with 100-degree vertical FOV and remain on the -Y camera side; exact anchor sightlines are in the fixture."],
+        "permissibleCameras": ["Front-wide camera [-0.3,-4,2.3], target gauge-center; three-quarter camera [-0.5,-4,2.2], target input-knob. Both use vertical 9:16 framing with 80-degree vertical FOV and clipStart=0.1 m, remain on the -Y camera side, and frame every action anchor inside the 90% safe frustum; exact anchor sightlines are in the fixture."],
         "continuityRules": ["Fixed bench, gauge, and hand anchor geography across both angles; axis side is maintained and the hand path remains visible."]
       }
     }
