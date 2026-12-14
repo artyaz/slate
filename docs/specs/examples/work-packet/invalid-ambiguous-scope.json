@@ -1,0 +1,25 @@
+{
+  "issueRef": "SLA-35",
+  "workType": "implementation",
+  "objective": "Improve things.",
+  "relevantContracts": [
+    "docs/foundations.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c"
+  ],
+  "allowedPaths": [
+    "**"
+  ],
+  "prerequisites": [
+    {
+      "issueRef": "SLA-29",
+      "status": "resolved",
+      "evidence": "Rust module boundaries drawn in docs/foundations.md section 2."
+    }
+  ],
+  "verificationChecks": [
+    "cargo test"
+  ],
+  "acceptanceCriteria": [
+    "The work is done."
+  ],
+  "outOfScope": []
+}

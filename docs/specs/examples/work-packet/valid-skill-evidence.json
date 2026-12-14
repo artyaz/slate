@@ -1,0 +1,39 @@
+{
+  "issueRef": "SLA-33",
+  "branch": "achmilenko58/sla-33-portable-creative-director-skill",
+  "headSha": "89abcdef0123456789abcdef0123456789abcdef",
+  "filesChanged": [
+    "skills/creative-director/skill.json",
+    "skills/creative-director/examples/story.json",
+    "skills/creative-director/examples/explainer.json",
+    "skills/creative-director/evaluations.json"
+  ],
+  "checksRun": [
+    {
+      "command": "python3 -m json.tool skills/creative-director/skill.json > /dev/null",
+      "exitCode": 0,
+      "summary": "Skill package parses as valid JSON."
+    },
+    {
+      "command": "python3 -m json.tool skills/creative-director/examples/story.json > /dev/null",
+      "exitCode": 0,
+      "summary": "Story example parses as valid JSON."
+    },
+    {
+      "command": "python3 -m json.tool skills/creative-director/examples/explainer.json > /dev/null",
+      "exitCode": 0,
+      "summary": "Explainer example parses as valid JSON."
+    }
+  ],
+  "acceptanceStatus": "accepted",
+  "skillPackagePath": "skills/creative-director/",
+  "examples": [
+    "story",
+    "explainer"
+  ],
+  "evaluationCases": [
+    "story-visible-payoff",
+    "explainer-visible-gauge",
+    "reject-reversal"
+  ]
+}

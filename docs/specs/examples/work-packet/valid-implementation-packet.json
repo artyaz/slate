@@ -1,0 +1,34 @@
+{
+  "issueRef": "SLA-35",
+  "workType": "implementation",
+  "objective": "Implement the run store port and in-memory adapter with expected-revision conflict checks, per the run store interface in docs/foundations.md section 2.",
+  "relevantContracts": [
+    "docs/foundations.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+    "README.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c"
+  ],
+  "allowedPaths": [
+    "crates/domain/src/run_store.rs",
+    "crates/domain/tests/run_store.rs"
+  ],
+  "prerequisites": [
+    {
+      "issueRef": "SLA-29",
+      "status": "resolved",
+      "evidence": "Rust module boundaries drawn; the run store is the domain-owned port in docs/foundations.md section 2."
+    }
+  ],
+  "verificationChecks": [
+    "cargo test -p slate-domain run_store",
+    "cargo clippy -p slate-domain -- -D warnings"
+  ],
+  "acceptanceCriteria": [
+    "Committing a stage result with a stale expected revision is rejected and the stored revision is unchanged.",
+    "Committing with the current expected revision stores the checkpoint and returns the new revision.",
+    "cargo test -p slate-domain run_store passes with no failures."
+  ],
+  "outOfScope": [
+    "SQLite-backed run store implementation",
+    "Artifact store and renderer ports",
+    "CLI wiring for the run store"
+  ]
+}

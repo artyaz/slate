@@ -1,0 +1,34 @@
+{
+  "issueRef": "SLA-33",
+  "workType": "skill",
+  "objective": "Author the portable creative-director skill package v1: data-only instructions, story and explainer examples, and the three evaluation cases from docs/foundations.md section 4.",
+  "relevantContracts": [
+    "docs/foundations.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+    "README.md@2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c"
+  ],
+  "allowedPaths": [
+    "skills/creative-director/"
+  ],
+  "prerequisites": [
+    {
+      "issueRef": "SLA-29",
+      "status": "resolved",
+      "evidence": "Rust module boundaries drawn; skill packages are loaded as pinned data behind the role runner port in docs/foundations.md section 2."
+    }
+  ],
+  "verificationChecks": [
+    "python3 -m json.tool skills/creative-director/skill.json > /dev/null",
+    "python3 -m json.tool skills/creative-director/examples/story.json > /dev/null",
+    "python3 -m json.tool skills/creative-director/examples/explainer.json > /dev/null"
+  ],
+  "acceptanceCriteria": [
+    "The package declares contract 1, capabilities requires is empty, and no executable code is shipped.",
+    "Examples story and explainer each conform to the declared input and output shapes.",
+    "Evaluation cases story-visible-payoff, explainer-visible-gauge, and reject-reversal are present with expected results."
+  ],
+  "outOfScope": [
+    "Runtime loading or validation of skill packages",
+    "Candidate promotion or rollback mechanics",
+    "Any skill other than creative-director"
+  ]
+}

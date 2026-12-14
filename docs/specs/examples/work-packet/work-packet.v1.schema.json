@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WorkPacket v1",
+  "description": "Handoff contract from the Development Orchestrator to a development worker (SLA-30). Semantic rules WP-6 to WP-11 in docs/specs/work-packet.md apply in addition to this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "issueRef",
+    "workType",
+    "objective",
+    "relevantContracts",
+    "allowedPaths",
+    "prerequisites",
+    "verificationChecks",
+    "acceptanceCriteria",
+    "outOfScope"
+  ],
+  "properties": {
+    "issueRef": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]+$"
+    },
+    "workType": {
+      "type": "string",
+      "enum": [
+        "architecture",
+        "research",
+        "implementation",
+        "skill",
+        "integration",
+        "evaluation",
+        "testing",
+        "documentation",
+        "creative"
+      ]
+    },
+    "objective": {
+      "type": "string",
+      "minLength": 20
+    },
+    "relevantContracts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\s*]+$"
+      }
+    },
+    "allowedPaths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\s*]+$",
+        "not": {
+          "enum": [".", "./", "/", "**", "*"]
+        }
+      }
+    },
+    "prerequisites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["issueRef", "status", "evidence"],
+        "properties": {
+          "issueRef": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]+$"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["resolved"]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "verificationChecks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "outOfScope": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}
