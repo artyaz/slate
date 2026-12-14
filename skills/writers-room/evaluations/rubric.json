@@ -18,7 +18,7 @@
     },
     {
       "id": "canon-conflict",
-      "condition": "A pitch contradicts pinned canon, includes unknown references in canonUsed, or lists a supplied reference in canonUsed that it does not actually rely on.",
+      "condition": "A pitch contradicts pinned canon, includes unknown or duplicate references in canonUsed, lists a supplied reference in canonUsed that it does not rely on, or omits a supplied canon reference that its beats/payoff rely on.",
       "result": "reject"
     },
     {
@@ -31,7 +31,10 @@
     {
       "id": "profile-distinction",
       "weight": 0.3,
-      "scale": {"min": 0, "max": 4},
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
       "anchors": {
         "0": "Interchangeable paraphrase with no distinct profile strategy.",
         "1": "Profile named, but pitch follows a generic or shared structure.",
@@ -43,7 +46,10 @@
     {
       "id": "filmable-specificity",
       "weight": 0.25,
-      "scale": {"min": 0, "max": 4},
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
       "anchors": {
         "0": "No actionable image or event.",
         "1": "Names a subject or mood without filmable staging.",
@@ -55,7 +61,10 @@
     {
       "id": "causal-payoff-clarity",
       "weight": 0.25,
-      "scale": {"min": 0, "max": 4},
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
       "anchors": {
         "0": "Required cause or payoff is absent or unintelligible.",
         "1": "Cause and result are mentioned but disconnected or hidden.",
@@ -67,7 +76,10 @@
     {
       "id": "feasibility-and-constraint-fit",
       "weight": 0.2,
-      "scale": {"min": 0, "max": 4},
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
       "anchors": {
         "0": "Requires impossible or explicitly forbidden production choices.",
         "1": "Depends on unsupported assets, canon changes, or budget overruns.",
