@@ -3,6 +3,7 @@
 //! dispatches real OS worker subprocesses, and asserts the main
 //! checkout is untouched, worktrees are removed, and evidence remains.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slate_app::dev_worktree::{
-    DevModelRoute, DevRole, DevWorkPacket, DispatchStatus, RoleRouteMap, WorkerCommandSpec,
-    WorktreeDispatchError, WorktreeDispatcher,
+    filter_scrubbed_env, DevModelRoute, DevRole, DevWorkPacket, DispatchStatus, RoleRouteMap,
+    WorkerCommandSpec, WorktreeDispatchError, WorktreeDispatcher,
 };
 use slate_storage::WorkClaimStore;
 use tokio::sync::watch;
@@ -76,6 +77,7 @@ fn init_repo(label: &str) -> Fixture {
     std::fs::create_dir_all(repo.join("crates/b")).expect("mkdir b");
     std::fs::write(repo.join("crates/a/file.txt"), "A-base\n").expect("write a");
     std::fs::write(repo.join("crates/b/file.txt"), "B-base\n").expect("write b");
+    std::fs::write(repo.join(".gitignore"), "*.log\n").expect("write gitignore");
     let out = Command::new("git")
         .arg("-C")
         .arg(&repo)
@@ -332,25 +334,35 @@ async fn cancellation_releases_resources_preserves_evidence_and_leaves_main_unch
         &["crates/a"],
         30_000,
     );
-    // Python worker: progress line, an allowed write, then a long sleep.
+    // Python worker: progress line, an allowed write, a readiness
+    // sentinel next to the repo, then a long sleep. The test waits
+    // for the sentinel instead of sleeping a fixed interval, so the
+    // cancel always lands after the worker is actually ready.
+    let ready_path = fx._root.join("cancel-ready.txt");
     let worker = WorkerCommandSpec::new(
         "python3",
         vec![
             "-u".to_string(),
             "-c".to_string(),
-            "import pathlib,time; \
+            "import pathlib,sys,time; \
              print('progress-1', flush=True); \
              p=pathlib.Path('crates/a/file.txt'); \
              p.write_text(p.read_text()+'cancel-change\\n'); \
+             pathlib.Path(sys.argv[1]).write_text('ready\\n'); \
              time.sleep(30)"
                 .to_string(),
+            ready_path.to_string_lossy().into_owned(),
         ],
     )
     .expect("worker spec");
 
     let (tx, rx) = watch::channel(false);
     let canceller = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready_path.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(ready_path.exists(), "worker never signalled readiness");
         let _ = tx.send(true);
     });
 
@@ -595,15 +607,49 @@ async fn unknown_base_sha_and_traversal_rejected_before_any_worktree() {
     assert_main_untouched(&fx.repo, &head_before);
 }
 
+#[test]
+fn scrubbed_env_filter_keeps_only_allowlisted_names() {
+    // Synthetic ambient map: only allowlisted names survive. Keys are
+    // built at runtime; no credential-shaped literals in source.
+    let token_key = format!("{}_TOKEN", "SLATE55_EXAMPLE");
+    let filtered = filter_scrubbed_env([
+        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        ("HOME".to_string(), "/home/tester".to_string()),
+        ("SSH_AUTH_SOCK".to_string(), "/tmp/agent.sock".to_string()),
+        (token_key, "sentinel-value".to_string()),
+        (
+            format!("{}_API_KEY", "SLATE_PROVIDER"),
+            "sentinel-value".to_string(),
+        ),
+    ]);
+    let names: Vec<&str> = filtered.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, vec!["PATH", "HOME"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_environment_is_scrubbed_of_sensitive_variables() {
     let fx = init_repo("scrub");
     let head_before = head_of(&fx.repo);
-    let dispatcher = dispatcher_for(&fx, false);
+    // Inject a synthetic ambient environment instead of mutating the
+    // global process environment (which would race concurrent tests).
     // Runtime-built sentinel; never a credential literal in source.
     let sentinel = format!("sentinel-{}-value", "do-not-leak");
-    std::env::set_var("SLATE_PROVIDER_API_KEY", &sentinel);
-    std::env::set_var("SLATE55_EXAMPLE_TOKEN", &sentinel);
+    let token_key = format!("{}_TOKEN", "SLATE55_EXAMPLE");
+    let mut ambient: BTreeMap<String, String> = BTreeMap::new();
+    let path_value = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+    ambient.insert("PATH".to_string(), path_value);
+    ambient.insert("HOME".to_string(), "/home/tester".to_string());
+    ambient.insert(format!("{}_API_KEY", "SLATE_PROVIDER"), sentinel.clone());
+    ambient.insert(token_key.clone(), sentinel.clone());
+    ambient.insert(
+        "SSH_AUTH_SOCK".to_string(),
+        "/tmp/slate-test-agent.sock".to_string(),
+    );
+    ambient.insert(
+        "GPG_AGENT_INFO".to_string(),
+        "/tmp/slate-test-gpg.sock".to_string(),
+    );
+    let dispatcher = dispatcher_for(&fx, false).with_ambient_env(ambient);
 
     let pkt = packet(
         "pkt-scrub",
@@ -613,25 +659,27 @@ async fn worker_environment_is_scrubbed_of_sensitive_variables() {
         &["crates/a"],
         15_000,
     );
-    let cmd = WorkerCommandSpec::shell(
-        "printf 'key=%s token=%s model=%s wt=%s allowed=%s\\n' \
-         \"${SLATE_PROVIDER_API_KEY:-ABSENT}\" \"${SLATE55_EXAMPLE_TOKEN:-ABSENT}\" \
+    let api_key_name = format!("{}_API_KEY", "SLATE_PROVIDER");
+    let script = format!(
+        "printf 'key=%s token=%s ssh=%s gpg=%s model=%s wt=%s allowed=%s\\n' \
+         \"${{{api_key_name}:-ABSENT}}\" \"${{{token_key}:-ABSENT}}\" \
+         \"${{SSH_AUTH_SOCK:-ABSENT}}\" \"${{GPG_AGENT_INFO:-ABSENT}}\" \
          \"$SLATE_MODEL_ID\" \"$SLATE_WORKTREE_DIR\" \"$SLATE_ALLOWED_PATHS\"; \
-         printf 'A\\n' >> crates/a/file.txt",
+         printf 'A\\n' >> crates/a/file.txt"
     );
+    let cmd = WorkerCommandSpec::shell(script);
     let (_tx, rx) = idle_cancel();
     let report = dispatcher
         .dispatch(&pkt, &cmd, rx)
         .await
         .expect("dispatch report");
 
-    std::env::remove_var("SLATE_PROVIDER_API_KEY");
-    std::env::remove_var("SLATE55_EXAMPLE_TOKEN");
-
     assert_eq!(report.status, DispatchStatus::Succeeded, "{report:?}");
     assert!(!report.evidence.stdout_log.contains(&sentinel));
     assert!(report.evidence.stdout_log.contains("key=ABSENT"));
     assert!(report.evidence.stdout_log.contains("token=ABSENT"));
+    assert!(report.evidence.stdout_log.contains("ssh=ABSENT"));
+    assert!(report.evidence.stdout_log.contains("gpg=ABSENT"));
     assert!(report.evidence.stdout_log.contains("model=muse-ember-1.1"));
     assert!(report.evidence.stdout_log.contains("allowed=crates/a"));
     assert_main_untouched(&fx.repo, &head_before);
@@ -682,5 +730,194 @@ async fn failing_worker_and_failing_verification_are_failed_not_succeeded() {
     assert!(!report2.evidence.verification_output.is_empty());
     assert!(!report2.worktree_path.exists());
 
+    assert_main_untouched(&fx.repo, &head_before);
+}
+
+#[test]
+fn packet_and_issue_ids_with_separators_or_parent_refs_are_rejected() {
+    let sha = "a".repeat(40);
+    for bad in ["../escape", "a/b", "a\\b", "..", "."] {
+        let pkt = packet(
+            bad,
+            "SLA-960",
+            DevRole::Implementation,
+            &sha,
+            &["crates/a"],
+            5_000,
+        );
+        assert!(
+            pkt.validate().is_err(),
+            "packet_id {bad:?} must be rejected"
+        );
+        let pkt = packet(
+            "pkt-ok",
+            bad,
+            DevRole::Implementation,
+            &sha,
+            &["crates/a"],
+            5_000,
+        );
+        assert!(pkt.validate().is_err(), "issue_id {bad:?} must be rejected");
+    }
+    let ok = packet(
+        "pkt-ok",
+        "SLA-960",
+        DevRole::Implementation,
+        &sha,
+        &["crates/a"],
+        5_000,
+    );
+    assert!(ok.validate().is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_failing_verification_among_passing_fails_the_dispatch() {
+    let fx = init_repo("vmixed");
+    let head_before = head_of(&fx.repo);
+    let dispatcher = dispatcher_for(&fx, false);
+    let mut pkt = packet(
+        "pkt-vmixed",
+        "SLA-961",
+        DevRole::Implementation,
+        &fx.base_sha,
+        &["crates/a"],
+        15_000,
+    );
+    pkt.verification_commands = vec!["true".to_string(), "false".to_string()];
+    let cmd = WorkerCommandSpec::shell("printf 'V\\n' >> crates/a/file.txt");
+    let (_tx, rx) = idle_cancel();
+    let report = dispatcher.dispatch(&pkt, &cmd, rx).await.expect("report");
+    assert_eq!(
+        report.status,
+        DispatchStatus::Failed { exit_code: Some(0) },
+        "{report:?}"
+    );
+    assert_eq!(report.evidence.verification_output.len(), 2);
+    assert_main_untouched(&fx.repo, &head_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nonexistent_worker_executable_cleans_up_worktree() {
+    let fx = init_repo("spawnfail");
+    let head_before = head_of(&fx.repo);
+    let dispatcher = dispatcher_for(&fx, false);
+    let pkt = packet(
+        "pkt-spawnfail",
+        "SLA-962",
+        DevRole::Implementation,
+        &fx.base_sha,
+        &["crates/a"],
+        5_000,
+    );
+    let cmd = WorkerCommandSpec::new("/nonexistent/slate-no-such-worker-xyz", vec![])
+        .expect("worker spec");
+    let (_tx, rx) = idle_cancel();
+    let err = dispatcher.dispatch(&pkt, &cmd, rx).await;
+    assert!(
+        matches!(err, Err(WorktreeDispatchError::WorkerSpawn { .. })),
+        "got {err:?}"
+    );
+    assert_eq!(
+        worktree_list(&fx.repo).len(),
+        1,
+        "orphan worktree left behind"
+    );
+    assert_main_untouched(&fx.repo, &head_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gitignored_out_of_scope_file_is_scope_violation() {
+    let fx = init_repo("ignored");
+    let head_before = head_of(&fx.repo);
+    let dispatcher = dispatcher_for(&fx, false);
+    let pkt = packet(
+        "pkt-ignored",
+        "SLA-963",
+        DevRole::Testing,
+        &fx.base_sha,
+        &["crates/a"],
+        15_000,
+    );
+    // `*.log` is gitignored in the fixture repo; writing one under
+    // crates/b is out of scope and must still be caught.
+    let cmd = WorkerCommandSpec::shell("printf 'ignored\\n' > crates/b/evil.log");
+    let (_tx, rx) = idle_cancel();
+    let report = dispatcher.dispatch(&pkt, &cmd, rx).await.expect("report");
+    match &report.status {
+        DispatchStatus::ScopeViolation { violating_paths } => {
+            assert!(
+                violating_paths.contains(&"crates/b/evil.log".to_string()),
+                "violating: {violating_paths:?}"
+            );
+        }
+        other => panic!("expected ScopeViolation, got {other:?}"),
+    }
+    assert!(!report.worktree_path.exists());
+    assert_main_untouched(&fx.repo, &head_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corrupted_git_file_inside_worktree_fails_audit() {
+    let fx = init_repo("corruptgit");
+    let head_before = head_of(&fx.repo);
+    let dispatcher = dispatcher_for(&fx, false);
+    let pkt = packet(
+        "pkt-corrupt",
+        "SLA-964",
+        DevRole::Implementation,
+        &fx.base_sha,
+        &["crates/a"],
+        15_000,
+    );
+    let cmd = WorkerCommandSpec::shell(
+        "printf 'X\\n' >> crates/a/file.txt; rm -f .git; printf 'garbage\\n' > .git",
+    );
+    let (_tx, rx) = idle_cancel();
+    let report = dispatcher.dispatch(&pkt, &cmd, rx).await.expect("report");
+    assert_eq!(
+        report.status,
+        DispatchStatus::Failed { exit_code: Some(0) },
+        "{report:?}"
+    );
+    assert!(report.evidence.diff.contains("audit failed"));
+    assert!(!report.worktree_path.exists());
+    assert_main_untouched(&fx.repo, &head_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multibyte_utf8_diff_truncation_does_not_panic() {
+    let fx = init_repo("utf8");
+    let head_before = head_of(&fx.repo);
+    let dispatcher = dispatcher_for(&fx, false);
+    let mut pkt = packet(
+        "pkt-utf8",
+        "SLA-965",
+        DevRole::Implementation,
+        &fx.base_sha,
+        &["crates/a"],
+        15_000,
+    );
+    // Small caps force diff truncation; 'é' is two bytes in UTF-8, so
+    // a byte-index truncate would land mid-character and panic.
+    pkt.max_log_bytes = 64;
+    let worker = WorkerCommandSpec::new(
+        "python3",
+        vec![
+            "-c".to_string(),
+            "import pathlib; pathlib.Path('crates/a/file.txt').write_text('é'*1000)".to_string(),
+        ],
+    )
+    .expect("worker spec");
+    let (_tx, rx) = idle_cancel();
+    let report = dispatcher
+        .dispatch(&pkt, &worker, rx)
+        .await
+        .expect("report");
+    assert_eq!(report.status, DispatchStatus::Succeeded, "{report:?}");
+    assert!(
+        report.evidence.diff.len() <= 64 * 4,
+        "diff len {} exceeds cap",
+        report.evidence.diff.len()
+    );
     assert_main_untouched(&fx.repo, &head_before);
 }

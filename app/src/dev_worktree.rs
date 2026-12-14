@@ -308,6 +308,19 @@ fn validate_id(field: &str, value: &str) -> Result<(), WorktreeDispatchError> {
     Ok(())
 }
 
+/// `packet_id` / `issue_id` become path components under the
+/// worktree and evidence roots, so they must never traverse: reject
+/// separators, parent references, NUL, and control characters.
+fn validate_path_safe_id(field: &str, value: &str) -> Result<(), WorktreeDispatchError> {
+    validate_id(field, value)?;
+    if value.contains('/') || value.contains('\\') || value.contains("..") || value == "." {
+        return Err(invalid_packet(format!(
+            "{field} must not contain path separators or parent references"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_allowed_path(raw: &str) -> Result<String, WorktreeDispatchError> {
     let err = |reason: &str| WorktreeDispatchError::InvalidAllowedPath {
         path: raw.to_string(),
@@ -398,8 +411,8 @@ impl DevWorkPacket {
     }
 
     pub fn validate(&self) -> Result<(), WorktreeDispatchError> {
-        validate_id("packet_id", &self.packet_id)?;
-        validate_id("issue_id", &self.issue_id)?;
+        validate_path_safe_id("packet_id", &self.packet_id)?;
+        validate_path_safe_id("issue_id", &self.issue_id)?;
         validate_base_sha(&self.base_sha)?;
         if self.allowed_paths.is_empty() {
             return Err(invalid_packet("allowed_paths must not be empty"));
@@ -505,45 +518,63 @@ pub struct WorktreeDispatchReport {
     pub elapsed: Duration,
 }
 
-fn is_sensitive_env(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.contains("API_KEY")
-        || upper.contains("SECRET")
-        || upper.contains("TOKEN")
-        || upper.contains("PASSWORD")
-        || upper.contains("PASSWD")
-        || upper.contains("PRIVATE_KEY")
-        || upper.contains("CREDENTIAL")
-        || matches!(
-            upper.as_str(),
-            "GH_TOKEN"
-                | "GITHUB_TOKEN"
-                | "SLATE_PROVIDER_API_KEY"
-                | "GIT_DIR"
-                | "GIT_WORK_TREE"
-                | "GIT_INDEX_FILE"
-                | "GIT_OBJECT_DIRECTORY"
-                | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
-        )
+/// The only ambient variables forwarded to worker and verification
+/// subprocesses. Everything else — credentials, agent sockets such
+/// as `SSH_AUTH_SOCK` / `GPG_AGENT_INFO`, askpass helpers, cloud and
+/// provider keys — is dropped because the child starts from
+/// `env_clear()` and only these names are re-added.
+pub const SCRUBBED_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "USER",
+    "LOGNAME",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "CARGO_TARGET_DIR",
+];
+
+pub fn is_env_allowlisted(name: &str) -> bool {
+    SCRUBBED_ENV_ALLOWLIST.contains(&name)
 }
 
-/// Configure `cmd` with the parent environment minus credentials, plus
-/// the dispatch facts a worker needs (`SLATE_WORKTREE_DIR`, ...).
+/// Filter an ambient environment down to the safe allowlist. Tests
+/// call this (or inject the ambient map via
+/// [`WorktreeDispatcher::with_ambient_env`]) with synthetic entries
+/// instead of mutating the global process environment.
+pub fn filter_scrubbed_env<I>(ambient: I) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    ambient
+        .into_iter()
+        .filter(|(name, _)| is_env_allowlisted(name))
+        .collect()
+}
+
+/// Configure `cmd` with an explicit safe allowlist of the ambient
+/// environment, an isolated `TMPDIR`, plus the dispatch facts a
+/// worker needs (`SLATE_WORKTREE_DIR`, ...). The child starts from
+/// `env_clear()`, so nothing else leaks from the parent.
 fn scrub_env(
     cmd: &mut tokio::process::Command,
     packet: &DevWorkPacket,
     allowed: &[String],
     route: &DevModelRoute,
     worktree_path: &Path,
+    ambient: &[(std::ffi::OsString, std::ffi::OsString)],
+    tmpdir: &Path,
 ) {
-    for (key, value) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if is_sensitive_env(&name) {
-            cmd.env_remove(&key);
-        } else {
-            cmd.env(&key, value);
+    cmd.env_clear();
+    for (key, value) in ambient {
+        if is_env_allowlisted(&key.to_string_lossy()) {
+            cmd.env(key, value);
         }
     }
+    cmd.env("TMPDIR", tmpdir.as_os_str());
     cmd.env("SLATE_WORKTREE_DIR", worktree_path.as_os_str());
     cmd.env("SLATE_ALLOWED_PATHS", allowed.join(","));
     cmd.env("SLATE_MODEL_ID", &route.model_id);
@@ -553,9 +584,6 @@ fn scrub_env(
     cmd.env("SLATE_PACKET_ID", &packet.packet_id);
     cmd.env("SLATE_ISSUE_ID", &packet.issue_id);
     cmd.env("SLATE_ROLE", packet.role.as_str());
-    cmd.env_remove("GIT_DIR");
-    cmd.env_remove("GIT_WORK_TREE");
-    cmd.env_remove("GIT_INDEX_FILE");
 }
 
 fn truncate_lossy(bytes: &[u8], cap: usize) -> String {
@@ -565,6 +593,35 @@ fn truncate_lossy(bytes: &[u8], cap: usize) -> String {
         bytes
     };
     String::from_utf8_lossy(slice).into_owned()
+}
+
+/// Truncate to at most `max_bytes` without splitting a multi-byte
+/// UTF-8 character: walk back to the nearest char boundary.
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+fn ensure_git_success(
+    out: &std::process::Output,
+    args: &[&str],
+) -> Result<(), WorktreeDispatchError> {
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(WorktreeDispatchError::Git {
+        reason: format!(
+            "git {args:?} failed ({}): {}",
+            out.status,
+            truncate_lossy(&out.stderr, 2000)
+        ),
+    })
 }
 
 fn run_git(repo: &Path, args: &[&str]) -> Result<std::process::Output, WorktreeDispatchError> {
@@ -720,17 +777,82 @@ struct ChangedAudit {
     violating_paths: Vec<String>,
 }
 
+/// Parse `git status --porcelain=v1 -z` output. Each NUL-terminated
+/// token is `XY <path>`; rename/copy tokens are followed by an extra
+/// NUL-terminated source path token.
+fn parse_porcelain_z(text: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut tokens = text.split('\0').peekable();
+    while let Some(token) = tokens.next() {
+        if token.is_empty() {
+            continue;
+        }
+        if token.len() < 4 || !token.is_char_boundary(3) {
+            continue;
+        }
+        let is_rename = token.starts_with('R')
+            || token.starts_with('C')
+            || token.get(1..2).is_some_and(|s| s == "R" || s == "C");
+        paths.push(token[3..].to_string());
+        if is_rename {
+            if let Some(source) = tokens.next() {
+                if !source.is_empty() {
+                    paths.push(source.to_string());
+                }
+            }
+        }
+    }
+    paths
+}
+
 fn audit_worktree(
     worktree: &Path,
     allowed: &[String],
     diff_cap: usize,
 ) -> Result<ChangedAudit, WorktreeDispatchError> {
-    let tracked_out = run_git(worktree, &["diff", "--name-only", "-z", "HEAD"])?;
+    // Fail closed: every audit git command must succeed. A worker
+    // that corrupted or removed `.git` therefore fails the audit
+    // instead of looking clean.
+    let tracked_args = ["diff", "--name-only", "-z", "HEAD"];
+    let tracked_out = run_git(worktree, &tracked_args)?;
+    ensure_git_success(&tracked_out, &tracked_args)?;
     let mut changed = parse_nul_paths(&String::from_utf8_lossy(&tracked_out.stdout));
-    let untracked_out = run_git(
-        worktree,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )?;
+
+    // Porcelain status including ignored files, so `.gitignore`d
+    // out-of-scope writes are detected too.
+    let status_args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+    ];
+    let status_out = run_git(worktree, &status_args)?;
+    ensure_git_success(&status_out, &status_args)?;
+    for p in parse_porcelain_z(&String::from_utf8_lossy(&status_out.stdout)) {
+        if !changed.contains(&p) {
+            changed.push(p);
+        }
+    }
+
+    let ignored_args = [
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "-z",
+    ];
+    let ignored_out = run_git(worktree, &ignored_args)?;
+    ensure_git_success(&ignored_out, &ignored_args)?;
+    for p in parse_nul_paths(&String::from_utf8_lossy(&ignored_out.stdout)) {
+        if !changed.contains(&p) {
+            changed.push(p);
+        }
+    }
+
+    let untracked_args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let untracked_out = run_git(worktree, &untracked_args)?;
+    ensure_git_success(&untracked_out, &untracked_args)?;
     let untracked = parse_nul_paths(&String::from_utf8_lossy(&untracked_out.stdout));
     for p in &untracked {
         if !changed.contains(p) {
@@ -742,20 +864,27 @@ fn audit_worktree(
 
     // Tracked diff first, then untracked file contents appended.
     let mut diff = String::new();
-    if let Ok(tracked_diff) = git_stdout(worktree, &["diff", "HEAD"]) {
-        diff.push_str(&tracked_diff);
-    }
+    let tracked_diff = git_stdout(worktree, &["diff", "HEAD"])?;
+    diff.push_str(&tracked_diff);
     for rel in &untracked {
         if diff.len() >= diff_cap {
             break;
         }
         let full = worktree.join(rel);
         diff.push_str(&format!("\n--- untracked: {rel}\n"));
-        if let Ok(bytes) = std::fs::read(&full) {
+        if diff.len() >= diff_cap {
+            break;
+        }
+        // Bound the read before loading into memory: stream at most
+        // the remaining diff budget from the file.
+        if let Ok(file) = std::fs::File::open(&full) {
+            use std::io::Read as _;
+            let remaining = diff_cap.saturating_sub(diff.len());
+            let mut bytes = Vec::new();
+            let _ = file.take(remaining as u64).read_to_end(&mut bytes);
             if bytes.contains(&0) {
                 diff.push_str("[binary file content omitted]\n");
             } else {
-                let remaining = diff_cap.saturating_sub(diff.len());
                 diff.push_str(&truncate_lossy(&bytes, remaining));
                 if !diff.ends_with('\n') {
                     diff.push('\n');
@@ -763,9 +892,7 @@ fn audit_worktree(
             }
         }
     }
-    if diff.len() > diff_cap {
-        diff.truncate(diff_cap);
-    }
+    truncate_utf8(&mut diff, diff_cap);
 
     let mut violating: Vec<String> = changed
         .iter()
@@ -885,6 +1012,50 @@ async fn run_bounded_worker(
 
 const CLAIM_OWNER: &str = "worktree-dispatcher";
 
+/// RAII teardown for a created worktree (and its isolated tmpdir).
+/// Dropping an armed guard — on success or on any early `?` return
+/// such as a spawn or evidence failure — always removes the
+/// worktree, so no post-creation error path can orphan it.
+struct WorktreeGuard<'a> {
+    dispatcher: &'a WorktreeDispatcher,
+    path: PathBuf,
+    tmp_path: Option<PathBuf>,
+    armed: bool,
+}
+
+impl<'a> WorktreeGuard<'a> {
+    fn new(dispatcher: &'a WorktreeDispatcher, path: PathBuf, tmp_path: Option<PathBuf>) -> Self {
+        Self {
+            dispatcher,
+            path,
+            tmp_path,
+            armed: true,
+        }
+    }
+
+    fn teardown_now(&mut self) {
+        if self.armed {
+            self.dispatcher.teardown_worktree(&self.path);
+            if let Some(tmp) = &self.tmp_path {
+                let _ = std::fs::remove_dir_all(tmp);
+            }
+            self.armed = false;
+        }
+    }
+}
+
+impl Drop for WorktreeGuard<'_> {
+    fn drop(&mut self) {
+        self.teardown_now();
+    }
+}
+
+/// One verification command's bounded result.
+struct VerificationOutcome {
+    text: String,
+    exit_code: Option<i32>,
+}
+
 /// Dispatches bounded workers into isolated Git worktrees.
 #[derive(Clone)]
 pub struct WorktreeDispatcher {
@@ -893,6 +1064,7 @@ pub struct WorktreeDispatcher {
     claim_store: Option<Arc<WorkClaimStore>>,
     worktree_root: PathBuf,
     evidence_root: PathBuf,
+    ambient_env: Option<BTreeMap<String, String>>,
 }
 
 impl WorktreeDispatcher {
@@ -903,6 +1075,26 @@ impl WorktreeDispatcher {
             claim_store: None,
             worktree_root: std::env::temp_dir().join("slate-sla55-worktrees"),
             evidence_root: std::env::temp_dir().join("slate-sla55-evidence"),
+            ambient_env: None,
+        }
+    }
+
+    /// Inject the ambient environment workers inherit (before the
+    /// allowlist filter in `scrub_env`). Tests use this to exercise
+    /// env scrubbing with synthetic entries instead of mutating the
+    /// global process environment.
+    pub fn with_ambient_env(mut self, ambient: BTreeMap<String, String>) -> Self {
+        self.ambient_env = Some(ambient);
+        self
+    }
+
+    fn ambient_env(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        match &self.ambient_env {
+            Some(map) => map
+                .iter()
+                .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
+                .collect(),
+            None => std::env::vars_os().collect(),
         }
     }
 
@@ -958,29 +1150,65 @@ impl WorktreeDispatcher {
         allowed: &[String],
         route: &DevModelRoute,
         worktree_path: &Path,
-    ) -> Vec<String> {
-        let mut outputs = Vec::new();
+        ambient: &[(std::ffi::OsString, std::ffi::OsString)],
+        tmpdir: &Path,
+    ) -> Vec<VerificationOutcome> {
+        let mut outcomes = Vec::new();
         let cap = packet.max_log_bytes;
         for command in &packet.verification_commands {
             let mut cmd = tokio::process::Command::new("/bin/sh");
             cmd.arg("-c").arg(command).current_dir(worktree_path);
             cmd.kill_on_drop(true);
-            scrub_env(&mut cmd, packet, allowed, route, worktree_path);
-            match tokio::time::timeout(packet.timeout, cmd.output()).await {
-                Ok(Ok(out)) => {
+            scrub_env(
+                &mut cmd,
+                packet,
+                allowed,
+                route,
+                worktree_path,
+                ambient,
+                tmpdir,
+            );
+            // Same bounded streaming drain + timeout helper as the
+            // worker; never unbounded `output()`.
+            let (_done_tx, mut done_rx) = watch::channel(false);
+            let result = run_bounded_worker(cmd, packet.timeout, cap, &mut done_rx).await;
+            let outcome = match result {
+                Ok((RunOutcome::Exited(status), stdout, stderr)) => {
+                    let exit_code = status.code();
                     let mut text = format!(
                         "$ {command}\nexit_code={}\n",
-                        out.status.code().map_or(-1, i32::from)
+                        exit_code.map_or(-1, i32::from)
                     );
-                    text.push_str(&truncate_lossy(&out.stdout, cap));
-                    text.push_str(&truncate_lossy(&out.stderr, cap));
-                    outputs.push(text);
+                    text.push_str(&truncate_lossy(&stdout, cap));
+                    text.push_str(&truncate_lossy(&stderr, cap));
+                    VerificationOutcome { text, exit_code }
                 }
-                Ok(Err(e)) => outputs.push(format!("$ {command}\nspawn_error={e}\n")),
-                Err(_) => outputs.push(format!("$ {command}\ntimed_out=true\n")),
-            }
+                Ok((RunOutcome::TimedOut, stdout, stderr)) => {
+                    let mut text = format!("$ {command}\ntimed_out=true\nexit_code=-1\n");
+                    text.push_str(&truncate_lossy(&stdout, cap));
+                    text.push_str(&truncate_lossy(&stderr, cap));
+                    VerificationOutcome {
+                        text,
+                        exit_code: None,
+                    }
+                }
+                Ok((_, stdout, stderr)) => {
+                    let mut text = format!("$ {command}\nexit_code=-1\n");
+                    text.push_str(&truncate_lossy(&stdout, cap));
+                    text.push_str(&truncate_lossy(&stderr, cap));
+                    VerificationOutcome {
+                        text,
+                        exit_code: None,
+                    }
+                }
+                Err(e) => VerificationOutcome {
+                    text: format!("$ {command}\nspawn_error={e}\nexit_code=-1\n"),
+                    exit_code: None,
+                },
+            };
+            outcomes.push(outcome);
         }
-        outputs
+        outcomes
     }
 
     /// Dispatch one packet. Pre-dispatch failures (invalid packet,
@@ -1095,6 +1323,14 @@ impl WorktreeDispatcher {
         let worktree_path =
             self.worktree_root
                 .join(format!("{}-{}", packet.packet_id, unique_suffix()));
+        let tmp_path =
+            self.worktree_root
+                .join(format!("tmp-{}-{}", packet.packet_id, unique_suffix()));
+        create_dir_owner_only(&tmp_path)?;
+        // RAII: every error return below (worktree add, spawn,
+        // evidence writes) drops the guard and tears down.
+        let mut guard = WorktreeGuard::new(self, worktree_path.clone(), Some(tmp_path.clone()));
+        let ambient = self.ambient_env();
 
         let add = run_git(
             &self.repo_path,
@@ -1122,7 +1358,6 @@ impl WorktreeDispatcher {
             .trim()
             .to_string();
         if wt_head != resolved_sha {
-            self.teardown_worktree(&worktree_path);
             return Err(WorktreeDispatchError::WorktreeCreate {
                 reason: format!("worktree HEAD {wt_head} does not match pinned {resolved_sha}"),
             });
@@ -1132,7 +1367,15 @@ impl WorktreeDispatcher {
         // evidence bundle and tear down.
         let mut cmd = tokio::process::Command::new(&command.program);
         cmd.args(&command.args).current_dir(&worktree_path);
-        scrub_env(&mut cmd, packet, allowed, route, &worktree_path);
+        scrub_env(
+            &mut cmd,
+            packet,
+            allowed,
+            route,
+            &worktree_path,
+            &ambient,
+            &tmp_path,
+        );
         let (outcome, stdout_bytes, stderr_bytes) =
             run_bounded_worker(cmd, packet.timeout, packet.max_log_bytes, cancel).await?;
 
@@ -1146,23 +1389,31 @@ impl WorktreeDispatcher {
         let mut verification_output: Vec<String> = Vec::new();
         let mut verification_failed = false;
         if matches!(outcome, RunOutcome::Exited(s) if s.success()) {
-            verification_output = self
-                .run_verification(packet, allowed, route, &worktree_path)
+            let verifications = self
+                .run_verification(packet, allowed, route, &worktree_path, &ambient, &tmp_path)
                 .await;
-            verification_failed = verification_output
-                .iter()
-                .any(|o| !o.lines().any(|l| l == "exit_code=0"));
+            verification_failed = !verifications.iter().all(|v| v.exit_code == Some(0));
+            verification_output = verifications.into_iter().map(|v| v.text).collect();
         }
 
         let diff_cap = packet
             .max_log_bytes
             .saturating_mul(4)
             .max(packet.max_log_bytes);
-        let audit = audit_worktree(&worktree_path, allowed, diff_cap).unwrap_or(ChangedAudit {
-            changed_paths: Vec::new(),
-            diff: String::new(),
-            violating_paths: Vec::new(),
-        });
+        // Fail closed: a failed audit (e.g. corrupted `.git`) is a
+        // Failed dispatch with evidence, never a clean worktree.
+        let mut audit_failed = false;
+        let audit = match audit_worktree(&worktree_path, allowed, diff_cap) {
+            Ok(audit) => audit,
+            Err(e) => {
+                audit_failed = true;
+                ChangedAudit {
+                    changed_paths: Vec::new(),
+                    diff: format!("audit failed: {e}\n"),
+                    violating_paths: Vec::new(),
+                }
+            }
+        };
 
         let status = match &outcome {
             RunOutcome::Cancelled => DispatchStatus::Cancelled,
@@ -1172,6 +1423,7 @@ impl WorktreeDispatcher {
                 exit_code: s.code(),
             },
             RunOutcome::Exited(_) if verification_failed => DispatchStatus::Failed { exit_code },
+            RunOutcome::Exited(_) if audit_failed => DispatchStatus::Failed { exit_code },
             RunOutcome::Exited(_) if !audit.violating_paths.is_empty() => {
                 DispatchStatus::ScopeViolation {
                     violating_paths: audit.violating_paths.clone(),
@@ -1217,7 +1469,7 @@ impl WorktreeDispatcher {
             exit_code,
         };
 
-        self.teardown_worktree(&worktree_path);
+        guard.teardown_now();
 
         Ok(WorktreeDispatchReport {
             packet_id: packet.packet_id.clone(),
