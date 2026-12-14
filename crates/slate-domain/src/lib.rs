@@ -5,11 +5,15 @@
 //! framework, database, network, subprocess, filesystem, clock, or random
 //! code. See `docs/architecture/rust-modules.md`.
 
+#![forbid(unsafe_code)]
+
 mod identity;
 mod time;
+mod timeline;
 
 pub use identity::*;
 pub use time::*;
+pub use timeline::*;
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
