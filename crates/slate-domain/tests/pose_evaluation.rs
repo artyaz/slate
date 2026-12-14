@@ -341,6 +341,64 @@ fn contact_gated_payoff_rejects_early_opening_and_broken_hold() {
 }
 
 #[test]
+fn continuity_checkers_reject_uncovered_frame_gaps() {
+    // Gap between shots: shot 2 ends at 240 but shot 3 starts at 250, so
+    // frames [240, 250) are covered by no shot and must not be skipped.
+    let mut shots = benchmark_shots();
+    shots[2].frame_interval.start_frame = 250;
+    let err = verify_contact_gated_payoff(&shots, CONTACT_FRAME, HOLD_START, FLOWER_HUB)
+        .expect_err("inter-shot gap must be rejected");
+    assert_eq!(
+        err,
+        ContinuityError::FrameNotCovered { frame: 240 },
+        "{err}"
+    );
+    let err =
+        verify_left_to_right_continuity(&shots, BEAD).expect_err("inter-shot gap must be rejected");
+    assert_eq!(
+        err,
+        ContinuityError::FrameNotCovered { frame: 240 },
+        "{err}"
+    );
+
+    // Gap inside the final hold: shot 3 ends at 350, the hold tail starts
+    // at 355 holding the same angle, but frames [350, 355) of the hold
+    // [336, 360) are uncovered.
+    let mut shots = benchmark_shots();
+    shots[2].frame_interval.end_frame = 350;
+    shots.push(shot_doc(
+        "shot:4",
+        355,
+        360,
+        camera([0.55, -2.6, -0.1], [0.95, 0.0, 0.06]),
+        vec![node(FLOWER_HUB, [0.0, -0.05, 0.89])],
+        vec![channel(
+            FLOWER_HUB,
+            AnimProperty::PetalOpeningAngleDeg,
+            Interpolation::Constant,
+            vec![sc(355, 75.0), sc(359, 75.0)],
+        )],
+    ));
+    let err = verify_contact_gated_payoff(&shots, CONTACT_FRAME, HOLD_START, FLOWER_HUB)
+        .expect_err("gap inside the final hold must be rejected");
+    assert_eq!(
+        err,
+        ContinuityError::FrameNotCovered { frame: 350 },
+        "{err}"
+    );
+
+    // Hold start before the first shot's coverage is likewise uncovered.
+    let shots = vec![benchmark_shots().into_iter().nth(2).unwrap()];
+    let err = verify_contact_gated_payoff(&shots, 100, 200, FLOWER_HUB)
+        .expect_err("hold start before sequence coverage must be rejected");
+    assert_eq!(
+        err,
+        ContinuityError::FrameNotCovered { frame: 200 },
+        "{err}"
+    );
+}
+
+#[test]
 fn left_to_right_action_preserved_across_cuts() {
     let shots = benchmark_shots();
     verify_left_to_right_continuity(&shots, BEAD)
@@ -533,6 +591,44 @@ fn segment_lit_is_constant_step_only() {
         matches!(err, PoseEvalError::NonConstantSegmentLit { .. }),
         "{err}"
     );
+}
+
+#[test]
+fn segment_lit_rejects_non_binary_and_non_finite_values() {
+    // Fractional and out-of-domain binary values are rejected even with
+    // constant interpolation, at the offending keyframe.
+    for bad in [0.5, 2.0] {
+        let doc = single_channel_doc(
+            AnimProperty::SegmentLit,
+            Interpolation::Constant,
+            vec![sc(0, 0.0), sc(50, bad)],
+        );
+        let err = evaluate_shot_pose(&doc, 25).expect_err("non-binary segmentLit must be rejected");
+        assert_eq!(
+            err,
+            PoseEvalError::InvalidKeyframeValue {
+                shot_id: "shot:unit".to_string(),
+                node_id: "node:a".to_string(),
+                property: "segmentLit".to_string(),
+                frame: 50,
+                reason: "segmentLit must be exactly 0 or 1",
+            },
+            "{bad}"
+        );
+    }
+    // Negative, non-finite, and any other non-{0,1} values fail cleanly too.
+    for bad in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let doc = single_channel_doc(
+            AnimProperty::SegmentLit,
+            Interpolation::Constant,
+            vec![sc(0, bad)],
+        );
+        let err = evaluate_shot_pose(&doc, 0).expect_err("non-binary segmentLit must be rejected");
+        assert!(
+            matches!(err, PoseEvalError::InvalidKeyframeValue { .. }),
+            "{bad}: {err}"
+        );
+    }
 }
 
 #[test]

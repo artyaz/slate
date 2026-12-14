@@ -379,6 +379,22 @@ fn validate_channel(shot_id: &str, ch: &KeyframeChannel) -> Result<(), PoseEvalE
             });
         }
         check_shape(shot_id, ch, key.frame, &key.value, vec3)?;
+        // `segmentLit` is binary: `constant` interpolation alone does not
+        // stop a keyframe from declaring a fractional or out-of-domain
+        // emissive state (0.5, 2.0, NaN, ...), so every keyframe value
+        // must be finite and exactly 0.0 or 1.0.
+        if ch.property == AnimProperty::SegmentLit {
+            if let Some(v) = key.value.as_scalar() {
+                if !v.is_finite() || (v != 0.0 && v != 1.0) {
+                    return Err(invalid(
+                        shot_id,
+                        ch,
+                        key.frame,
+                        "segmentLit must be exactly 0 or 1",
+                    ));
+                }
+            }
+        }
         if ch.interpolation == Interpolation::Bezier {
             if let Some(handle) = &key.handle_out {
                 check_shape(shot_id, ch, key.frame, handle, vec3)?;
@@ -778,6 +794,32 @@ fn chronological(shots: &[ShotDocument]) -> Vec<&ShotDocument> {
     ordered
 }
 
+/// Require the chronological shots to partition the sequence frame range
+/// with no uncovered gap: each shot after the first must start exactly
+/// where its predecessor ended (`next.start_frame == prev.end_frame`).
+/// A gap — between shots, before the final hold, or inside it — would
+/// otherwise be silently skipped by the per-shot sampling loops below,
+/// so the first uncovered frame is rejected as
+/// [`ContinuityError::FrameNotCovered`]. An overlap violates the same
+/// exact-partition rule and is rejected at the boundary frame.
+fn check_contiguous_coverage(ordered: &[&ShotDocument]) -> Result<(), ContinuityError> {
+    let mut previous_end: Option<i64> = None;
+    for shot in ordered {
+        if let Some(expected_start) = previous_end {
+            if shot.frame_interval.start_frame != expected_start {
+                return Err(ContinuityError::FrameNotCovered {
+                    // For a gap this is the first uncovered frame; for an
+                    // overlap it is the partition boundary that the next
+                    // shot failed to start at.
+                    frame: expected_start,
+                });
+            }
+        }
+        previous_end = Some(shot.frame_interval.end_frame);
+    }
+    Ok(())
+}
+
 /// Verify left-to-right screen action is preserved across the cuts of a
 /// multi-shot sequence.
 ///
@@ -800,9 +842,11 @@ pub fn verify_left_to_right_continuity(
     if shots.is_empty() {
         return Err(ContinuityError::EmptySequence);
     }
+    let ordered = chronological(shots);
+    check_contiguous_coverage(&ordered)?;
     let mut any_subject = false;
     let mut any_motion = false;
-    for shot in chronological(shots) {
+    for shot in ordered {
         if !shot.nodes.iter().any(|n| n.node_id == subject_node_id) {
             continue;
         }
@@ -877,7 +921,11 @@ pub fn verify_left_to_right_continuity(
 /// `[hold_start_frame, sequence_end)` must hold the exact angle first
 /// seen at `hold_start_frame`, which must itself be positive (the flower
 /// has opened). Shots are sampled in chronological order of
-/// `frame_interval.start_frame`.
+/// `frame_interval.start_frame`, and they must cover the sequence
+/// continuously (`next.start_frame == prev.end_frame` for every adjacent
+/// pair, with `hold_start_frame` inside the covered range); any
+/// uncovered gap — before or during the final hold — is
+/// [`ContinuityError::FrameNotCovered`].
 pub fn verify_contact_gated_payoff(
     shots: &[ShotDocument],
     contact_frame: i64,
@@ -893,9 +941,21 @@ pub fn verify_contact_gated_payoff(
             hold_start_frame,
         });
     }
+    let ordered = chronological(shots);
+    // No frame may be skipped: the shots must cover the sequence range
+    // continuously, and the hold itself must start inside that coverage
+    // (not before the first shot or at/after the sequence end).
+    check_contiguous_coverage(&ordered)?;
+    let sequence_start = ordered[0].frame_interval.start_frame;
+    let sequence_end = ordered[ordered.len() - 1].frame_interval.end_frame;
+    if hold_start_frame < sequence_start || hold_start_frame >= sequence_end {
+        return Err(ContinuityError::FrameNotCovered {
+            frame: hold_start_frame,
+        });
+    }
     let mut previous_after_contact: Option<f64> = None;
     let mut hold_angle: Option<f64> = None;
-    for shot in chronological(shots) {
+    for shot in ordered {
         let (start, end) = (
             shot.frame_interval.start_frame,
             shot.frame_interval.end_frame,
