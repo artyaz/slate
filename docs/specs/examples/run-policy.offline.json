@@ -8,7 +8,9 @@
     "maxTotalMinor": 0,
     "maxPerDispatchMinor": 0,
     "maxPerStageMinor": 0,
-    "reservationTtlSeconds": 900
+    "reservationTtlSeconds": 900,
+    "reservationBasis": "worst-case-upper-bound",
+    "requireProviderEnforcedCap": false
   },
   "tools": {
     "default": "deny",
@@ -115,6 +117,9 @@
     }
   },
   "checkpoint": {
-    "resumeWith": "same-pinned-inputs-same-policy"
+    "resumeWith": "same-pinned-inputs-or-superseding-policy-revision",
+    "allowSamePolicyResume": true,
+    "allowSupersedingPolicyRevision": true,
+    "requireSamePinnedInputsForStageReuse": true
   }
 }
