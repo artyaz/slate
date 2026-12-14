@@ -1,5 +1,5 @@
 {
-  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage (including nested shot/beat/line containment and shot partition), artifact grant project binding, positional timed chunkId/index contiguity (exact sequence 1..=N in array order), revision-pin consistency, setup-reference matching, and semantic chunk-continuity matching. Each case pins the exact stage and structured error code that order must produce.",
+  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage (including nested shot/beat/line containment and shot partition), artifact grant project binding, positional timed chunkId/index contiguity (exact sequence 1..=N in array order), revision-pin consistency, setup-reference matching, and semantic chunk-continuity matching (declared state-subject resolution before boundary comparison, then full exit-to-entry carryover of every exited key). Each case pins the exact stage and structured error code that order must produce.",
   "documentVersion": 1,
   "schema": "production-handoff.v1.schema.json",
   "validationOrder": [
@@ -84,8 +84,8 @@
     {
       "step": 14,
       "stage": "semantic-chunk-continuity",
-      "errorCode": "CHUNK_CONTINUITY_MISMATCH",
-      "rule": "For every adjacent timed chunk pair (chunks[i], chunks[i + 1]) in array order, for every subject key k in chunks[i + 1].entryState, if k is in chunks[i].exitState then chunks[i].exitState[k] must equal chunks[i + 1].entryState[k] by exact string equality (e.g. chunk:1 exitState bead@3 must equal chunk:2 entryState bead@3). Every key in chunks[0].entryState must match Chunk 0 initial state for that key if declared; in v1 Chunk 0 declares no initial-state map, so chunks[0].entryState is the initial timed state. A contradictory boundary value is rejected here, never repaired by copying one side over the other."
+      "errorCode": "UNKNOWN_STATE_SUBJECT / CHUNK_CONTINUITY_MISMATCH",
+      "rule": "Two ordered parts. (1) Subject resolution (UNKNOWN_STATE_SUBJECT): every key in every timed chunk entryState and exitState must resolve by exact string equality to a declared subject in setup.resolvedRefs or a setup.localOverrides with/replaces reference (v1 has no cast/props subject set); an unresolved/typo key such as bead@4 (bead@3 is declared) is rejected here BEFORE any boundary comparison, never silently dropped. (2) Full carryover (CHUNK_CONTINUITY_MISMATCH): for every adjacent timed chunk pair (chunks[i], chunks[i + 1]) in array order, every key in chunks[i].exitState must also be present in chunks[i + 1].entryState (chunks[i].exitState.keys() subset of chunks[i + 1].entryState.keys()) with the exact same value (chunks[i].exitState[k] == chunks[i + 1].entryState[k]); e.g. chunk:1 exitState bead@3 and flower@1 must both appear unchanged in chunk:2 entryState, and an empty {} chunk:2 entryState after a non-empty chunk:1 exitState is rejected here. A key entered but never exited imposes no equality (it must still resolve). In v1 Chunk 0 declares no initial-state map, so chunks[0].entryState is the initial timed state (its keys must still resolve). A contradictory or omitted boundary fact is rejected here, never repaired by copying one side over the other."
     }
   ],
   "cases": [
@@ -94,7 +94,7 @@
       "expected": "pass",
       "stage": null,
       "errorCode": null,
-      "detail": "The Last Drop at 24 fps: untimed Chunk 0 setup with no frameRange, timed chunks [0,120) and [120,360) with positional indexes [1, 2], three shots, no lines, synchronized foley audio track, model attempts recorded only on the Run. Every timed chunk carries entryState and exitState, and the chunk:1 exitState bead@3 value equals the chunk:2 entryState bead@3 value exactly, satisfying step 14."
+      "detail": "The Last Drop at 24 fps: untimed Chunk 0 setup with no frameRange, timed chunks [0,120) and [120,360) with positional indexes [1, 2], three shots, no lines, synchronized foley audio track, model attempts recorded only on the Run. Every timed chunk carries entryState and exitState; every state key (bead@3, flower@1) is declared in setup.resolvedRefs, and both chunk:1 exitState keys (bead@3, flower@1) are present in chunk:2 entryState with exactly the same values, satisfying both parts of step 14 (subject resolution and full exit-to-entry carryover)."
     },
     {
       "fixture": "invalid-duplicate-ids.json",

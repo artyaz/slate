@@ -78,7 +78,9 @@ schema, without exception:
   **required on every timed chunk** (`timedChunk.required` in the
   schema): a chunk that declares no facts at a boundary carries the
   empty object `{}`, never an omitted map, so no chunk can silently
-  skip the continuity reconciliation of §8 step 14.
+  skip the continuity reconciliation of §8 step 14. Schema shape is
+  not resolution: step 14 additionally requires every such key to be
+  a subject declared by Chunk 0 (§8).
 
 An `artifact` object bundles its `artifactId` with a `contentHash` of the
 form `sha256:` plus 64 lowercase hex digits, a positive `sizeBytes`, the
@@ -294,7 +296,7 @@ code, so every invalid bundle produces exactly one declared code:
 | 11 | `semantic-chunk-id-index` | `CHUNK_ID_INDEX_MISMATCH` | Timed chunks in array order form the exact unique contiguous sequence `1..=N`: for every position `i` (0-based), `chunks[i].index == i + 1` and `chunks[i].chunkId == "chunk:<i + 1>"`. Duplicate or non-contiguous indexes (e.g. two chunks with `index: 1`, or indexes `1, 3`) are rejected, never renumbered |
 | 12 | `semantic-revision-pins` | `REVISION_PIN_MISMATCH` | `projectRef` equals `"<projectId>@<projectRevision>"` and `shortRef` equals `"<shortId>@<shortRevision>"`; repeated pins `run.projectRef`/`run.shortRef` and `pinnedDirectory.projectRef` (with `pinnedDirectory.revision` vs `projectRevision`) equal the top-level pins exactly (§6) |
 | 13 | `semantic-setup-reference` | `SETUP_REFERENCE_MISMATCH` | Every `setup:*` upstream reference equals the exact declared `"<setup.setupId>@<setup.revision>"` by exact string equality (§6) |
-| 14 | `semantic-chunk-continuity` | `CHUNK_CONTINUITY_MISMATCH` | For every adjacent timed chunk pair `(chunks[i], chunks[i + 1])` in array order, for every subject key `k` in `chunks[i + 1].entryState`, if `k` is in `chunks[i].exitState` then `chunks[i].exitState[k]` must equal `chunks[i + 1].entryState[k]` by exact string equality. Every key in `chunks[0].entryState` must likewise match Chunk 0's initial state for that key if Chunk 0 declares one; in v1 Chunk 0 declares no initial-state map, so `chunks[0].entryState` is the initial timed state and no Chunk 0 comparison applies |
+| 14 | `semantic-chunk-continuity` | `UNKNOWN_STATE_SUBJECT` / `CHUNK_CONTINUITY_MISMATCH` | Two ordered parts. (1) Subject resolution: every key in every timed chunk's `entryState` and `exitState` must resolve by exact string equality to a declared subject reference in `setup.resolvedRefs` or `setup.localOverrides` (`with`/`replaces`; v1 declares no `cast`/`props` subject set) — an unresolved/typo key such as `bead@4` is rejected with `UNKNOWN_STATE_SUBJECT` **before** any boundary comparison. (2) Full carryover: for every adjacent timed chunk pair `(chunks[i], chunks[i + 1])` in array order, `chunks[i].exitState.keys() ⊆ chunks[i + 1].entryState.keys()` and every carried value must be exactly equal (`chunks[i].exitState[k] == chunks[i + 1].entryState[k]`); an omitted key — including an empty `{}` `entryState` after a non-empty `exitState` — is rejected with `CHUNK_CONTINUITY_MISMATCH`. In v1 Chunk 0 declares no initial-state map, so `chunks[0].entryState` is the initial timed state and no Chunk 0 comparison applies (its keys must still resolve) |
 
 Two classification rules matter for the fixtures. First, the
 `TIMED_SETUP` classification matches the schema and this pipeline
@@ -379,33 +381,54 @@ the same id at any other revision such as
 step 13 with `SETUP_REFERENCE_MISMATCH` (§6).
 
 Chunk continuity deserves one precise statement: step 14
-(`semantic-chunk-continuity`, `CHUNK_CONTINUITY_MISMATCH`) reconciles
-story state across every adjacent timed chunk boundary. For every
-adjacent pair `(chunks[i], chunks[i + 1])` in array order, for every
-subject key `k` present in `chunks[i + 1].entryState`, if `k` is also
-present in `chunks[i].exitState` then
-`chunks[i].exitState[k] == chunks[i + 1].entryState[k]` must hold by
-**exact string equality** — no trimming, case-folding, or semantic
-equivalence of differently phrased values. A key the next chunk
-declares that the previous chunk never exited imposes no equality (a
-subject first declared at that boundary); a key the previous chunk
-exited that the next chunk does not enter likewise imposes none. For
-the first chunk, every key in `chunks[0].entryState` must match Chunk
-0's initial state for that key if Chunk 0 declares one; in v1 `setup`
-declares no initial-state map (its `resolvedRefs` are pinned
-references, not state values), so `chunks[0].entryState` is itself the
-initial timed state and no Chunk 0 comparison applies. Because both
-state maps are required on every timed chunk (§2, step 3), no chunk
-can opt out of this reconciliation by omitting a map. The valid
-fixture satisfies the boundary exactly:
-`chunk:1.exitState["bead@3"]` and `chunk:2.entryState["bead@3"]` are
-both `"balanced above chute at [-0.82, 0.62, 0]"`. Mutating either
-side — for example setting `chunk:2.entryState["bead@3"]` to
+(`semantic-chunk-continuity`) reconciles story state across every
+adjacent timed chunk boundary in two ordered parts. First, subject
+resolution: every key in every timed chunk's `entryState` and
+`exitState` must resolve, by exact string equality, to a declared
+subject reference in Chunk 0 — in v1, a member of
+`setup.resolvedRefs` or the `with`/`replaces` reference of a
+`setup.localOverrides[]` entry (v1 `setup` is a closed object and
+declares no `cast` or `props` subject set). This part runs
+**before** any boundary comparison: an unresolved or typo key such
+as `bead@4` (`bead@3` is declared; `bead@4` is declared nowhere) is
+rejected with `UNKNOWN_STATE_SUBJECT`, never silently dropped or
+ignored because the neighbouring chunk never mentioned it. Second,
+full carryover: for every adjacent pair `(chunks[i], chunks[i + 1])`
+in array order, **every** subject key in `chunks[i].exitState` MUST
+also be present in `chunks[i + 1].entryState` — formally
+`chunks[i].exitState.keys() ⊆ chunks[i + 1].entryState.keys()` —
+with the exact same value
+(`chunks[i].exitState[k] == chunks[i + 1].entryState[k]`) by
+**exact string equality**, no trimming, case-folding, or semantic
+equivalence of differently phrased values. An omitted key is
+rejected with `CHUNK_CONTINUITY_MISMATCH`: an empty
+`chunk:2.entryState` (`{}`) after a `chunk:1` that exited with
+`bead@3` does not waive the boundary, it fails it. A key the next
+chunk enters that the previous chunk never exited imposes no
+equality (its subject must still resolve, per the first part). For
+the first chunk, every key in `chunks[0].entryState` must likewise
+resolve; in v1 `setup` declares no initial-state map (its
+`resolvedRefs` are pinned references, not state values), so
+`chunks[0].entryState` is itself the initial timed state and no
+Chunk 0 comparison applies. Because both state maps are required
+on every timed chunk (§2, step 3), no chunk can opt out by omitting
+a map, and because carryover is exit-driven, no chunk can opt out
+by entering with fewer keys either. The valid fixture satisfies
+both parts exactly: every state key (`bead@3`, `flower@1`) is
+declared in `setup.resolvedRefs`, and both `chunk:1.exitState`
+keys are present in `chunk:2.entryState` with identical values —
+`bead@3` is `"balanced above chute at [-0.82, 0.62, 0]"` and
+`flower@1` is `"drooping, petal opening angle 0 deg"` on both
+sides. Mutating either side — for example setting
+`chunk:2.entryState["bead@3"]` to
 `"resting in basin at [0.62, -0.56, 0]"` while `chunk:1.exitState`
-still reports the bead balanced above the chute — is schema-valid and
-passes steps 1–13 but is rejected at step 14 with
+still reports the bead balanced above the chute — is schema-valid
+and passes steps 1–13 but is rejected at step 14 with
 `CHUNK_CONTINUITY_MISMATCH`, never silently repaired by copying one
-side over the other.
+side over the other; deleting `flower@1` from
+`chunk:2.entryState` (or emptying that map) likewise fails
+carryover, and renaming a key to the undeclared `bead@4` fails
+subject resolution first with `UNKNOWN_STATE_SUBJECT`.
 
 Nested timeline ranges deserve one precise statement: step 9 first
 requires the timed chunks to cover `[0, totalFrames)` exactly
@@ -493,7 +516,13 @@ are each rejected at step 13 with `SETUP_REFERENCE_MISMATCH`; and
 that `chunk:2.entryState["bead@3"]` mutated to contradict
 `chunk:1.exitState["bead@3"]` passes steps 1–13 but is rejected at
 step 14 with `CHUNK_CONTINUITY_MISMATCH`, while the unmutated boundary
-(`"balanced above chute at [-0.82, 0.62, 0]"` on both sides) passes.
+(`"balanced above chute at [-0.82, 0.62, 0]"` on both sides) passes;
+that a state key renamed to the undeclared `bead@4` is rejected at
+step 14 with `UNKNOWN_STATE_SUBJECT` before any boundary comparison;
+and that `chunk:2.entryState` emptied to `{}` after `chunk:1` exited
+with `bead@3` and `flower@1` is rejected at step 14 with
+`CHUNK_CONTINUITY_MISMATCH` (every exited key must be carried into
+the next chunk's entry state).
 Schema validation of a bundle is
 the receiving stage's job at handoff time; the commands above prove
 the artifacts themselves are well-formed and behave as declared.

@@ -205,7 +205,8 @@
         }
       ],
       "entryState": {
-        "bead@3": "balanced above chute at [-0.82, 0.62, 0]"
+        "bead@3": "balanced above chute at [-0.82, 0.62, 0]",
+        "flower@1": "drooping, petal opening angle 0 deg"
       },
       "exitState": {
         "bead@3": "resting in basin at [0.62, -0.56, 0]",

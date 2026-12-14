@@ -381,7 +381,7 @@
         },
         "exitState": {
           "type": "object",
-          "description": "Ending state returned by the chunk for reconciliation in story order, keyed by subject reference. Required on every timed chunk (may be an empty object). Keys must be valid pinned subject references (pinnedRef syntax, e.g. bead@3) with no line terminators; values are strings. For every subject key that the next timed chunk declares in its entryState, pipeline step 14 requires this map's value for that key to equal the next entryState value exactly (CHUNK_CONTINUITY_MISMATCH otherwise).",
+          "description": "Ending state returned by the chunk for reconciliation in story order, keyed by subject reference. Required on every timed chunk (may be an empty object). Keys must be valid pinned subject references (pinnedRef syntax, e.g. bead@3) with no line terminators; values are strings. Pipeline step 14 first requires every entryState/exitState key on every timed chunk to resolve to a declared Chunk 0 subject (setup.resolvedRefs or setup.localOverrides with/replaces; UNKNOWN_STATE_SUBJECT otherwise, before any boundary comparison), then requires every key in this map to be present in the next timed chunk's entryState with exactly the same value (chunks[i].exitState.keys() must be a subset of chunks[i + 1].entryState.keys(); CHUNK_CONTINUITY_MISMATCH otherwise, including an empty next entryState after a non-empty exitState).",
           "propertyNames": {
             "allOf": [
               { "$ref": "#/$defs/pinnedRef" },
