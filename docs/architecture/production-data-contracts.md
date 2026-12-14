@@ -1,0 +1,290 @@
+# Production data and handoffs: versioned contracts (Contract v1)
+
+**Status:** SLA-39 design artifact. This document and its examples specify
+the versioned production data and handoff contracts for Slate. They are
+formalised from [foundations.md](../foundations.md) and the
+[product contract](../specs/product-contract.md) (SLA-26); the worked
+*Last Drop* timing comes from the story and explainer storyboards in
+`fixtures/last-drop/`. This document defines data contracts only: no
+storage, framework, or model-profile behaviour is specified here.
+
+## 1. Purpose
+
+Slate hands production data between stages — outline to setup, setup to
+timed chunks, chunks to shots and sound, shots to render and mix, and the
+finished cut to its provenance record. Each handoff is a **bundle** that
+names exactly what it pins, what it was derived from, and which contract
+version describes it. A bundle that cannot be validated is never handed
+on: the smallest invalid part is reported with a structured error code so
+it can be repaired, and nothing invalid is published.
+
+The contract lives under
+`docs/architecture/examples/production-data/`:
+
+| File | Role |
+| --- | --- |
+| `production-handoff.v1.schema.json` | JSON Schema for a Contract v1 production handoff bundle (`schemaVersion: 1`) |
+| `valid-two-chunk-handoff.json` | Valid two-chunk example for *The Last Drop*: `[0, 120)` + `[120, 360)` at 24 fps, untimed Chunk 0, three shots |
+| `invalid-duplicate-ids.json` | Duplicate `beatId` across chunks; rejected with `DUPLICATE_BEAT_ID` |
+| `invalid-dangling-speaker.json` | Line attributed to a speaker resolved nowhere; rejected with `UNKNOWN_SPEAKER` |
+| `invalid-unsupported-version.json` | `schemaVersion: 99`; rejected at version dispatch before v1 schema validation |
+| `invalid-timed-setup.json` | Chunk 0 wrongly carrying a `frameRange`; rejected with `TIMED_SETUP` |
+| `expected-outcomes.json` | Each fixture mapped to its exact pass/fail result, pipeline stage, and structured error code |
+
+## 2. Stable typed identifiers
+
+Every entity in a bundle carries a stable, typed identifier. IDs never
+change meaning between revisions, are never reused for a different thing,
+and are matched by exact string equality — never by prefix, family, or
+case-folded similarity.
+
+| Field | Pattern (schema `$defs`) | Meaning |
+| --- | --- | --- |
+| `projectId` | `proj:<slug>` | One project boundary, e.g. `proj:last-drop-world` |
+| `shortId` | `short:<slug>` | One short inside the project, e.g. `short:last-drop` |
+| `runId` | `run:<slug>` | One attempt at a specific short revision |
+| `setupId` | `setup:<slug>` | The Chunk 0 setup record |
+| `chunkId` | `chunk:<n>` | `chunk:0` for setup; `chunk:1`..`chunk:N` for timed chunks |
+| `beatId` | `beat:<slug>` | One story beat; unique across the whole short |
+| `shotId` | `shot:<n>` | One shot on the timeline |
+| `lineId` | `line:<slug>` | One attributed line inside a shot |
+| `speakerId` | `speaker:<slug>` | One speaker identity resolved by Chunk 0 or the pinned directory |
+| `artifactId` | `artifact:<slug>` | One immutable artifact, always paired with its `contentHash` and project-scoped `grantRef` |
+
+Two identifier rules apply to **every** ID and reference field in the
+schema, without exception:
+
+- **No line terminators.** Each typed ID, pinned reference, grant
+  reference, and content hash carries
+  `"not": { "pattern": "[\\r\\n\\u2028\\u2029]" }`, so a value containing
+  CR, LF, U+2028, or U+2029 anywhere — including a trailing terminator
+  smuggled in by a text pipeline — is schema-invalid. IDs are single-line
+  tokens; they are never trimmed, escaped, or repaired into validity.
+- **Typed patterns, closed objects.** Each ID has its own anchored
+  pattern, and every object in the schema sets
+  `"additionalProperties": false`. An unknown field is invalid in v1;
+  additive fields arrive only with a new schema version (§7).
+
+An `artifact` object bundles its `artifactId` with a `contentHash` of the
+form `sha256:` plus 64 lowercase hex digits, a positive `sizeBytes`, the
+`producingStage`, a `grantRef` of the form
+`grant:proj:<slug>@<revision>` scoping read authorization to the project,
+and pinned `upstreamRefs`. The same hash always denotes the same bytes;
+correcting content produces a new artifact with a new hash, never an
+in-place edit.
+
+## 3. Chunk boundaries are story boundaries, not model calls
+
+Story and chunk boundaries are **strictly independent of model calls**.
+A chunk is a span of story work — a set of beats split at natural points
+in the timeline — and is neither a shot nor a model call (foundations §1;
+product contract §3). Concretely:
+
+- Timed chunks `1..N` split at natural beats, never mid-line and never
+  duplicating a beat. If one beat is too large for one call, its *work*
+  is broken into smaller calls without duplicating the beat; the chunk
+  boundaries do not move.
+- Model attempts and calls are recorded **separately, on the `Run`**
+  (`run.modelAttempts[]`, each with an `attemptId`, role, pinned
+  `modelRef`, and outcome). One chunk may be drafted by several attempts
+  (parallel shot writes plus a repair, as in the valid fixture's
+  `chunk:2`), and one attempt may draft only part of a chunk. An attempt
+  may name a `chunkId` for traceability; that link never makes the chunk
+  a call boundary and never derives chunk boundaries from the attempt
+  list.
+- A retry of a run reuses the same pinned inputs. Changed inputs produce
+  a new short revision, never a mutated run or a silently re-cut chunk.
+
+## 4. Chunk 0 (`setup`) has no time range
+
+Chunk 0 is untimed setup: it resolves recurring identities, cast
+variations, voices, sets, lighting anchors, and prop states, and
+reconciles references before dialogue is written. It occupies **zero
+screen time** — zero frames, zero speech, and zero captions belong to
+the edit from Chunk 0 (product contract §5).
+
+The v1 schema enforces this three ways, and the invalid fixture proves
+each is load-bearing:
+
+1. `setup.frameRange` is forbidden by an always-false property schema
+   (`"not": {}`) and by an explicit
+   `allOf: [{ "not": { "required": ["frameRange"] } }]` clause.
+2. `setup.durationFrames` and `setup.durationSeconds` are likewise
+   forbidden: setup may not carry any duration, only the constant-zero
+   counters `screenTimeFrames: 0`, `speechInEditFrames: 0`, and
+   `captionsInEdit: 0`.
+3. Setup is a separate top-level object, never an entry in `chunks[]`,
+   so it cannot enter the timeline coverage calculation at all.
+
+Assigning any frame range, duration, speech, or captions to Chunk 0 is
+rejected with the structured code `TIMED_SETUP` (§8).
+
+## 5. Time: integer frames `[start, end)` at positive `fps`
+
+All timing is integer frame ranges `[start, end)`: `start` is included,
+`end` is exclusive, the frame count is `end - start`, and the last
+displayed frame is `end - 1`. Every `frameRange` in the schema requires
+`start >= 0`, `end >= 1`, and `"endExclusive": true`.
+
+- `fps` is a positive integer (`minimum: 1`). A string such as `"24"` is
+  schema-invalid; values are never coerced (§7).
+- Duration must satisfy `0 < totalFrames <= fps * 300` — strictly
+  positive, at most 300 seconds inclusive. At 24 fps, `[0, 7200)` passes
+  and 7,201 frames fail.
+- Timed chunks `1..N` must cover `[0, totalFrames)` exactly, with no
+  gaps and no overlaps. `[0, 120)` followed by `[120, 360)` is exact
+  coverage: frame 120 belongs only to the second range.
+- An empty cut (`totalFrames` of 0, or `[0, 0)`) is rejected.
+- A synchronized audio track is required (`audioTrack.present: true`).
+  Silent characters are valid and need no lines; a missing audio track
+  is rejected. Non-speech foley and ambient sound satisfy the track
+  requirement, as in the valid fixture's `foley-ambient` track.
+
+The valid fixture is the reference cut at 24 fps: chunk `chunk:1`
+covers `[0, 120)`, chunk `chunk:2` covers `[120, 360)` with shots
+`shot:2` `[120, 240)` and `shot:3` `[240, 360)`, contact click at frame
+228 inside `beat:contact-click`, final hold `beat:final-hold`
+`[336, 360)`, last displayed frame 359.
+
+## 6. Revision pinning and parent references
+
+Nothing in a bundle floats at "latest". Every cross-reference is pinned
+either by an integer revision field or by an `@rev` reference with a
+positive integer revision (`pinnedRef`: `name@<revision>`, e.g.
+`proj:last-drop-world@1`, `short:last-drop@1`, `sound:contact-click@1`,
+`bead@3`):
+
+- The bundle pins `projectId` + `projectRevision` + `projectRef` and
+  `shortId` + `shortRevision` + `shortRef`. The short resolves every
+  project reference against exactly that directory revision.
+- `pinnedDirectory` records the pinned directory revision and the
+  speakers it defines.
+- Every derived thing names its parents in `upstreamRefs`: the bundle,
+  the setup, each timed chunk, each model attempt, and each artifact.
+  Upstream entries are pinned references, so a handoff always states the
+  exact input revisions it was derived from.
+- Short-local overrides (`setup.localOverrides[]`) live only inside the
+  short. Publishing a local entry upward creates a new directory
+  revision for future runs; it never mutates the pinned revision
+  (product contract §6).
+
+## 7. Schema versioning and upgrade policy
+
+- **Explicit version.** Every bundle carries an integer `schemaVersion`.
+  Contract v1 is `schemaVersion: 1` with
+  `contract: "slate.production-handoff"`, described by
+  `production-handoff.v1.schema.json`.
+- **Dispatch before validation.** Readers read `schemaVersion` first and
+  select the schema for that version. An unsupported version — `99`, a
+  string, a missing field — is rejected with
+  `UNSUPPORTED_SCHEMA_VERSION` **before** the v1 schema runs. The schema's
+  own `"const": 1` is a backstop, never the dispatch mechanism.
+- **Strict rejection, never silent coercion.** Unknown versions are
+  refused outright. Within v1, wrong types (string `fps`), unknown
+  fields (`additionalProperties: false`), unpinned references where a
+  pinned reference is required, and line terminators in IDs are all
+  invalid. No reader may default, coerce, trim, drop, or guess its way
+  from an invalid bundle to a valid one.
+- **Additive migrations only, via documented migrators.** Schema change
+  means a new `schemaVersion` plus a documented, tested migrator
+  (`v1 -> v2`, then chained in order). A migrator is a pure, named
+  transform: it states exactly which fields it adds, renames, or maps,
+  and upgrades are additive — v2 may add fields, but dropping or
+  redefining a v1 field's meaning belongs in the migrator's contract,
+  never in silent reader behaviour. A v1 reader rejects v2 bundles at
+  dispatch; a v2 reader reads v1 bundles only through the migrator
+  chain. There is no implicit forward or backward compatibility.
+
+## 8. Validation pipeline and structured error codes
+
+Validation is a fixed, ordered pipeline. Earlier stages run first, and
+the first failure stops the pipeline with that stage's structured error
+code, so every invalid bundle produces exactly one declared code:
+
+| Step | Stage | Error code | Rule |
+| --- | --- | --- | --- |
+| 1 | `json-parse` | `INVALID_JSON` | The file parses as JSON |
+| 2 | `version-dispatch` | `UNSUPPORTED_SCHEMA_VERSION` | `schemaVersion` is the integer 1, checked before any v1 schema work |
+| 3 | `schema` | `SCHEMA_INVALID` (or `TIMED_SETUP` for a setup `frameRange` failure) | Validates against `production-handoff.v1.schema.json` |
+| 4 | `semantic-duplicate-beat-id` | `DUPLICATE_BEAT_ID` | Beat IDs unique bundle-wide, across chunks and shots |
+| 5 | `semantic-unknown-speaker` | `UNKNOWN_SPEAKER` | Every line `speakerId` resolves in Chunk 0 or the pinned directory |
+| 6 | `semantic-run-id` | `RUN_ID_MISMATCH` | Top-level `runId` equals `run.runId` |
+| 7 | `semantic-duration` | `DURATION_OUT_OF_RANGE` | `0 < totalFrames <= fps * 300` |
+| 8 | `semantic-frame-range` | `FRAME_RANGE_INVALID` | Every `frameRange` has `end > start` |
+| 9 | `semantic-timeline` | `TIMELINE_GAP` / `TIMELINE_OVERLAP` | Timed chunks cover `[0, totalFrames)` exactly |
+
+Two classification rules matter for the fixtures. First, a step-3
+schema failure located on `setup.frameRange` (the always-false property
+or the `not`-required clause) is reported as the specific code
+`TIMED_SETUP`, not the generic `SCHEMA_INVALID`: same stage, precise
+code. Second, steps 4–9 are semantic because JSON Schema cannot express
+them (cross-chunk uniqueness, speaker resolution against two sources,
+duration arithmetic over two fields, exact coverage). Each semantic
+step runs only if every earlier step passed, which is why the duplicate
+and dangling-speaker fixtures — both schema-valid — surface their own
+codes instead of a generic schema error.
+
+Unknown speakers deserve one precise statement: a line's `speakerId`
+must match a `speakerId` in `setup.resolvedSpeakers` **or** in
+`pinnedDirectory.speakers`. A speaker defined in neither place is
+rejected with `UNKNOWN_SPEAKER`, never silently dropped or reassigned.
+A silent cut needs no speakers at all: with no lines, both sources may
+be empty, as in the valid fixture.
+
+## 9. Fixtures and expected outcomes
+
+`expected-outcomes.json` is normative for the fixture set: it lists the
+validation order above and maps each fixture to its exact result.
+
+| Fixture | Expected | Stage | Error code |
+| --- | --- | --- | --- |
+| `valid-two-chunk-handoff.json` | pass | — | — |
+| `invalid-duplicate-ids.json` | fail | `semantic-duplicate-beat-id` | `DUPLICATE_BEAT_ID` |
+| `invalid-dangling-speaker.json` | fail | `semantic-unknown-speaker` | `UNKNOWN_SPEAKER` |
+| `invalid-unsupported-version.json` | fail | `version-dispatch` | `UNSUPPORTED_SCHEMA_VERSION` |
+| `invalid-timed-setup.json` | fail | `schema` | `TIMED_SETUP` |
+
+Each invalid fixture differs from the valid bundle by exactly the one
+mutation its `$comment` names, so the declared code is attributable to
+that mutation alone. The unsupported-version fixture is the order proof:
+its body is otherwise valid v1, so only dispatch-before-schema yields
+`UNSUPPORTED_SCHEMA_VERSION` rather than a downstream schema failure.
+
+## 10. Verification
+
+All JSON artifacts must parse cleanly:
+
+```sh
+python3 -m json.tool docs/architecture/examples/production-data/production-handoff.v1.schema.json > /dev/null
+python3 -m json.tool docs/architecture/examples/production-data/valid-two-chunk-handoff.json > /dev/null
+python3 -m json.tool docs/architecture/examples/production-data/invalid-duplicate-ids.json > /dev/null
+python3 -m json.tool docs/architecture/examples/production-data/invalid-dangling-speaker.json > /dev/null
+python3 -m json.tool docs/architecture/examples/production-data/invalid-unsupported-version.json > /dev/null
+python3 -m json.tool docs/architecture/examples/production-data/invalid-timed-setup.json > /dev/null
+python3 -m json.tool docs/architecture/examples/production-data/expected-outcomes.json > /dev/null
+```
+
+Fixture outcomes are proven by running the §8 pipeline (version
+dispatch, then JSON Schema validation, then the semantic steps in
+order) over each fixture and comparing pass/fail, stage, and error code
+against `expected-outcomes.json`. The check used for SLA-39 additionally
+probes that a trailing line terminator in `projectId` and a string
+`fps` are both schema-invalid, proving the terminator ban and the
+no-coercion rule bite. Schema validation of a bundle is the receiving
+stage's job at handoff time; the commands above prove the artifacts
+themselves are well-formed and behave as declared.
+
+## 11. Non-goals
+
+- No storage layout, database schema, wire protocol, or transport is
+  defined here; the bundle is data, and any carrier must preserve it
+  byte-for-byte, hashes included.
+- No production model profiles, `RunPolicy` fields, or `RoleRunner`
+  behaviour are defined or modified here. `modelRef` values in fixtures
+  are example pinned references, not endpoint assignments.
+- No decoded-file verification (aspect ratio, decoded duration, audio
+  presence in the MP4) is replaced by this contract: schema and semantic
+  validation judge the planned bundle, and the finished short is still
+  verified against the decoded file (product contract §8).
+- Artifact `contentHash` values in fixtures are well-formed example
+  hashes, not hashes of real media.

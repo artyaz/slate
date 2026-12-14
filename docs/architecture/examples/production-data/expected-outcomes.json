@@ -1,0 +1,98 @@
+{
+  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage. Each case pins the exact stage and structured error code that order must produce.",
+  "documentVersion": 1,
+  "schema": "production-handoff.v1.schema.json",
+  "validationOrder": [
+    {
+      "step": 1,
+      "stage": "json-parse",
+      "errorCode": "INVALID_JSON",
+      "rule": "The file must parse as JSON."
+    },
+    {
+      "step": 2,
+      "stage": "version-dispatch",
+      "errorCode": "UNSUPPORTED_SCHEMA_VERSION",
+      "rule": "schemaVersion must be the integer 1, checked before any v1 schema validation. Any other value (including 99, a string, or a missing field) is rejected here and never coerced to v1."
+    },
+    {
+      "step": 3,
+      "stage": "schema",
+      "errorCode": "SCHEMA_INVALID",
+      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields, closed objects, and the Chunk 0 frameRange ban. A schema failure located on setup frameRange is reported with the specific code TIMED_SETUP (step 3, same stage)."
+    },
+    {
+      "step": 4,
+      "stage": "semantic-duplicate-beat-id",
+      "errorCode": "DUPLICATE_BEAT_ID",
+      "rule": "Beat IDs must be unique across the whole short, across all chunks and shots."
+    },
+    {
+      "step": 5,
+      "stage": "semantic-unknown-speaker",
+      "errorCode": "UNKNOWN_SPEAKER",
+      "rule": "Every line speakerId must resolve in Chunk 0 resolvedSpeakers or in the pinned directory speakers."
+    },
+    {
+      "step": 6,
+      "stage": "semantic-run-id",
+      "errorCode": "RUN_ID_MISMATCH",
+      "rule": "The top-level runId must equal run.runId."
+    },
+    {
+      "step": 7,
+      "stage": "semantic-duration",
+      "errorCode": "DURATION_OUT_OF_RANGE",
+      "rule": "Duration must satisfy 0 < totalFrames <= fps * 300 with positive integer fps."
+    },
+    {
+      "step": 8,
+      "stage": "semantic-frame-range",
+      "errorCode": "FRAME_RANGE_INVALID",
+      "rule": "Every frameRange must satisfy end > start."
+    },
+    {
+      "step": 9,
+      "stage": "semantic-timeline",
+      "errorCode": "TIMELINE_GAP / TIMELINE_OVERLAP",
+      "rule": "Timed chunks sorted by start must cover [0, totalFrames) exactly: a start below the cursor is TIMELINE_OVERLAP, a start above the cursor (or coverage ending short of totalFrames) is TIMELINE_GAP."
+    }
+  ],
+  "cases": [
+    {
+      "fixture": "valid-two-chunk-handoff.json",
+      "expected": "pass",
+      "stage": null,
+      "errorCode": null,
+      "detail": "The Last Drop at 24 fps: untimed Chunk 0 setup with no frameRange, timed chunks [0,120) and [120,360), three shots, no lines, synchronized foley audio track, model attempts recorded only on the Run."
+    },
+    {
+      "fixture": "invalid-duplicate-ids.json",
+      "expected": "fail",
+      "stage": "semantic-duplicate-beat-id",
+      "errorCode": "DUPLICATE_BEAT_ID",
+      "detail": "beat:bead-waits appears in chunk:1 shot:1 and again in chunk:2 shot:3. Schema validation passes; the semantic duplicate check at step 4 rejects it."
+    },
+    {
+      "fixture": "invalid-dangling-speaker.json",
+      "expected": "fail",
+      "stage": "semantic-unknown-speaker",
+      "errorCode": "UNKNOWN_SPEAKER",
+      "detail": "line:ghost-line in shot:2 is attributed to speaker:ghost, which is in neither Chunk 0 resolvedSpeakers nor the pinned directory speakers. Step 5 rejects it."
+    },
+    {
+      "fixture": "invalid-unsupported-version.json",
+      "expected": "fail",
+      "stage": "version-dispatch",
+      "errorCode": "UNSUPPORTED_SCHEMA_VERSION",
+      "detail": "schemaVersion 99 with an otherwise valid v1 body. Step 2 rejects it before v1 schema validation runs, proving dispatch precedes the const-1 schema check."
+    },
+    {
+      "fixture": "invalid-timed-setup.json",
+      "expected": "fail",
+      "stage": "schema",
+      "errorCode": "TIMED_SETUP",
+      "detail": "Chunk 0 setup carries frameRange [0,120). The v1 schema forbids frameRange on setup (always-false property schema plus a not-required allOf clause), so step 3 rejects it and classifies the setup frameRange failure as TIMED_SETUP."
+    }
+  ]
+}

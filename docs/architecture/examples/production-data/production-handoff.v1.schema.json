@@ -1,0 +1,449 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "slate.production-handoff/v1",
+  "title": "Slate production handoff bundle (Contract v1)",
+  "description": "Versioned production data and handoff contract, schemaVersion 1 (SLA-39). A bundle pins one project revision and one short revision, carries the untimed Chunk 0 setup (which must have NO frameRange), the timed chunks 1..N covering [0, totalFrames), the Run record with model attempts recorded separately from chunk boundaries, and content-addressed artifacts. Chunk 0 has zero screen time, zero speech and zero captions in the edit. Every ID and reference field rejects line terminators (CR, LF, U+2028, U+2029). Readers must dispatch on schemaVersion BEFORE validating against this schema and must reject unsupported versions without silent coercion.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "contract",
+    "projectId",
+    "projectRevision",
+    "projectRef",
+    "shortId",
+    "shortRevision",
+    "shortRef",
+    "runId",
+    "fps",
+    "totalFrames",
+    "setup",
+    "pinnedDirectory",
+    "chunks",
+    "run",
+    "artifacts",
+    "upstreamRefs",
+    "audioTrack"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path or URI of this schema, for tooling that resolves $schema references. Prose field; the line-terminator ban applies to ID and reference fields, not to this annotation."
+    },
+    "$comment": {
+      "type": "string",
+      "description": "Optional human-readable note on a fixture. Prose field; not an ID or reference."
+    },
+    "schemaVersion": {
+      "const": 1,
+      "description": "Explicit contract version. This schema describes version 1 only. Version dispatch happens before schema validation: any value other than the integer 1 is rejected as UNSUPPORTED_SCHEMA_VERSION and is never coerced."
+    },
+    "contract": {
+      "const": "slate.production-handoff",
+      "description": "Contract name pinned by schemaVersion 1."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional short title, e.g. The Last Drop."
+    },
+    "projectId": { "$ref": "#/$defs/projectId" },
+    "projectRevision": { "$ref": "#/$defs/revision" },
+    "projectRef": { "$ref": "#/$defs/pinnedRef" },
+    "shortId": { "$ref": "#/$defs/shortId" },
+    "shortRevision": { "$ref": "#/$defs/revision" },
+    "shortRef": { "$ref": "#/$defs/pinnedRef" },
+    "runId": { "$ref": "#/$defs/runId" },
+    "fps": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Positive integer frames per second. Total duration must satisfy 0 < totalFrames <= fps * 300 (checked semantically)."
+    },
+    "totalFrames": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Total frames in [0, totalFrames). Must be > 0 and <= fps * 300 (checked semantically)."
+    },
+    "setup": { "$ref": "#/$defs/setup" },
+    "pinnedDirectory": { "$ref": "#/$defs/pinnedDirectory" },
+    "chunks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/timedChunk" },
+      "description": "Timed story chunks 1..N in story order. Chunk 0 setup is the separate top-level 'setup' object and never appears here. A chunk is neither a shot nor a model call."
+    },
+    "run": { "$ref": "#/$defs/runRecord" },
+    "artifacts": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/artifact" },
+      "description": "Immutable artifacts produced for this handoff, each addressed by content hash with a project-scoped grant reference."
+    },
+    "upstreamRefs": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/pinnedRef" },
+      "description": "Parent references this bundle was derived from, each pinned at an integer revision (@rev)."
+    },
+    "audioTrack": { "$ref": "#/$defs/audioTrack" }
+  },
+  "$defs": {
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Positive integer revision used with @rev pinned references."
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^proj:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable project identifier, e.g. proj:last-drop-world."
+    },
+    "shortId": {
+      "type": "string",
+      "pattern": "^short:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable short identifier, e.g. short:last-drop."
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "^run:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable run identifier for one attempt at a specific short revision."
+    },
+    "setupId": {
+      "type": "string",
+      "pattern": "^setup:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable identifier of the Chunk 0 setup record."
+    },
+    "chunkId": {
+      "type": "string",
+      "pattern": "^chunk:[0-9]+$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Chunk identifier: chunk:0 for setup, chunk:1..N for timed chunks. A chunk is a span of story work, neither a shot nor a model call."
+    },
+    "shotId": {
+      "type": "string",
+      "pattern": "^shot:[1-9][0-9]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable shot identifier within the short."
+    },
+    "beatId": {
+      "type": "string",
+      "pattern": "^beat:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable beat identifier. Beat IDs are unique across the whole short; duplicates across chunks are rejected semantically."
+    },
+    "lineId": {
+      "type": "string",
+      "pattern": "^line:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable identifier of one attributed line inside a shot."
+    },
+    "speakerId": {
+      "type": "string",
+      "pattern": "^speaker:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable speaker identifier. Every line speakerId must resolve in Chunk 0 resolvedSpeakers or in the pinned directory speakers."
+    },
+    "attemptId": {
+      "type": "string",
+      "pattern": "^attempt:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable identifier of one model attempt recorded on the Run, separate from chunk boundaries."
+    },
+    "artifactId": {
+      "type": "string",
+      "pattern": "^artifact:[a-z0-9][a-z0-9._-]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Stable artifact identifier; the artifact object also carries its content hash and project-scoped grant reference."
+    },
+    "pinnedRef": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*@[1-9][0-9]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Revision-pinned reference of the form name@rev with a positive integer revision, e.g. proj:last-drop-world@1, short:last-drop@1, sound:contact-click@1, bead@3. Unpinned references are not valid where a pinnedRef is required."
+    },
+    "grantRef": {
+      "type": "string",
+      "pattern": "^grant:proj:[a-z0-9][a-z0-9._-]*@[1-9][0-9]*$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Project-scoped grant reference authorizing reads of one artifact, pinned to a project revision, e.g. grant:proj:last-drop-world@1."
+    },
+    "contentHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
+      "description": "Immutable content hash: sha256 followed by 64 lowercase hex digits. The same hash always denotes the same bytes."
+    },
+    "frameRange": {
+      "type": "object",
+      "description": "Integer frame range [start, end): start included, end exclusive. Frames are end - start; the last displayed frame is end - 1.",
+      "required": ["start", "end", "endExclusive"],
+      "additionalProperties": false,
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 1 },
+        "endExclusive": { "const": true }
+      }
+    },
+    "speaker": {
+      "type": "object",
+      "description": "One resolved speaker identity from Chunk 0 or from the pinned project directory.",
+      "required": ["speakerId", "speakerRef"],
+      "additionalProperties": false,
+      "properties": {
+        "speakerId": { "$ref": "#/$defs/speakerId" },
+        "speakerRef": { "$ref": "#/$defs/pinnedRef" },
+        "voiceRef": { "$ref": "#/$defs/pinnedRef" }
+      }
+    },
+    "localOverride": {
+      "type": "object",
+      "description": "A short-local override of a pinned project default. It lives only inside this short and never mutates the pinned directory.",
+      "required": ["replaces", "with", "scope"],
+      "additionalProperties": false,
+      "properties": {
+        "replaces": { "$ref": "#/$defs/pinnedRef" },
+        "with": { "$ref": "#/$defs/pinnedRef" },
+        "scope": { "const": "this-short-only" }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "description": "Chunk 0: untimed setup. It resolves cast, voices, sets, lighting anchors and prop states before dialogue is locked. It has NO time range: frameRange and any duration field are forbidden, screen time is zero, and zero speech or captions from setup belong in the edit.",
+      "required": [
+        "setupId",
+        "chunkId",
+        "kind",
+        "timed",
+        "screenTimeFrames",
+        "speechInEditFrames",
+        "captionsInEdit",
+        "resolvedSpeakers",
+        "resolvedRefs",
+        "upstreamRefs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "setupId": { "$ref": "#/$defs/setupId" },
+        "chunkId": { "$ref": "#/$defs/chunkId" },
+        "kind": { "const": "setup" },
+        "timed": { "const": false },
+        "frameRange": {
+          "not": {},
+          "description": "FORBIDDEN on Chunk 0 setup. The always-false schema rejects any value: setup has no [start, end) range on the timeline."
+        },
+        "durationFrames": {
+          "not": {},
+          "description": "FORBIDDEN on Chunk 0 setup: setup takes no screen frames."
+        },
+        "durationSeconds": {
+          "not": {},
+          "description": "FORBIDDEN on Chunk 0 setup: setup takes no screen time."
+        },
+        "screenTimeFrames": { "const": 0 },
+        "speechInEditFrames": { "const": 0 },
+        "captionsInEdit": { "const": 0 },
+        "resolvedSpeakers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/speaker" },
+          "description": "Speakers resolved by Chunk 0. An empty array is valid for a silent cut with no attributed lines."
+        },
+        "resolvedRefs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pinnedRef" },
+          "description": "Sets, lighting anchors, props, camera and sound references resolved by Chunk 0, each pinned at a revision."
+        },
+        "localOverrides": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/localOverride" },
+          "description": "Short-local overrides declared during setup. Empty when the short takes no local override."
+        },
+        "upstreamRefs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/pinnedRef" },
+          "description": "Parent references setup was derived from, pinned at integer revisions."
+        }
+      },
+      "allOf": [
+        {
+          "description": "Chunk 0 must not carry a frameRange in any form.",
+          "not": { "required": ["frameRange"] }
+        }
+      ]
+    },
+    "pinnedDirectory": {
+      "type": "object",
+      "description": "The exact project directory revision this short pins. Speakers listed here are resolvable by every line in the bundle.",
+      "required": ["projectRef", "revision", "speakers"],
+      "additionalProperties": false,
+      "properties": {
+        "projectRef": { "$ref": "#/$defs/pinnedRef" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "speakers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/speaker" },
+          "description": "Speakers defined by the pinned directory revision. May be empty when the directory defines no speakers."
+        }
+      }
+    },
+    "beat": {
+      "type": "object",
+      "required": ["beatId", "frameRange", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "beatId": { "$ref": "#/$defs/beatId" },
+        "frameRange": { "$ref": "#/$defs/frameRange" },
+        "description": { "type": "string", "minLength": 1 }
+      }
+    },
+    "line": {
+      "type": "object",
+      "required": ["lineId", "speakerId", "frameRange", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "lineId": { "$ref": "#/$defs/lineId" },
+        "speakerId": { "$ref": "#/$defs/speakerId" },
+        "frameRange": { "$ref": "#/$defs/frameRange" },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "shot": {
+      "type": "object",
+      "required": ["shotId", "frameRange", "beats", "lines"],
+      "additionalProperties": false,
+      "properties": {
+        "shotId": { "$ref": "#/$defs/shotId" },
+        "frameRange": { "$ref": "#/$defs/frameRange" },
+        "cutIn": { "type": "string", "minLength": 1 },
+        "beats": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/beat" }
+        },
+        "lines": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/line" },
+          "description": "Attributed lines in this shot. Empty for silent performance; silence for a character never requires a line."
+        },
+        "audioCueRefs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pinnedRef" }
+        },
+        "subjectRefs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pinnedRef" }
+        }
+      }
+    },
+    "timedChunk": {
+      "type": "object",
+      "description": "One timed story chunk 1..N: a span of the timeline split at natural beats. A chunk is neither a shot nor a model call; model attempts are recorded on the Run.",
+      "required": ["chunkId", "index", "kind", "frameRange", "shots", "upstreamRefs"],
+      "additionalProperties": false,
+      "properties": {
+        "chunkId": { "$ref": "#/$defs/chunkId" },
+        "index": { "type": "integer", "minimum": 1 },
+        "kind": { "const": "timed" },
+        "frameRange": { "$ref": "#/$defs/frameRange" },
+        "shots": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/shot" },
+          "description": "Shots inside this chunk, in timeline order. One chunk may contain several shots, and chunk boundaries need not coincide with shot boundaries in general; the reference fixtures keep them aligned where beats split."
+        },
+        "entryState": {
+          "type": "object",
+          "description": "Required entry facts at the chunk boundary, keyed by subject reference.",
+          "additionalProperties": { "type": "string" }
+        },
+        "exitState": {
+          "type": "object",
+          "description": "Ending state returned by the chunk for reconciliation in story order, keyed by subject reference.",
+          "additionalProperties": { "type": "string" }
+        },
+        "upstreamRefs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/pinnedRef" },
+          "description": "Parent references this chunk was derived from (setup, pinned revisions), pinned at integer revisions."
+        }
+      }
+    },
+    "modelAttempt": {
+      "type": "object",
+      "description": "One model attempt recorded on the Run. Attempts are recorded separately from chunks: splitting or merging model calls never moves a chunk boundary, and a chunk boundary never implies a call boundary. An attempt may name the chunk it drafted for traceability only.",
+      "required": ["attemptId", "role", "modelRef", "outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "attemptId": { "$ref": "#/$defs/attemptId" },
+        "role": {
+          "enum": ["setup", "writer", "shot-plan", "repair", "review"],
+          "description": "Production role that made this attempt."
+        },
+        "modelRef": { "$ref": "#/$defs/pinnedRef" },
+        "chunkId": {
+          "$ref": "#/$defs/chunkId",
+          "description": "Optional traceability link to the chunk this attempt drafted. Presence does not make the chunk a model call."
+        },
+        "outcome": { "enum": ["completed", "failed", "repaired"] },
+        "upstreamRefs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pinnedRef" },
+          "description": "Pinned inputs this attempt consumed."
+        }
+      }
+    },
+    "runRecord": {
+      "type": "object",
+      "description": "The Run: one attempt at a specific short revision, with pinned inputs and every model attempt recorded separately from story chunk boundaries. A retry reuses the same pinned inputs; changed inputs produce a new short revision.",
+      "required": ["runId", "shortRef", "projectRef", "modelAttempts"],
+      "additionalProperties": false,
+      "properties": {
+        "runId": { "$ref": "#/$defs/runId" },
+        "shortRef": { "$ref": "#/$defs/pinnedRef" },
+        "projectRef": { "$ref": "#/$defs/pinnedRef" },
+        "modelAttempts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/modelAttempt" },
+          "description": "Model attempts and calls for this run, recorded separately. Zero attempts is structurally valid (for example a fully offline fixture run); chunk boundaries never derive from this list."
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "description": "One immutable artifact: content-addressed bytes described by hash, size, producing stage, a project-scoped grant reference, and upstream pinned revisions.",
+      "required": ["artifactId", "contentHash", "sizeBytes", "producingStage", "grantRef", "upstreamRefs"],
+      "additionalProperties": false,
+      "properties": {
+        "artifactId": { "$ref": "#/$defs/artifactId" },
+        "contentHash": { "$ref": "#/$defs/contentHash" },
+        "sizeBytes": { "type": "integer", "minimum": 1 },
+        "producingStage": {
+          "enum": ["setup", "writer", "shot-plan", "render", "sound", "mix", "encode", "handoff"]
+        },
+        "grantRef": { "$ref": "#/$defs/grantRef" },
+        "upstreamRefs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/pinnedRef" },
+          "description": "Pinned revisions this artifact was derived from."
+        }
+      }
+    },
+    "audioTrack": {
+      "type": "object",
+      "description": "Synchronized audio track requirement for the delivered cut. Silent characters are valid, but a missing audio track is not: non-speech foley and ambient sound satisfy this requirement.",
+      "required": ["present", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "present": { "const": true },
+        "kind": { "enum": ["synchronized-mix", "foley-ambient"] }
+      }
+    }
+  }
+}
