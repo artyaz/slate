@@ -3,10 +3,13 @@
 //! local content-addressed artifact store), offline only.
 
 use slate_domain::{
-    AttemptId, BeatId, ChunkId, ContentHash, Fps, FrameRange, ProjectId, Revision, RunId, ShortId,
-    ShortTimeline, StageId, TimedChunk,
+    ArtifactRef, AttemptId, BeatId, ChunkId, ContentHash, Fps, FrameRange, ProjectId, Revision,
+    RunId, ShortId, ShortTimeline, StageId, TimedChunk,
 };
-use slate_ports::{ArtifactStore, ReadAuthorization};
+use slate_ports::{
+    ArtifactGrant, ArtifactStore, ArtifactStoreError, PutArtifact, ReadAuthorization,
+    VerifiedArtifact,
+};
 use slate_storage::{
     sha256_hex, AssetPromotionStore, AssetSource, DirectoryAssetKind, DirectoryEntry,
     DirectoryError, LocalArtifactStore, LocalOverride, ProjectDirectoryStore, PromotionApproval,
@@ -798,4 +801,176 @@ async fn project_isolation_never_resolves_cross_project_entries() {
         .manifests
         .load_run_manifest(&proj_b, &run("run-1"))
         .is_err());
+}
+
+// --- pass-1 review regression tests ---
+
+/// Stager that records every candidate handed to it, then delegates
+/// to the real promotion store.
+struct CountingStager {
+    inner: StagerAdapter,
+    staged: Arc<Mutex<Vec<StagedProjectCandidate>>>,
+}
+
+impl CandidatePromotionStager for CountingStager {
+    fn stage_candidate(
+        &self,
+        candidate: &StagedProjectCandidate,
+    ) -> Result<String, ChunkZeroError> {
+        self.staged.lock().unwrap().push(candidate.clone());
+        self.inner.stage_candidate(candidate)
+    }
+}
+
+/// Artifact store whose bible persistence fails, either at `put` or
+/// at `verify` (delegating the other half to the real store).
+struct FailingArtifacts {
+    inner: Option<LocalArtifactStore>,
+    fail_verify: bool,
+}
+
+fn storage_failed(reason: &str) -> ArtifactStoreError {
+    ArtifactStoreError::StorageFailed {
+        reason: reason.to_string(),
+    }
+}
+
+#[allow(async_fn_in_trait)]
+impl ArtifactStore for FailingArtifacts {
+    async fn put(&self, put: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+        match &self.inner {
+            Some(inner) => inner.put(put).await,
+            None => Err(storage_failed("forced bible put failure")),
+        }
+    }
+
+    async fn verify(&self, artifact: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+        if self.fail_verify {
+            return Err(storage_failed("forced bible verify failure"));
+        }
+        match &self.inner {
+            Some(inner) => inner.verify(artifact).await,
+            None => Err(storage_failed("forced bible verify failure")),
+        }
+    }
+
+    async fn read(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<Vec<u8>, ArtifactStoreError> {
+        match &self.inner {
+            Some(inner) => inner.read(artifact, auth).await,
+            None => Err(storage_failed("forced bible read failure")),
+        }
+    }
+
+    async fn grant(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        match &self.inner {
+            Some(inner) => inner.grant(artifact, auth).await,
+            None => Err(storage_failed("forced bible grant failure")),
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_bible_persistence_stages_zero_candidates() {
+    for (tag, fail_verify) in [("put-fails", false), ("verify-fails", true)] {
+        let env = open_env(tag);
+        let proj = project("proj-1");
+        pin_basic(&env, &proj);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (mut cast, env_pass, prop_pass) = designers(calls);
+        cast.promote.insert("char:courier".to_string());
+        let directory = DirectoryAdapter {
+            store: env.directory.clone(),
+        };
+        let staged = Arc::new(Mutex::new(Vec::new()));
+        let stager = CountingStager {
+            inner: StagerAdapter {
+                store: env.promotions.clone(),
+            },
+            staged: staged.clone(),
+        };
+        let artifacts = if fail_verify {
+            FailingArtifacts {
+                inner: Some(env.artifacts.clone()),
+                fail_verify: true,
+            }
+        } else {
+            FailingArtifacts {
+                inner: None,
+                fail_verify: false,
+            }
+        };
+        let request = request_for(&proj, &short("short-1"), &run("run-1"), needs4());
+        let err = assemble_chunk_zero(
+            &request, &directory, &cast, &env_pass, &prop_pass, &stager, &artifacts,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, ChunkZeroError::ArtifactStore(_)),
+            "{tag}: {err:?}"
+        );
+        assert!(
+            staged.lock().unwrap().is_empty(),
+            "{tag}: bible persistence failed, so zero candidates may be staged"
+        );
+    }
+}
+
+#[tokio::test]
+async fn prop_pass_emitting_cast_entity_is_rejected_out_of_scope() {
+    let env = open_env("out-of-scope");
+    let proj = project("proj-1");
+    pin_basic(&env, &proj);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (cast, env_pass, mut prop_pass) = designers(calls);
+    prop_pass.extra = vec![DesignedEntity::new(
+        "char:stray",
+        EntityCategory::Cast,
+        "stray cast entity".to_string(),
+        hash_of(b"stray-cast-entity"),
+    )];
+    let directory = DirectoryAdapter {
+        store: env.directory.clone(),
+    };
+    let staged = Arc::new(Mutex::new(Vec::new()));
+    let stager = CountingStager {
+        inner: StagerAdapter {
+            store: env.promotions.clone(),
+        },
+        staged: staged.clone(),
+    };
+    let request = request_for(&proj, &short("short-1"), &run("run-1"), needs4());
+    let err = assemble_chunk_zero(
+        &request,
+        &directory,
+        &cast,
+        &env_pass,
+        &prop_pass,
+        &stager,
+        &env.artifacts,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ChunkZeroError::OutOfScopeEntity {
+                ref entity_id,
+                pass: DesignPassKind::Prop,
+                expected: EntityCategory::Prop,
+                actual: EntityCategory::Cast,
+            } if entity_id == "char:stray"
+        ),
+        "out-of-scope: {err:?}"
+    );
+    assert!(staged.lock().unwrap().is_empty());
+    assert_no_bible_blob(&env);
 }

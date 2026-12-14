@@ -117,6 +117,12 @@ pub enum ChunkZeroError {
         expected_project: ProjectId,
         actual_project: String,
     },
+    OutOfScopeEntity {
+        entity_id: String,
+        pass: DesignPassKind,
+        expected: EntityCategory,
+        actual: EntityCategory,
+    },
     BibleHashMismatch {
         expected: ContentHash,
         actual: ContentHash,
@@ -188,6 +194,18 @@ impl fmt::Display for ChunkZeroError {
                 "entity {} belongs to project {} not {expected_project}",
                 escaped(entity_id),
                 escaped(actual_project)
+            ),
+            Self::OutOfScopeEntity {
+                entity_id,
+                pass,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "entity {} returned by the {pass:?} design pass is out of scope (expected category {}, actual {})",
+                escaped(entity_id),
+                expected.as_str(),
+                actual.as_str()
             ),
             Self::BibleHashMismatch { expected, actual } => {
                 write!(f, "production bible hash mismatch: expected {expected}, actual {actual}")
@@ -783,21 +801,79 @@ fn scoped_input(
     }
 }
 
+fn push_length_prefixed(hasher: &mut Sha256, value: &str) {
+    hasher.update((value.len() as u64).to_be_bytes());
+    hasher.update(value.as_bytes());
+}
+
+/// Deterministic proposal id: a SHA-256 hex prefix over the
+/// length-prefixed `(project_id, run_id, entity_id)` fields. Length
+/// prefixing each field makes the encoding unambiguous, so distinct
+/// `(run_id, entity_id)` pairs containing `:` (for example
+/// `("a:b", "c")` and `("a", "b:c")`) can never collide the way raw
+/// `:` concatenation could.
+fn staged_proposal_id_for(project_id: &str, run_id: &str, entity_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    for field in [project_id, run_id, entity_id] {
+        push_length_prefixed(&mut hasher, field);
+    }
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("prop-c0-{hex}")
+}
+
 fn staged_proposal_id(request: &ChunkZeroRequest, entity_id: &str) -> String {
-    format!(
-        "{}:{}:{}:chunk-zero-promote",
+    staged_proposal_id_for(
+        request.project_id.as_str(),
         request.run_id.as_str(),
-        request.short_id.as_str(),
-        entity_id
+        entity_id,
     )
 }
 
+/// Validate one precomputed staging candidate before any candidate is
+/// staged, so a malformed later candidate cannot leave earlier ones
+/// staged behind it.
+fn validate_staged_candidate(candidate: &StagedProjectCandidate) -> Result<(), ChunkZeroError> {
+    for (field, value) in [
+        ("proposal_id", candidate.proposal_id.as_str()),
+        ("entity_id", candidate.entity_id.as_str()),
+    ] {
+        if value.trim().is_empty()
+            || value.trim() != value
+            || value.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(invalid(format!(
+                "staged candidate {field} is invalid: {value}"
+            )));
+        }
+    }
+    if candidate.title.trim().is_empty() || candidate.title.chars().any(|c| c.is_control()) {
+        return Err(invalid(format!(
+            "staged candidate {} has an invalid title",
+            candidate.entity_id
+        )));
+    }
+    if candidate.summary.chars().any(|c| c.is_control()) {
+        return Err(invalid(format!(
+            "staged candidate {} has an invalid summary",
+            candidate.entity_id
+        )));
+    }
+    Ok(())
+}
+
 /// Assemble Chunk 0: resolve pinned entities, run the three design
-/// passes independently, reconcile IDs, stage promotion candidates
-/// separately, and persist the production bible artifact.
+/// passes independently, reconcile IDs, persist the production bible
+/// artifact, and only then stage promotion candidates separately.
 ///
 /// No bible artifact is persisted when any validation fails (timed
 /// content, speech, captions, ID conflict, or unresolved entity).
+/// No promotion candidate is staged unless the bible artifact has
+/// been persisted and verified first: if `ArtifactStore::put` or
+/// `verify` fails, zero candidates are staged.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::result_large_err)]
 pub async fn assemble_chunk_zero<D, C, E, P, S, A>(
@@ -855,7 +931,8 @@ where
     ))?;
     let prop_out = prop_pass.design_prop(&scoped_input(request, EntityCategory::Prop, &pinned))?;
 
-    // 3. Fail closed on any timed content in any pass output.
+    // 3. Fail closed on any timed content in any pass output, and
+    // reject any entity returned outside its design pass scope.
     for (output, kind) in [
         (&cast_out, DesignPassKind::Cast),
         (&env_out, DesignPassKind::Environment),
@@ -865,6 +942,17 @@ where
         if let Some(declared) = output.pass {
             if declared != kind {
                 return Err(invalid("design pass output declared the wrong pass kind"));
+            }
+        }
+        let expected = kind.category();
+        for entity in &output.entities {
+            if entity.category != expected {
+                return Err(ChunkZeroError::OutOfScopeEntity {
+                    entity_id: entity.entity_id.clone(),
+                    pass: kind,
+                    expected,
+                    actual: entity.category,
+                });
             }
         }
     }
@@ -923,8 +1011,13 @@ where
         }
     }
 
-    // 6. Stage promotion candidates separately (never the directory).
+    // 6. Precompute the deterministic proposal ids and build every
+    // promotion candidate up front (never the directory), then
+    // validate all candidate inputs before any staging happens, so a
+    // malformed later candidate cannot leave earlier ones staged.
+    let mut candidates: Vec<StagedProjectCandidate> = Vec::new();
     let mut staged_candidate_ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_proposal_ids: BTreeSet<String> = BTreeSet::new();
     for entity in designed.values() {
         if !entity.promote_candidate
             || pinned.contains_key(&entity.entity_id)
@@ -932,8 +1025,15 @@ where
         {
             continue;
         }
-        let candidate = StagedProjectCandidate {
-            proposal_id: staged_proposal_id(request, &entity.entity_id),
+        let proposal_id = staged_proposal_id(request, &entity.entity_id);
+        if !seen_proposal_ids.insert(proposal_id.clone()) {
+            return Err(ChunkZeroError::EntityIdConflict {
+                entity_id: entity.entity_id.clone(),
+                reason: "duplicate deterministic staged proposal id".to_string(),
+            });
+        }
+        candidates.push(StagedProjectCandidate {
+            proposal_id: proposal_id.clone(),
             project_id: request.project_id.clone(),
             short_id: request.short_id.clone(),
             run_id: request.run_id.clone(),
@@ -944,14 +1044,11 @@ where
             content_hash: entity.content_hash.clone(),
             provenance_artifact_hash: entity.provenance_hash().clone(),
             expected_base_revision: None,
-        };
-        let proposal_id = stager.stage_candidate(&candidate)?;
-        if proposal_id.trim().is_empty() {
-            return Err(ChunkZeroError::Staging {
-                reason: "stager returned an empty proposal id".to_string(),
-            });
-        }
+        });
         staged_candidate_ids.insert(entity.entity_id.clone(), proposal_id);
+    }
+    for candidate in &candidates {
+        validate_staged_candidate(candidate)?;
     }
 
     // 7. Build the immutable bible anchored to untimed Chunk 0.
@@ -1003,7 +1100,9 @@ where
     bible.content_hash = bible.compute_hash()?;
     verify_ready_for_timed_work(&bible, &request.required_entities)?;
 
-    // 8. Persist and verify the content-addressed bible artifact.
+    // 8. Persist and verify the content-addressed bible artifact
+    // BEFORE staging any promotion candidate, so a failed `put` or
+    // `verify` leaves zero candidates staged.
     let bytes = bible.canonical_bytes();
     let artifact_ref = artifacts
         .put(PutArtifact {
@@ -1025,6 +1124,28 @@ where
     artifacts.verify(&artifact_ref).await?;
     bible.artifact_ref = Some(artifact_ref.clone());
 
+    // 9. Stage the prevalidated promotion candidates separately,
+    // now that the bible recording their deterministic proposal ids
+    // is persisted and verified. The stager must honour the
+    // precomputed proposal id it was handed, or the bible would
+    // point at a candidate that was never staged under that id.
+    for candidate in &candidates {
+        let proposal_id = stager.stage_candidate(candidate)?;
+        if proposal_id.trim().is_empty() {
+            return Err(ChunkZeroError::Staging {
+                reason: "stager returned an empty proposal id".to_string(),
+            });
+        }
+        if proposal_id != candidate.proposal_id {
+            return Err(ChunkZeroError::Staging {
+                reason: format!(
+                    "stager returned proposal id {proposal_id} for entity {}, expected the precomputed {}",
+                    candidate.entity_id, candidate.proposal_id
+                ),
+            });
+        }
+    }
+
     Ok(ChunkZeroAssemblyReport {
         bible,
         artifact_ref,
@@ -1032,4 +1153,22 @@ where
         designed_entity_ids: designed.keys().cloned().collect(),
         staged_candidate_ids,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::staged_proposal_id_for;
+
+    #[test]
+    fn staged_proposal_ids_do_not_collide_on_delimiter_splits() {
+        // Raw ":" concatenation would alias both pairs to "a:b:c".
+        let left = staged_proposal_id_for("proj-1", "a:b", "c");
+        let right = staged_proposal_id_for("proj-1", "a", "b:c");
+        assert_ne!(left, right);
+        assert!(left.starts_with("prop-c0-"));
+        assert!(right.starts_with("prop-c0-"));
+        // Deterministic: identical inputs reproduce identical ids.
+        assert_eq!(left, staged_proposal_id_for("proj-1", "a:b", "c"));
+        assert_eq!(right, staged_proposal_id_for("proj-1", "a", "b:c"));
+    }
 }
