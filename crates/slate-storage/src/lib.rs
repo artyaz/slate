@@ -6,12 +6,18 @@
 #![allow(clippy::result_large_err)]
 
 pub mod artifact_store;
+pub mod asset_promotion;
 pub mod project_directory;
 pub mod provenance;
 pub mod run_manifest;
 pub mod run_store;
 
 pub use artifact_store::LocalArtifactStore;
+pub use asset_promotion::{
+    AssetPromotionStore, CandidateStatus, IntoPromotionApproval, PromotionApproval, PromotionError,
+    PromotionPolicy, PromotionStatus, StagedAssetCandidate, StagedPromotionCandidate,
+    StagedPromotionStatus,
+};
 pub use project_directory::{
     AssetSource, DirectoryAssetKind, DirectoryEntry, DirectoryError, DirectoryQuery,
     ProjectDirectoryStore, UsagePermissions,
