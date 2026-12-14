@@ -185,6 +185,7 @@ only when both layers pass.
 ```sh
 python3 - <<'PY'
 import json, re, subprocess
+from pathlib import PurePosixPath
 from jsonschema import Draft202012Validator
 
 SHA40 = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -273,8 +274,41 @@ assert "WP-6" in semantic_errors(probe), semantic_errors(probe)
 # valid pairs. (Section 5 numbers the skill-field rule WR-6 and the
 # acceptanceStatus rule WR-5.) The WR-1 branch-tip equality check and the
 # WR-3 git-diff recomputation apply to real returns only, not examples.
-def _inside(path, allowed):
-    return any(path == a or (a.endswith("/") and path.startswith(a)) for a in allowed)
+def _inside(path, allowed_paths):
+    # Reject unnormalized or escaping paths before any containment check:
+    # line terminators, backslashes, a leading /, empty segments (//), or
+    # any "." / ".." component must never pass merely by prefix matching.
+    if not isinstance(path, str) or not path or not _single_line(path):
+        return False
+    if "\\" in path or path.startswith("/") or "//" in path:
+        return False
+    segments = path.split("/")
+    if any(segment in {".", ".."} for segment in segments):
+        return False
+    if any(part in {".", ".."} for part in PurePosixPath(path).parts):
+        return False
+    return any(path == a or (a.endswith("/") and path.startswith(a))
+               for a in allowed_paths)
+
+def _accepted_checks_ok(packet, evidence):
+    # WR-4 for an "accepted" return: EVERY checksRun entry must have
+    # exitCode 0 (including duplicates and extra checks beyond
+    # verificationChecks), and every required command must appear.
+    checks = evidence.get("checksRun") or []
+    if not checks:
+        return False
+    seen = set()
+    for check in checks:
+        if not (_single_line(check.get("command", ""))
+                and check.get("command", "").strip()):
+            return False
+        if type(check.get("exitCode")) is not int or check.get("exitCode") != 0:
+            return False
+        if not (_single_line(check.get("summary", ""))
+                and check.get("summary", "").strip()):
+            return False
+        seen.add(check["command"])
+    return all(cmd in seen for cmd in packet.get("verificationChecks") or [])
 
 for packet_name, evidence_name in (
     ("valid-implementation-packet", "valid-implementation-evidence"),
@@ -295,17 +329,10 @@ for packet_name, evidence_name in (
     assert files_changed, evidence_name
     assert all(_single_line(f) and _inside(f, packet["allowedPaths"])
                for f in files_changed), evidence_name
-    # WR-4: every checksRun entry is well formed, and every packet
-    # verificationCheck is accounted for with exitCode 0.
-    ran = {}
-    for check in evidence.get("checksRun", []):
-        assert (_single_line(check.get("command", ""))
-                and check.get("command", "").strip()), evidence_name
-        assert type(check.get("exitCode")) is int, evidence_name
-        assert (_single_line(check.get("summary", ""))
-                and check.get("summary", "").strip()), evidence_name
-        ran[check["command"]] = check.get("exitCode")
-    assert all(ran.get(cmd) == 0 for cmd in packet["verificationChecks"]), evidence_name
+    # WR-4: every checksRun entry is well formed and has exitCode 0
+    # (no failed duplicates or extra checks), and every packet
+    # verificationCheck appears in checksRun.
+    assert _accepted_checks_ok(packet, evidence), evidence_name
     # WR-5: acceptanceStatus is in the valid enum; these fixtures claim accepted.
     assert evidence.get("acceptanceStatus") in {"accepted", "changes-requested", "blocked"}, evidence_name
     assert evidence.get("acceptanceStatus") == "accepted", evidence_name
@@ -318,6 +345,34 @@ for packet_name, evidence_name in (
         assert evidence.get("evaluationCases"), evidence_name
     else:
         assert not any(k in evidence for k in ("skillPackagePath", "examples", "evaluationCases")), evidence_name
+# Path-traversal probe: prefix matching alone would accept the escaping
+# path; the hardened _inside must reject it before containment is checked.
+assert _inside("skills/creative-director/../../outside",
+               ["skills/creative-director/"]) is False
+assert _inside("skills/creative-director\\..\\..\\outside",
+               ["skills/creative-director/"]) is False
+assert _inside("/skills/creative-director/skill.json",
+               ["skills/creative-director/"]) is False
+assert _inside("skills//creative-director/skill.json",
+               ["skills/creative-director/"]) is False
+assert _inside("skills/./creative-director/skill.json",
+               ["skills/creative-director/"]) is False
+# WR-4 negative probes: an extra failed check, and a failed duplicate
+# followed by a passing duplicate, must both be rejected even though
+# every required verificationCheck otherwise appears with exitCode 0.
+probe_packet = json.load(open(f"{base}/valid-implementation-packet.json"))
+probe_evidence = json.load(open(f"{base}/valid-implementation-evidence.json"))
+probe_evidence["checksRun"].append(
+    {"command": "extra-check", "exitCode": 1, "summary": "Extra check failed."})
+assert not _accepted_checks_ok(probe_packet, probe_evidence)
+probe_evidence = json.load(open(f"{base}/valid-implementation-evidence.json"))
+first_command = probe_evidence["checksRun"][0]["command"]
+probe_evidence["checksRun"] = [
+    {"command": first_command, "exitCode": 1, "summary": "First run failed."},
+    {"command": first_command, "exitCode": 0, "summary": "Second run passed."},
+    *probe_evidence["checksRun"][1:],
+]
+assert not _accepted_checks_ok(probe_packet, probe_evidence)
 # Trailing-newline probe: \Z (not $) and the single-line guard reject it.
 assert not ISSUE.match("SLA-35\n") and not _single_line("SLA-35\n")
 assert "WP-2" in semantic_errors({**probe, "objective": probe["objective"], "issueRef": "SLA-35\n"})
