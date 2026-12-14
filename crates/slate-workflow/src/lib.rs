@@ -6,11 +6,13 @@
 
 #![deny(warnings)]
 
+pub mod policy_guard;
 pub mod shot_gate;
 
 use slate_domain::*;
 use slate_ports::*;
 
+pub use policy_guard::*;
 pub use shot_gate::*;
 
 #[derive(Debug)]
