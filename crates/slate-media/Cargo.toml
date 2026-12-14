@@ -10,7 +10,7 @@ description = "Offline fake media adapters and bounded process configuration for
 slate-domain.workspace = true
 slate-ports.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["process", "time", "fs", "io-util"] }
+tokio = { workspace = true, features = ["process", "time", "fs", "io-util", "sync"] }
 miniz_oxide = "0.9.1"
 
 [dev-dependencies]

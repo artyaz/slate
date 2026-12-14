@@ -301,7 +301,7 @@ fn crc32_ieee(data: &[u8]) -> u32 {
 /// `height * (1 + row_bytes)` scanline bytes with legal filter bytes,
 /// and a terminating `IEND` with no trailing bytes. Returns a reason
 /// on any mismatch.
-fn validate_png_bytes(
+pub(crate) fn validate_png_bytes(
     bytes: &[u8],
     expected_width: u32,
     expected_height: u32,
