@@ -23,7 +23,7 @@
       "id": "reject-generic-direction",
       "counterexample": "counterexample-reversal-and-generic",
       "expected": "reject",
-      "assertions": ["fails generic-direction", "distinctiveness-vs-generic-direction score is below 2", "specificity score is below 2"]
+      "assertions": ["fails generic-direction", "hard-fail rejection occurs before scored quality dimensions"]
     },
     {
       "id": "reject-cut-before-bloom",

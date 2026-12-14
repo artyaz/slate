@@ -67,7 +67,7 @@
         "frameCount": 360
       },
       "output": {
-        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "flower@1", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:relay-tone@1"],
+        "canonUsed": ["proj:last-drop-world@1", "set:workshop-chute@1", "camera:vertical-9x16@1", "motion-ltr@1", "chute@2", "basin@1", "bead@3", "sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1", "sound:relay-tone@1"],
         "fps": 24,
         "frameCount": 360,
         "shortDirection": {
