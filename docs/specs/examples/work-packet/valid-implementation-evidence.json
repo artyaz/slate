@@ -1,0 +1,22 @@
+{
+  "issueRef": "SLA-35",
+  "branch": "achmilenko58/sla-35-implement-run-store-port",
+  "headSha": "0123456789abcdef0123456789abcdef01234567",
+  "filesChanged": [
+    "crates/domain/src/run_store.rs",
+    "crates/domain/tests/run_store.rs"
+  ],
+  "checksRun": [
+    {
+      "command": "cargo test -p slate-domain run_store",
+      "exitCode": 0,
+      "summary": "All run_store tests passed, including stale-revision rejection."
+    },
+    {
+      "command": "cargo clippy -p slate-domain -- -D warnings",
+      "exitCode": 0,
+      "summary": "Clippy clean with warnings denied."
+    }
+  ],
+  "acceptanceStatus": "accepted"
+}
