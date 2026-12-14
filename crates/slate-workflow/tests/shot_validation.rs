@@ -9,6 +9,7 @@ use slate_workflow::{
     parse_shot_json, render_request_from_doc, validate_shot_json, SceneRenderer, ShotGateError,
     ValidatingShotRenderer,
 };
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -90,14 +91,32 @@ fn dummy_assets(count: usize) -> Vec<ArtifactRef> {
         .collect()
 }
 
+/// Authoritative pinned-ref to resolved-artifact mapping for a doc:
+/// each manifest `asset_ref` bound to its dummy resolved ref, in
+/// manifest order (the fixture resolver).
+fn authoritative_for_doc(doc: &ShotDocument) -> BTreeMap<String, ArtifactRef> {
+    doc.asset_manifest
+        .iter()
+        .cloned()
+        .zip(dummy_assets(doc.asset_manifest.len()))
+        .map(|(entry, resolved)| (entry.asset_ref, resolved))
+        .collect()
+}
+
+fn authoritative_for_raw(raw: &str) -> BTreeMap<String, ArtifactRef> {
+    let doc = parse_shot_json(raw).expect("fixture parses");
+    authoritative_for_doc(&doc)
+}
+
 fn make_request_for_doc(doc: &ShotDocument) -> RenderRequest {
+    let authoritative = authoritative_for_doc(doc);
     render_request_from_doc(
         doc,
         RequestKey::new("req-shot-validation-1".to_string()).expect("request key"),
         RunId::new("run-shot-validation".to_string()).expect("run id"),
         60,
         CancellationToken::new(),
-        dummy_assets(doc.asset_manifest.len()),
+        &authoritative,
     )
     .expect("request derives from doc")
 }
@@ -107,15 +126,18 @@ fn make_request_for_raw(raw: &str) -> RenderRequest {
     // stage, before any request matching, so the generic fallback
     // suffices when no request can be derived from the parsed doc.
     match parse_shot_json(raw) {
-        Ok(doc) => render_request_from_doc(
-            &doc,
-            RequestKey::new("req-shot-validation-1".to_string()).expect("request key"),
-            RunId::new("run-shot-validation".to_string()).expect("run id"),
-            60,
-            CancellationToken::new(),
-            dummy_assets(doc.asset_manifest.len()),
-        )
-        .unwrap_or_else(|_| make_request()),
+        Ok(doc) => {
+            let authoritative = authoritative_for_doc(&doc);
+            render_request_from_doc(
+                &doc,
+                RequestKey::new("req-shot-validation-1".to_string()).expect("request key"),
+                RunId::new("run-shot-validation".to_string()).expect("run id"),
+                60,
+                CancellationToken::new(),
+                &authoritative,
+            )
+            .unwrap_or_else(|_| make_request())
+        }
         Err(_) => make_request(),
     }
 }
@@ -133,8 +155,16 @@ async fn expect_gate_rejection(
     permitted: &[String],
 ) -> ShotDiagnostic {
     let before = gate.inner().calls.load(Ordering::SeqCst);
+    // Fixture resolver: bind each permitted pinned ref to a dummy resolved
+    // ref. Rejection tests fail in validation before request matching, so
+    // only the permitted keys matter here.
+    let authoritative: BTreeMap<String, ArtifactRef> = permitted
+        .iter()
+        .cloned()
+        .zip(dummy_assets(permitted.len()))
+        .collect();
     let err = gate
-        .validate_and_render(raw, project_ref, permitted, make_request_for_raw(raw))
+        .validate_and_render(raw, project_ref, &authoritative, make_request_for_raw(raw))
         .await
         .expect_err("invalid shot must be rejected before rendering");
     let diagnostic = match err {
@@ -183,8 +213,14 @@ async fn valid_benchmark_shots_pass_and_render_once_each() {
         let counter = CountingRenderer::default();
         let calls = Arc::clone(&counter.calls);
         let gate = ValidatingShotRenderer::new(counter);
+        let authoritative = authoritative_for_raw(&raw);
         let manifest = gate
-            .validate_and_render(&raw, PROJECT_REF, &permitted, make_request_for_raw(&raw))
+            .validate_and_render(
+                &raw,
+                PROJECT_REF,
+                &authoritative,
+                make_request_for_raw(&raw),
+            )
             .await
             .expect("valid shot must reach the renderer");
         assert_eq!(manifest.renderer_version, "counting-mock");
@@ -416,7 +452,7 @@ async fn malformed_shots_fail_before_renderer_with_exact_fields() {
 #[tokio::test]
 async fn bad_transform_and_keyframe_domains_fail_before_renderer() {
     let raw = fixture("valid-shot-02-descent-contact.json");
-    let permitted = permitted_for(&raw);
+    let authoritative = authoritative_for_raw(&raw);
     let gate = ValidatingShotRenderer::new(CountingRenderer::default());
     let bead = {
         let doc = parse_shot_json(&raw).expect("valid shot parses");
@@ -430,7 +466,7 @@ async fn bad_transform_and_keyframe_domains_fail_before_renderer() {
     let mut doc = parse_shot_json(&raw).expect("valid shot parses");
     doc.nodes[bead].transform.scale = [0.0, 1.0, 1.0];
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, make_request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, make_request())
         .await
         .expect_err("zero scale must be rejected");
     match err {
@@ -458,7 +494,7 @@ async fn bad_transform_and_keyframe_domains_fail_before_renderer() {
         }],
     });
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, make_request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, make_request())
         .await
         .expect_err("zero scale keyframe must be rejected");
     match err {
@@ -475,7 +511,7 @@ async fn bad_transform_and_keyframe_domains_fail_before_renderer() {
     let mut doc = parse_shot_json(&raw).expect("valid shot parses");
     doc.channels[0].keyframes.reverse();
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, make_request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, make_request())
         .await
         .expect_err("reversed keyframes must be rejected");
     match err {
@@ -506,7 +542,7 @@ async fn bad_transform_and_keyframe_domains_fail_before_renderer() {
         ],
     });
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, make_request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, make_request())
         .await
         .expect_err("linear segmentLit must be rejected");
     match err {
@@ -526,6 +562,7 @@ async fn bad_transform_and_keyframe_domains_fail_before_renderer() {
 async fn mismatched_render_request_is_rejected_before_renderer() {
     let raw = fixture("valid-shot-01-opening.json");
     let permitted = permitted_for(&raw);
+    let authoritative = authoritative_for_raw(&raw);
     let doc = validate_shot_json(
         &raw,
         PROJECT_REF,
@@ -536,9 +573,14 @@ async fn mismatched_render_request_is_rejected_before_renderer() {
     let gate = ValidatingShotRenderer::new(CountingRenderer::default());
 
     // A request derived from the doc renders exactly once.
-    gate.validate_doc_and_render(&doc, PROJECT_REF, &permitted, make_request_for_doc(&doc))
-        .await
-        .expect("derived request must reach the renderer");
+    gate.validate_doc_and_render(
+        &doc,
+        PROJECT_REF,
+        &authoritative,
+        make_request_for_doc(&doc),
+    )
+    .await
+    .expect("derived request must reach the renderer");
     assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 1);
 
     let mutations: Vec<(&str, RequestMutation)> = vec![
@@ -596,7 +638,7 @@ async fn mismatched_render_request_is_rejected_before_renderer() {
         let mut request = make_request_for_doc(&doc);
         mutate(&mut request);
         let err = mismatch_gate
-            .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request)
+            .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request)
             .await
             .expect_err("mismatched request must be rejected");
         match err {
@@ -616,7 +658,7 @@ async fn mismatched_render_request_is_rejected_before_renderer() {
 #[tokio::test]
 async fn overflow_and_out_of_bounds_mutations_fail_before_renderer() {
     let raw = fixture("valid-shot-01-opening.json");
-    let permitted = permitted_for(&raw);
+    let authoritative = authoritative_for_raw(&raw);
     let base = parse_shot_json(&raw).expect("valid shot parses");
     let gate = ValidatingShotRenderer::new(CountingRenderer::default());
     let request = || make_request_for_doc(&base);
@@ -628,7 +670,7 @@ async fn overflow_and_out_of_bounds_mutations_fail_before_renderer() {
         end_frame: i64::MAX,
     };
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request())
         .await
         .expect_err("extreme interval must be rejected");
     match err {
@@ -645,7 +687,7 @@ async fn overflow_and_out_of_bounds_mutations_fail_before_renderer() {
     let mut doc = base.clone();
     doc.lights[0].location = [1001.0, 0.0, 0.0];
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request())
         .await
         .expect_err("light location out of range must be rejected");
     match err {
@@ -664,7 +706,7 @@ async fn overflow_and_out_of_bounds_mutations_fail_before_renderer() {
     doc.lights[0].kind_name = "sun".to_string();
     doc.lights[0].rotation_euler_deg = Some([0.0, 0.0, 361.0]);
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request())
         .await
         .expect_err("sun rotation out of range must be rejected");
     match err {
@@ -681,7 +723,7 @@ async fn overflow_and_out_of_bounds_mutations_fail_before_renderer() {
     let mut doc = base.clone();
     doc.camera.target = Some([f64::NAN, 0.0, 1.0]);
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request())
         .await
         .expect_err("NaN camera target must be rejected");
     match err {
@@ -696,7 +738,7 @@ async fn overflow_and_out_of_bounds_mutations_fail_before_renderer() {
     doc.camera.target = None;
     doc.camera.rotation_euler_deg = Some([0.0, f64::INFINITY, 0.0]);
     let err = gate
-        .validate_doc_and_render(&doc, PROJECT_REF, &permitted, request())
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request())
         .await
         .expect_err("infinite camera rotation must be rejected");
     match err {
@@ -786,4 +828,163 @@ async fn oversized_and_deep_json_fail_before_renderer() {
         "{diagnostic}"
     );
     assert_eq!(string_gate.inner().calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn substituted_artifact_ref_for_bead_is_rejected_before_renderer() {
+    let raw = fixture("valid-shot-01-opening.json");
+    let doc = validate_shot_json(
+        &raw,
+        PROJECT_REF,
+        &permitted_for(&raw),
+        &ShotValidationLimits::default(),
+    )
+    .expect("benchmark shot must validate");
+    let authoritative = authoritative_for_doc(&doc);
+    let bead_position = doc
+        .asset_manifest
+        .iter()
+        .position(|entry| entry.asset_ref == "bead@3")
+        .expect("bead@3 declared");
+    let bead_object = doc
+        .nodes
+        .iter()
+        .position(|node| node.node_id == "node:bead")
+        .expect("bead node");
+    let substituted = ArtifactRef {
+        hash: ContentHash::new("f".repeat(64)).expect("hash"),
+        size_bytes: 999,
+        media_type: "application/octet-stream".to_string(),
+        producing_stage: StageId::new("attacker".to_string()).expect("stage"),
+    };
+    assert_ne!(substituted, authoritative["bead@3"]);
+
+    // Same length, different ArtifactRef at the bead position: rejected.
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    let mut request = make_request_for_doc(&doc);
+    request.assets[bead_position] = substituted.clone();
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request)
+        .await
+        .expect_err("substituted bead ref must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => assert_diagnostic(
+            &d,
+            "shot:1",
+            &format!("renderRequest.assets[{bead_position}]"),
+            ShotErrorCode::SchemaInvalid,
+        ),
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+    assert_eq!(
+        gate.inner().calls.load(Ordering::SeqCst),
+        0,
+        "renderer_calls must stay 0 for a substituted asset ref"
+    );
+
+    // Correct request.assets but a substituted scene-object ref: rejected.
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    let mut request = make_request_for_doc(&doc);
+    request.scene.objects[bead_object].asset_ref = Some(substituted);
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, request)
+        .await
+        .expect_err("substituted bead object ref must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => assert_diagnostic(
+            &d,
+            "shot:1",
+            &format!("renderRequest.scene.objects[{bead_object}].assetRef"),
+            ShotErrorCode::SchemaInvalid,
+        ),
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 0);
+
+    // The authoritative map itself: a missing bead entry cannot build a
+    // request, and the exact map renders once.
+    let mut incomplete = authoritative.clone();
+    incomplete.remove("bead@3");
+    assert!(
+        render_request_from_doc(
+            &doc,
+            RequestKey::new("req-shot-validation-1".to_string()).expect("request key"),
+            RunId::new("run-shot-validation".to_string()).expect("run id"),
+            60,
+            CancellationToken::new(),
+            &incomplete,
+        )
+        .is_err(),
+        "missing authoritative bead ref must not build a request"
+    );
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    gate.validate_doc_and_render(
+        &doc,
+        PROJECT_REF,
+        &authoritative,
+        make_request_for_doc(&doc),
+    )
+    .await
+    .expect("exact authoritative refs must reach the renderer");
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn validated_animation_channels_are_preserved_in_prop_states() {
+    let raw = fixture("valid-shot-01-opening.json");
+    let doc = validate_shot_json(
+        &raw,
+        PROJECT_REF,
+        &permitted_for(&raw),
+        &ShotValidationLimits::default(),
+    )
+    .expect("benchmark shot must validate");
+    assert!(
+        !doc.channels.is_empty(),
+        "fixture carries validated animation channels"
+    );
+    let authoritative = authoritative_for_doc(&doc);
+    let request = make_request_for_doc(&doc);
+    assert_eq!(
+        request.scene.prop_states.len(),
+        doc.channels.len(),
+        "every validated channel must survive into prop_states"
+    );
+    assert!(
+        request
+            .scene
+            .prop_states
+            .iter()
+            .any(|(key, _)| key == "node:bead:location"),
+        "bead location channel preserved: {:?}",
+        request.scene.prop_states
+    );
+    assert!(
+        request
+            .scene
+            .prop_states
+            .iter()
+            .any(|(key, _)| key == "node:flower-hub:petalOpeningAngleDeg"),
+        "petal channel preserved: {:?}",
+        request.scene.prop_states
+    );
+
+    // Tampered or dropped prop_states are rejected before rendering.
+    let gate = ValidatingShotRenderer::new(CountingRenderer::default());
+    let mut tampered = make_request_for_doc(&doc);
+    tampered.scene.prop_states.clear();
+    let err = gate
+        .validate_doc_and_render(&doc, PROJECT_REF, &authoritative, tampered)
+        .await
+        .expect_err("dropped animation channels must be rejected");
+    match err {
+        ShotGateError::Diagnostic(d) => assert_diagnostic(
+            &d,
+            "shot:1",
+            "renderRequest.scene.propStates",
+            ShotErrorCode::SchemaInvalid,
+        ),
+        other => panic!("expected diagnostic, got {other:?}"),
+    }
+    assert_eq!(gate.inner().calls.load(Ordering::SeqCst), 0);
 }

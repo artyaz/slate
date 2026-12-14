@@ -448,8 +448,7 @@ impl KeyframeValue {
     pub fn as_scalar(&self) -> Option<f64> {
         match self {
             Self::Scalar(value) => Some(*value),
-            Self::Vec(values) if values.len() == 1 => Some(values[0]),
-            _ => None,
+            Self::Vec(_) => None,
         }
     }
 }
@@ -1231,13 +1230,9 @@ pub fn validate_shot(
         }
     }
     for (c, channel) in doc.channels.iter().enumerate() {
-        for pair in channel.keyframes.windows(2) {
+        for (i, pair) in channel.keyframes.windows(2).enumerate() {
             if pair[1].frame <= pair[0].frame {
-                let at = channel
-                    .keyframes
-                    .iter()
-                    .position(|k| k.frame == pair[1].frame)
-                    .unwrap_or(0);
+                let at = i + 1;
                 return Err(diag(
                     doc,
                     format!("animation[{c}].keyframes[{at}].frame"),
@@ -1988,6 +1983,75 @@ mod tests {
             .expect_err("mutated doc must be rejected");
         assert_eq!(err.field, field, "{err}");
         assert_eq!(err.code, code, "{err}");
+    }
+
+    #[test]
+    fn scalar_keyframe_rejects_one_element_array() {
+        // A 1-element JSON array is never a scalar, even when its sole
+        // element would be in domain as a bare number.
+        assert_eq!(KeyframeValue::Vec(vec![1.0]).as_scalar(), None);
+        assert_eq!(KeyframeValue::Scalar(1.0).as_scalar(), Some(1.0));
+
+        let mut doc = valid_doc();
+        doc.channels.push(KeyframeChannel {
+            node_id: "node:bead".to_string(),
+            property: AnimProperty::SegmentLit,
+            interpolation_name: "constant".to_string(),
+            interpolation: Interpolation::Constant,
+            keyframes: vec![Keyframe {
+                frame: 0,
+                value: KeyframeValue::Vec(vec![1.0]),
+                handle_in: None,
+                handle_out: None,
+            }],
+        });
+        expect(
+            &doc,
+            "animation[0].keyframes[0].value",
+            ShotErrorCode::InvalidKeyframeValue,
+        );
+
+        let mut doc = valid_doc();
+        doc.channels.push(KeyframeChannel {
+            node_id: "node:bead".to_string(),
+            property: AnimProperty::PetalOpeningAngleDeg,
+            interpolation_name: "constant".to_string(),
+            interpolation: Interpolation::Constant,
+            keyframes: vec![Keyframe {
+                frame: 0,
+                value: KeyframeValue::Vec(vec![10.0]),
+                handle_in: None,
+                handle_out: None,
+            }],
+        });
+        expect(
+            &doc,
+            "animation[0].keyframes[0].value",
+            ShotErrorCode::InvalidKeyframeValue,
+        );
+    }
+
+    #[test]
+    fn duplicate_keyframe_reports_second_index() {
+        let mut doc = valid_doc();
+        let keyframe = |frame: i64| Keyframe {
+            frame,
+            value: KeyframeValue::Vec(vec![0.0, 0.0, 0.0]),
+            handle_in: None,
+            handle_out: None,
+        };
+        doc.channels.push(KeyframeChannel {
+            node_id: "node:bead".to_string(),
+            property: AnimProperty::Location,
+            interpolation_name: "constant".to_string(),
+            interpolation: Interpolation::Constant,
+            keyframes: vec![keyframe(1), keyframe(2), keyframe(2)],
+        });
+        expect(
+            &doc,
+            "animation[0].keyframes[2].frame",
+            ShotErrorCode::NonMonotonicKeyframe,
+        );
     }
 
     #[test]

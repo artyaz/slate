@@ -15,7 +15,7 @@ use slate_ports::{
     CameraSpec, FrameManifest, RenderDiagnostic, RenderRequest, Renderer, SceneObject,
     ValidatedScene,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 /// Field names that can never appear in a shot document (§8 of the shot
@@ -128,22 +128,25 @@ impl<R: SceneRenderer> ValidatingShotRenderer<R> {
 
     /// Validate raw shot JSON, then — only if it passes — render.
     /// `expected_project_ref` when non-empty pins the owning project;
-    /// `permitted_assets` when non-empty is the project's permitted asset
-    /// manifest (empty means: the shot's own manifest is authoritative).
+    /// `authoritative_assets` maps each pinned `asset_ref` string in the
+    /// project manifest to its exact resolved [`ArtifactRef`]. Its keys are
+    /// the permitted asset set for domain validation; its values bind
+    /// every asset in the request (no positional substitution).
     pub async fn validate_and_render(
         &self,
         shot_json: &str,
         expected_project_ref: &str,
-        permitted_assets: &[String],
+        authoritative_assets: &BTreeMap<String, ArtifactRef>,
         request: RenderRequest,
     ) -> Result<FrameManifest, ShotGateError> {
+        let permitted_assets: Vec<String> = authoritative_assets.keys().cloned().collect();
         let doc = validate_shot_json(
             shot_json,
             expected_project_ref,
-            permitted_assets,
+            &permitted_assets,
             &self.limits,
         )?;
-        self.validate_doc_and_render(&doc, expected_project_ref, permitted_assets, request)
+        self.validate_doc_and_render(&doc, expected_project_ref, authoritative_assets, request)
             .await
     }
 
@@ -152,13 +155,15 @@ impl<R: SceneRenderer> ValidatingShotRenderer<R> {
         &self,
         doc: &ShotDocument,
         expected_project_ref: &str,
-        permitted_assets: &[String],
+        authoritative_assets: &BTreeMap<String, ArtifactRef>,
         request: RenderRequest,
     ) -> Result<FrameManifest, ShotGateError> {
-        validate_shot(doc, expected_project_ref, permitted_assets, &self.limits)?;
+        let permitted_assets: Vec<String> = authoritative_assets.keys().cloned().collect();
+        validate_shot(doc, expected_project_ref, &permitted_assets, &self.limits)?;
         // Never forward a caller-supplied request blindly: every
-        // render-affecting field must match the validated document.
-        validate_render_request_matches_doc(doc, &request)?;
+        // render-affecting field must match the validated document and
+        // the authoritative asset mapping.
+        validate_render_request_matches_doc(doc, &request, authoritative_assets)?;
         Ok(self.inner.render_scene(request).await?)
     }
 }
@@ -166,16 +171,18 @@ impl<R: SceneRenderer> ValidatingShotRenderer<R> {
 /// Build the render-affecting part of a [`RenderRequest`] directly from a
 /// validated [`ShotDocument`], so callers never hand-assemble scene, camera,
 /// frame, fps, resolution, or asset fields that could drift from the shot.
-/// `assets` are the resolved artifact refs in `asset_manifest` order (one
-/// per manifest entry); `request_key`, `run_id`, `timeout_secs`, and
-/// `cancellation` are the envelope the document does not carry.
+/// `authoritative_assets` maps each pinned `asset_ref` string in the shot
+/// manifest to its exact resolved [`ArtifactRef`]; the request assets are
+/// built from that mapping in manifest order (never by position alone).
+/// `request_key`, `run_id`, `timeout_secs`, and `cancellation` are the
+/// envelope the document does not carry.
 pub fn render_request_from_doc(
     doc: &ShotDocument,
     request_key: RequestKey,
     run_id: RunId,
     timeout_secs: u64,
     cancellation: CancellationToken,
-    assets: Vec<ArtifactRef>,
+    authoritative_assets: &BTreeMap<String, ArtifactRef>,
 ) -> Result<RenderRequest, ShotDiagnostic> {
     let mismatch = |field: &str, message: String| {
         ShotDiagnostic::new(
@@ -240,31 +247,28 @@ pub fn render_request_from_doc(
             ),
         )
     })?;
-    if assets.len() != doc.asset_manifest.len() {
-        return Err(mismatch(
-            "renderRequest.assets",
-            format!(
-                "render request carries {} assets but the shot manifest declares {}",
-                assets.len(),
-                doc.asset_manifest.len()
-            ),
-        ));
-    }
+    let assets = authoritative_assets_in_manifest_order(doc, authoritative_assets)
+        .map_err(|e| mismatch(&e.field, e.message.clone()))?;
     let mut objects = Vec::with_capacity(doc.nodes.len());
     for (i, node) in doc.nodes.iter().enumerate() {
         let asset_ref = match &node.asset_ref {
             Some(want) => {
-                let position = doc
+                if !doc
                     .asset_manifest
                     .iter()
-                    .position(|entry| &entry.asset_ref == want)
-                    .ok_or_else(|| {
-                        mismatch(
-                            &format!("nodes[{i}].assetRef"),
-                            format!("asset {want} is not declared in the shot manifest"),
-                        )
-                    })?;
-                Some(assets[position].clone())
+                    .any(|entry| &entry.asset_ref == want)
+                {
+                    return Err(mismatch(
+                        &format!("nodes[{i}].assetRef"),
+                        format!("asset {want} is not declared in the shot manifest"),
+                    ));
+                }
+                Some(authoritative_assets.get(want).cloned().ok_or_else(|| {
+                    mismatch(
+                        &format!("nodes[{i}].assetRef"),
+                        format!("asset {want} has no authoritative resolved artifact ref"),
+                    )
+                })?)
             }
             None => None,
         };
@@ -287,7 +291,7 @@ pub fn render_request_from_doc(
                 .first()
                 .map(|light| light.light_id.clone())
                 .unwrap_or_default(),
-            prop_states: Vec::new(),
+            prop_states: prop_states_from_doc(doc),
         },
         assets,
         camera: CameraSpec {
@@ -312,6 +316,7 @@ pub fn render_request_from_doc(
 pub fn validate_render_request_matches_doc(
     doc: &ShotDocument,
     request: &RenderRequest,
+    authoritative_assets: &BTreeMap<String, ArtifactRef>,
 ) -> Result<(), ShotDiagnostic> {
     let mismatch = |field: &str, message: String| {
         ShotDiagnostic::new(
@@ -387,6 +392,21 @@ pub fn validate_render_request_matches_doc(
             ),
         ));
     }
+    // Bind each declared asset ref to its authoritative resolved ref:
+    // same length is not enough, every position must match exactly.
+    let want_assets = authoritative_assets_in_manifest_order(doc, authoritative_assets)
+        .map_err(|e| mismatch(&e.field, e.message.clone()))?;
+    for (i, (got, want)) in request.assets.iter().zip(want_assets.iter()).enumerate() {
+        if got != want {
+            let declared = &doc.asset_manifest[i].asset_ref;
+            return Err(mismatch(
+                &format!("renderRequest.assets[{i}]"),
+                format!(
+                    "asset {declared} resolved ref does not match the authoritative artifact ref for that pinned ref"
+                ),
+            ));
+        }
+    }
     let want_anchor = doc
         .lights
         .first()
@@ -416,12 +436,13 @@ pub fn validate_render_request_matches_doc(
             ),
         ));
     }
-    if !request.scene.prop_states.is_empty() {
+    let want_prop_states = prop_states_from_doc(doc);
+    if request.scene.prop_states != want_prop_states {
         return Err(mismatch(
             "renderRequest.scene.propStates",
             format!(
-                "prop_states {:?} have no counterpart in the validated shot document",
-                request.scene.prop_states
+                "prop_states {:?} do not match the validated animation channels {:?}",
+                request.scene.prop_states, want_prop_states
             ),
         ));
     }
@@ -453,17 +474,23 @@ pub fn validate_render_request_matches_doc(
         }
         let want_asset = match &node.asset_ref {
             Some(want) => {
-                let Some(position) = doc
+                if !doc
                     .asset_manifest
                     .iter()
-                    .position(|entry| &entry.asset_ref == want)
-                else {
+                    .any(|entry| &entry.asset_ref == want)
+                {
                     return Err(mismatch(
                         &format!("nodes[{i}].assetRef"),
                         format!("asset {want} is not declared in the shot manifest"),
                     ));
+                }
+                let Some(authoritative) = authoritative_assets.get(want) else {
+                    return Err(mismatch(
+                        &format!("{base}.assetRef"),
+                        format!("asset {want} has no authoritative resolved artifact ref"),
+                    ));
                 };
-                Some(request.assets[position].clone())
+                Some(authoritative.clone())
             }
             None => None,
         };
@@ -546,6 +573,100 @@ pub fn validate_render_request_matches_doc(
         ));
     }
     Ok(())
+}
+
+/// Resolve every declared manifest entry through the authoritative
+/// mapping, in manifest order. Fails on a missing entry, a duplicate
+/// declaration, or an authoritative entry the shot does not declare, so
+/// a substituted ref at the same position can never pass by length alone.
+fn authoritative_assets_in_manifest_order(
+    doc: &ShotDocument,
+    authoritative_assets: &BTreeMap<String, ArtifactRef>,
+) -> Result<Vec<ArtifactRef>, ShotDiagnostic> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut assets = Vec::with_capacity(doc.asset_manifest.len());
+    for (i, entry) in doc.asset_manifest.iter().enumerate() {
+        if !seen.insert(entry.asset_ref.as_str()) {
+            return Err(ShotDiagnostic::new(
+                doc.shot_id.clone(),
+                format!("assetManifest[{i}].ref"),
+                ShotErrorCode::SchemaInvalid,
+                format!(
+                    "asset {} is declared twice in the shot manifest",
+                    entry.asset_ref
+                ),
+                "declare each pinned asset ref once in assetManifest",
+            ));
+        }
+        let Some(resolved) = authoritative_assets.get(&entry.asset_ref) else {
+            return Err(ShotDiagnostic::new(
+                doc.shot_id.clone(),
+                format!("renderRequest.assets[{i}]"),
+                ShotErrorCode::SchemaInvalid,
+                format!(
+                    "asset {} has no authoritative resolved artifact ref",
+                    entry.asset_ref
+                ),
+                "resolve every pinned asset ref through the authoritative mapping before rendering",
+            ));
+        };
+        assets.push(resolved.clone());
+    }
+    if let Some(extra) = authoritative_assets
+        .keys()
+        .find(|key| !seen.contains(key.as_str()))
+    {
+        return Err(ShotDiagnostic::new(
+            doc.shot_id.clone(),
+            "renderRequest.assets",
+            ShotErrorCode::SchemaInvalid,
+            format!("authoritative asset {extra} is not declared in the shot manifest"),
+            "provide authoritative refs for exactly the pinned assets the shot declares",
+        ));
+    }
+    Ok(assets)
+}
+
+fn format_keyframe_value(value: &KeyframeValue) -> String {
+    match value {
+        KeyframeValue::Scalar(v) => format!("{v}"),
+        KeyframeValue::Vec(values) => {
+            let parts: Vec<String> = values.iter().map(|v| format!("{v}")).collect();
+            format!("[{}]", parts.join(","))
+        }
+    }
+}
+
+/// Canonical deterministic summary of the validated animation channels
+/// for [`ValidatedScene::prop_states`]: one `(target:property, state)`
+/// entry per channel, sorted by target node and property, where the state
+/// is `interpolation|frame=value|frame=value|in=value|out=value...`.
+/// Nothing validated is silently dropped.
+pub fn prop_states_from_doc(doc: &ShotDocument) -> Vec<(String, String)> {
+    let mut states: Vec<(String, String)> = doc
+        .channels
+        .iter()
+        .map(|channel| {
+            let key = format!("{}:{}", channel.node_id, channel.property.as_str());
+            let mut summary = channel.interpolation.as_str().to_string();
+            for keyframe in &channel.keyframes {
+                summary.push_str(&format!(
+                    "|{}={}",
+                    keyframe.frame,
+                    format_keyframe_value(&keyframe.value)
+                ));
+                if let Some(handle) = &keyframe.handle_in {
+                    summary.push_str(&format!("|in={}", format_keyframe_value(handle)));
+                }
+                if let Some(handle) = &keyframe.handle_out {
+                    summary.push_str(&format!("|out={}", format_keyframe_value(handle)));
+                }
+            }
+            (key, summary)
+        })
+        .collect();
+    states.sort();
+    states
 }
 
 fn vec3_f32(values: [f64; 3]) -> [f32; 3] {
