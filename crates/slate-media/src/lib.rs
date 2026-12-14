@@ -17,9 +17,10 @@ pub use audio_mixer::{
     db_to_linear, decode_pcm16_wav, encode_pcm16_wav, frame_to_sample, AudioCuePlacement,
     DecodedWav, LayeredMixRequest, LayeredMixResult, MixMetrics, MixerConfig, PcmSoundMixer,
     SoundMixer, TrackKind, DEFAULT_AMBIENCE_DUCK_DB, DEFAULT_ATTACK_MS, DEFAULT_CEILING_DBFS,
-    DEFAULT_MAX_CLIP_BYTES, DEFAULT_MAX_MIX_INPUT_BYTES, DEFAULT_MUSIC_DUCK_DB,
-    DEFAULT_OUTPUT_CHANNELS, DEFAULT_RELEASE_MS, DEFAULT_SAMPLE_RATE_HZ, DEFAULT_SFX_DUCK_DB,
-    MIX_STAGE,
+    DEFAULT_MAX_CLIP_BYTES, DEFAULT_MAX_CUES, DEFAULT_MAX_MIX_INPUT_BYTES,
+    DEFAULT_MAX_RESAMPLED_SAMPLES, DEFAULT_MUSIC_DUCK_DB, DEFAULT_OUTPUT_CHANNELS,
+    DEFAULT_RELEASE_MS, DEFAULT_SAMPLE_RATE_HZ, DEFAULT_SFX_DUCK_DB, MAX_RESAMPLED_SECONDS,
+    MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ, MIX_STAGE,
 };
 pub use export_verifier::{
     build_decode_args, probe_and_verify_file, verify_probed_export, ExpectedExportSpec,

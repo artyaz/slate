@@ -39,6 +39,22 @@ pub const DEFAULT_OUTPUT_CHANNELS: u16 = 2;
 pub const DEFAULT_MAX_CLIP_BYTES: u64 = 128 * 1024 * 1024;
 /// Default ceiling on the aggregate declared clip size (512 MiB).
 pub const DEFAULT_MAX_MIX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+/// Lowest accepted source/output sample rate in Hz. Rates below this
+/// (a crafted 1 Hz WAV would otherwise resample to an enormous
+/// allocation) or above the ceiling are rejected before resampling.
+pub const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
+/// Highest accepted source/output sample rate in Hz.
+pub const MAX_SAMPLE_RATE_HZ: u32 = 192_000;
+/// Default ceiling on the number of cues in one mix request.
+pub const DEFAULT_MAX_CUES: usize = 1_024;
+/// Default ceiling on resampled frames (per channel) for one clip:
+/// 300 s at the default 48 kHz output rate. The effective bound at
+/// mix time is the smaller of this value and 300 s at the configured
+/// output rate, and it is enforced (with checked `u128` arithmetic)
+/// before the resampled buffer is allocated.
+pub const DEFAULT_MAX_RESAMPLED_SAMPLES: u64 = 300 * DEFAULT_SAMPLE_RATE_HZ as u64;
+/// Longest resampled clip accepted, in seconds at the output rate.
+pub const MAX_RESAMPLED_SECONDS: u64 = 300;
 /// Default speech-attack ramp for ducking, in milliseconds.
 pub const DEFAULT_ATTACK_MS: u32 = 30;
 /// Default ducking release ramp after speech ends, in milliseconds.
@@ -98,6 +114,12 @@ pub struct MixerConfig {
     pub channels: u16,
     pub max_clip_bytes: u64,
     pub max_total_input_bytes: u64,
+    /// Maximum number of cues accepted in a single mix request.
+    pub max_cues: usize,
+    /// Maximum resampled frames (per channel) produced for one clip,
+    /// enforced before the resampled buffer is allocated. The
+    /// effective bound is also capped at 300 s at the output rate.
+    pub max_resampled_samples: u64,
     pub attack_ms: u32,
     pub release_ms: u32,
     pub music_duck_db: f64,
@@ -112,6 +134,8 @@ impl Default for MixerConfig {
             channels: DEFAULT_OUTPUT_CHANNELS,
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
             max_total_input_bytes: DEFAULT_MAX_MIX_INPUT_BYTES,
+            max_cues: DEFAULT_MAX_CUES,
+            max_resampled_samples: DEFAULT_MAX_RESAMPLED_SAMPLES,
             attack_ms: DEFAULT_ATTACK_MS,
             release_ms: DEFAULT_RELEASE_MS,
             music_duck_db: DEFAULT_MUSIC_DUCK_DB,
@@ -146,6 +170,24 @@ impl MixerConfig {
         }
         if self.max_clip_bytes == 0 || self.max_total_input_bytes == 0 {
             return Err(mix_failed("clip byte bounds must be positive".to_string()));
+        }
+        if self.max_cues == 0 {
+            return Err(mix_failed("max_cues must be positive".to_string()));
+        }
+        if self.max_resampled_samples == 0 {
+            return Err(mix_failed(
+                "max_resampled_samples must be positive".to_string(),
+            ));
+        }
+        // The absolute cap on the configured bound is 300 s at the
+        // maximum sample rate; the effective per-mix bound (also
+        // 300 s at the output rate) is applied in `normalize_clip`.
+        let absolute_cap = u128::from(MAX_RESAMPLED_SECONDS) * u128::from(MAX_SAMPLE_RATE_HZ);
+        if u128::from(self.max_resampled_samples) > absolute_cap {
+            return Err(mix_failed(format!(
+                "max_resampled_samples {} exceeds 300s at {} Hz ({absolute_cap})",
+                self.max_resampled_samples, MAX_SAMPLE_RATE_HZ
+            )));
         }
         if self.attack_ms == 0 || self.attack_ms > 5_000 {
             return Err(mix_failed(format!(
@@ -329,8 +371,10 @@ fn u32_le(bytes: &[u8], at: usize) -> u32 {
 /// Strictly decode a mono/stereo 16-bit PCM WAV. Rejects truncated or
 /// malformed RIFF headers, non-PCM formats, channel counts other than
 /// 1 or 2, bit depths other than 16, missing `fmt `/`data` chunks,
-/// chunk sizes that run past the buffer, odd data lengths, and empty
-/// payloads. Unknown chunks (with odd-size padding) are skipped.
+/// chunk sizes that run past the declared RIFF bound (`8 + riff_size`),
+/// sample rates outside `[8000, 192000]` Hz, odd data lengths, and
+/// empty payloads. Unknown chunks (with odd-size padding) are
+/// skipped, and bytes past the declared RIFF bound are never parsed.
 pub fn decode_pcm16_wav(bytes: &[u8]) -> Result<DecodedWav, SoundError> {
     if bytes.len() < 12 {
         return Err(invalid_wav(format!(
@@ -348,19 +392,34 @@ pub fn decode_pcm16_wav(bytes: &[u8]) -> Result<DecodedWav, SoundError> {
             bytes.len()
         )));
     }
+    // Bound chunk scanning strictly to the declared RIFF span
+    // (`8 + riff_size`): trailing bytes past that boundary are never
+    // parsed as chunks, even when the buffer is longer.
+    let riff_end = usize::try_from(
+        riff_size
+            .checked_add(8)
+            .ok_or_else(|| invalid_wav("RIFF size overflow".to_string()))?,
+    )
+    .map_err(|_| invalid_wav("RIFF size overflow".to_string()))?;
+    if riff_end < 12 {
+        return Err(invalid_wav(format!(
+            "RIFF size {riff_size} is too small for a WAVE header"
+        )));
+    }
+    let riff = &bytes[..riff_end];
     let mut fmt: Option<(u16, u32, u16)> = None;
     let mut data: Option<&[u8]> = None;
     let mut offset = 12usize;
-    while offset + 8 <= bytes.len() {
-        let id = &bytes[offset..offset + 4];
-        let size = u32_le(bytes, offset + 4) as usize;
+    while offset + 8 <= riff.len() {
+        let id = &riff[offset..offset + 4];
+        let size = u32_le(riff, offset + 4) as usize;
         let start = offset + 8;
         let end = start
             .checked_add(size)
             .ok_or_else(|| invalid_wav("chunk size overflow".to_string()))?;
-        if end > bytes.len() {
+        if end > riff.len() {
             return Err(invalid_wav(format!(
-                "chunk {:?} size {size} runs past buffer",
+                "chunk {:?} size {size} runs past RIFF bound ({riff_end} bytes)",
                 String::from_utf8_lossy(id)
             )));
         }
@@ -369,11 +428,11 @@ pub fn decode_pcm16_wav(bytes: &[u8]) -> Result<DecodedWav, SoundError> {
                 if size < 16 {
                     return Err(invalid_wav(format!("fmt chunk too small ({size} bytes)")));
                 }
-                let format = u16_le(bytes, start);
-                let channels = u16_le(bytes, start + 2);
-                let sample_rate = u32_le(bytes, start + 4);
-                let block_align = u16_le(bytes, start + 12);
-                let bits = u16_le(bytes, start + 14);
+                let format = u16_le(riff, start);
+                let channels = u16_le(riff, start + 2);
+                let sample_rate = u32_le(riff, start + 4);
+                let block_align = u16_le(riff, start + 12);
+                let bits = u16_le(riff, start + 14);
                 if format != 1 {
                     return Err(invalid_wav(format!(
                         "unsupported audio format {format} (need PCM=1)"
@@ -384,8 +443,10 @@ pub fn decode_pcm16_wav(bytes: &[u8]) -> Result<DecodedWav, SoundError> {
                         "unsupported channel count {channels} (need 1 or 2)"
                     )));
                 }
-                if sample_rate == 0 {
-                    return Err(invalid_wav("sample rate is zero".to_string()));
+                if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&sample_rate) {
+                    return Err(invalid_wav(format!(
+                        "sample rate {sample_rate} outside [{MIN_SAMPLE_RATE_HZ}, {MAX_SAMPLE_RATE_HZ}] Hz"
+                    )));
                 }
                 if bits != 16 {
                     return Err(invalid_wav(format!(
@@ -404,7 +465,7 @@ pub fn decode_pcm16_wav(bytes: &[u8]) -> Result<DecodedWav, SoundError> {
                     return Err(invalid_wav("data chunk precedes fmt chunk".to_string()));
                 }
                 if data.is_none() {
-                    data = Some(&bytes[start..end]);
+                    data = Some(&riff[start..end]);
                 }
             }
             _ => {}
@@ -474,11 +535,63 @@ pub fn encode_pcm16_wav(samples: &[i16], channels: u16, sample_rate_hz: u32) -> 
 /// (mono duplicated to stereo, stereo averaged to mono) and linearly
 /// resample when the source rate differs. Returns interleaved `f32`
 /// samples in roughly `[-1, 1]`.
-fn normalize_clip(decoded: &DecodedWav, out_rate_hz: u32, out_channels: u16) -> Vec<f32> {
+///
+/// The resampled frame count is computed with checked `u128`
+/// arithmetic and rejected when it exceeds `max_resampled_samples`
+/// (per channel) or 300 s at the output rate, whichever is smaller,
+/// BEFORE any resampled (or channel-converted) buffer is allocated.
+/// Source and output rates outside `[8000, 192000]` Hz are likewise
+/// rejected here, so a manually constructed clip cannot bypass the
+/// decoder's rate bound.
+fn normalize_clip(
+    decoded: &DecodedWav,
+    out_rate_hz: u32,
+    out_channels: u16,
+    max_resampled_samples: u64,
+) -> Result<Vec<f32>, SoundError> {
+    if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&decoded.sample_rate_hz) {
+        return Err(invalid_wav(format!(
+            "sample rate {} outside [{MIN_SAMPLE_RATE_HZ}, {MAX_SAMPLE_RATE_HZ}] Hz",
+            decoded.sample_rate_hz
+        )));
+    }
+    if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&out_rate_hz) {
+        return Err(mix_failed(format!(
+            "output sample rate {out_rate_hz} outside [{MIN_SAMPLE_RATE_HZ}, {MAX_SAMPLE_RATE_HZ}] Hz"
+        )));
+    }
+    if max_resampled_samples == 0 {
+        return Err(mix_failed(
+            "max_resampled_samples must be positive".to_string(),
+        ));
+    }
     let src_frames = decoded.frames();
     let src_ch = usize::from(decoded.channels);
     let out_ch = usize::from(out_channels);
-    let mut converted: Vec<f32> = Vec::with_capacity(src_frames * out_ch);
+    // Resampled length, checked in u128 and capped BEFORE allocating.
+    let out_frames_u128 = if decoded.sample_rate_hz == out_rate_hz {
+        u128::try_from(src_frames)
+            .map_err(|_| mix_failed("source frame count overflow".to_string()))?
+    } else {
+        u128::try_from(src_frames)
+            .map_err(|_| mix_failed("source frame count overflow".to_string()))?
+            .checked_mul(u128::from(out_rate_hz))
+            .ok_or_else(|| mix_failed("resampled frame count overflow".to_string()))?
+            / u128::from(decoded.sample_rate_hz)
+    };
+    let cap_300s = u128::from(MAX_RESAMPLED_SECONDS) * u128::from(out_rate_hz);
+    let effective_cap = u128::from(max_resampled_samples).min(cap_300s);
+    if out_frames_u128 > effective_cap {
+        return Err(mix_failed(format!(
+            "resampled clip length {out_frames_u128} frames exceeds max_resampled_samples bound {effective_cap} frames (300s at {out_rate_hz} Hz)"
+        )));
+    }
+    let out_frames = usize::try_from(out_frames_u128)
+        .map_err(|_| mix_failed("resampled frame count overflow".to_string()))?;
+    let converted_capacity = src_frames
+        .checked_mul(out_ch)
+        .ok_or_else(|| mix_failed("converted frame count overflow".to_string()))?;
+    let mut converted: Vec<f32> = Vec::with_capacity(converted_capacity);
     for frame in 0..src_frames {
         let base = frame * src_ch;
         if src_ch == out_ch {
@@ -496,11 +609,12 @@ fn normalize_clip(decoded: &DecodedWav, out_rate_hz: u32, out_channels: u16) -> 
         }
     }
     if decoded.sample_rate_hz == out_rate_hz || src_frames == 0 {
-        return converted;
+        return Ok(converted);
     }
-    let out_frames = ((src_frames as u128 * u128::from(out_rate_hz))
-        / u128::from(decoded.sample_rate_hz)) as usize;
-    let mut resampled: Vec<f32> = Vec::with_capacity(out_frames * out_ch);
+    let resampled_capacity = out_frames
+        .checked_mul(out_ch)
+        .ok_or_else(|| mix_failed("resampled frame count overflow".to_string()))?;
+    let mut resampled: Vec<f32> = Vec::with_capacity(resampled_capacity);
     for out_index in 0..out_frames {
         // Exact rational position: out_index * src_rate / out_rate.
         let numerator = out_index as u128 * u128::from(decoded.sample_rate_hz);
@@ -513,7 +627,7 @@ fn normalize_clip(decoded: &DecodedWav, out_rate_hz: u32, out_channels: u16) -> 
             resampled.push(here + (next - here) * frac);
         }
     }
-    resampled
+    Ok(resampled)
 }
 
 /// Normalize a WAV media type, or `None` when it is not a WAV type.
@@ -586,6 +700,16 @@ impl<S: ArtifactStore> PcmSoundMixer<S> {
         let total_frames = request.timeline.len();
         validate_duration(total_frames, request.fps)
             .map_err(|e| mix_failed(format!("timeline duration invalid: {e}")))?;
+        // Cue-count bound BEFORE any per-cue work or allocation sized
+        // by the cue list: repeating one small clip must not bypass
+        // the aggregate budget below by sheer cue count.
+        if request.cues.len() > config.max_cues {
+            return Err(mix_failed(format!(
+                "cue count {} exceeds max_cues {}",
+                request.cues.len(),
+                config.max_cues
+            )));
+        }
         // Per-cue validation and declared-size bounds BEFORE any read.
         let mut total_declared: u64 = 0;
         let mut has_speech = false;
@@ -611,7 +735,18 @@ impl<S: ArtifactStore> PcmSoundMixer<S> {
                     cue.clip.hash, cue.clip.size_bytes, config.max_clip_bytes
                 )));
             }
-            total_declared = total_declared.saturating_add(cue.clip.size_bytes);
+            // Aggregate declared-size budget across ALL cues (a
+            // repeated clip counts once per cue), checked arithmetic,
+            // enforced here BEFORE any artifact read or decode.
+            total_declared = total_declared
+                .checked_add(cue.clip.size_bytes)
+                .ok_or_else(|| mix_failed("aggregate clip size overflow".to_string()))?;
+            if total_declared > config.max_total_input_bytes {
+                return Err(mix_failed(format!(
+                    "aggregate clip size {total_declared} exceeds max_total_input_bytes {}",
+                    config.max_total_input_bytes
+                )));
+            }
             if !is_wav_media_type(&cue.clip.media_type) {
                 return Err(mix_failed(format!(
                     "cue clip {} media type {:?} is not audio/wav",
@@ -661,8 +796,12 @@ impl<S: ArtifactStore> PcmSoundMixer<S> {
                         )));
                     }
                     let decoded = decode_pcm16_wav(&bytes)?;
-                    let normalized =
-                        normalize_clip(&decoded, config.sample_rate_hz, config.channels);
+                    let normalized = normalize_clip(
+                        &decoded,
+                        config.sample_rate_hz,
+                        config.channels,
+                        config.max_resampled_samples,
+                    )?;
                     cache.insert(key, normalized.clone());
                     normalized
                 }
@@ -928,6 +1067,17 @@ impl<S: ArtifactStore> SoundEngine for PcmSoundMixer<S> {
                 SoundError::SilentMixRejected
             });
         }
+        // Same cue-count bound as the layered path, enforced before
+        // allocating/sizing any work from the cue list; the layered
+        // inner path re-enforces it plus the aggregate byte budget
+        // before any artifact read.
+        if request.cues.len() > self.config.max_cues {
+            return Err(mix_failed(format!(
+                "cue count {} exceeds max_cues {}",
+                request.cues.len(),
+                self.config.max_cues
+            )));
+        }
         let mut cues = Vec::with_capacity(request.cues.len());
         for cue in &request.cues {
             if cue.gain_milli == 0 {
@@ -967,5 +1117,102 @@ impl<S: ArtifactStore> SoundEngine for PcmSoundMixer<S> {
             duration_frames: result.duration_frames,
             has_audio_track: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expect_mix_failed_contains(err: SoundError, needle: &str) {
+        match err {
+            SoundError::MixFailed { reason } => assert!(
+                reason.contains(needle),
+                "reason {reason:?} must contain {needle:?}"
+            ),
+            other => panic!("expected MixFailed containing {needle:?}, got {other:?}"),
+        }
+    }
+
+    /// A 1 Hz WAV (and other out-of-range rates) must be rejected by
+    /// the decoder, before any resampling allocation can happen.
+    #[test]
+    fn decode_rejects_out_of_range_sample_rates() {
+        for rate in [0u32, 1, 7_999, 192_001, 999_999] {
+            // `encode_pcm16_wav` only asserts a positive rate, so it
+            // can forge the crafted headers the decoder must reject;
+            // rate 0 is patched in directly below.
+            let mut bytes = if rate == 0 {
+                encode_pcm16_wav(&[100, -100, 200, -200], 1, 48_000)
+            } else {
+                encode_pcm16_wav(&[100, -100, 200, -200], 1, rate)
+            };
+            if rate == 0 {
+                bytes[24..28].copy_from_slice(&0u32.to_le_bytes());
+            }
+            let err = decode_pcm16_wav(&bytes).unwrap_err();
+            expect_mix_failed_contains(err, "sample rate");
+        }
+        // Boundary rates are accepted.
+        for rate in [MIN_SAMPLE_RATE_HZ, MAX_SAMPLE_RATE_HZ] {
+            let bytes = encode_pcm16_wav(&[100, -100], 1, rate);
+            let decoded = decode_pcm16_wav(&bytes).expect("boundary rate decodes");
+            assert_eq!(decoded.sample_rate_hz, rate);
+        }
+    }
+
+    /// Resampling is bounded before allocation: a manually built
+    /// low-rate clip (bypassing decode) with a tiny cap, and any clip
+    /// at a 1 Hz rate, are rejected by `normalize_clip`.
+    #[test]
+    fn normalize_rejects_before_resampled_allocation() {
+        // 48_000 frames at 8 kHz would resample to 288_000 frames at
+        // 48 kHz: far above a 1_000-frame cap.
+        let decoded = DecodedWav {
+            sample_rate_hz: 8_000,
+            channels: 1,
+            samples: vec![1_000; 48_000],
+        };
+        let err = normalize_clip(&decoded, 48_000, 2, 1_000).unwrap_err();
+        expect_mix_failed_contains(err, "max_resampled_samples");
+
+        let crafted = DecodedWav {
+            sample_rate_hz: 1,
+            channels: 1,
+            samples: vec![1_000; 48],
+        };
+        let err = normalize_clip(&crafted, 48_000, 2, DEFAULT_MAX_RESAMPLED_SAMPLES).unwrap_err();
+        expect_mix_failed_contains(err, "sample rate");
+    }
+
+    /// Bytes past the declared RIFF bound (`8 + riff_size`) are never
+    /// parsed as chunks: a forged trailing `fmt ` chunk claiming a
+    /// different rate must not affect decoding.
+    #[test]
+    fn decode_ignores_trailing_bytes_past_riff_bound() {
+        let samples = [100i16, -100, 200, -200];
+        let mut bytes = encode_pcm16_wav(&samples, 1, 48_000);
+        // Trailing garbage forming a complete fake fmt chunk (8 kHz).
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&8_000u32.to_le_bytes());
+        bytes.extend_from_slice(&16_000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"trailing garbage past the RIFF bound");
+        let decoded = decode_pcm16_wav(&bytes).expect("trailing bytes are ignored");
+        assert_eq!(decoded.sample_rate_hz, 48_000);
+        assert_eq!(decoded.samples, samples);
+    }
+
+    /// Default config carries the documented bounds and validates.
+    #[test]
+    fn default_config_bounds_are_sane() {
+        let config = MixerConfig::default();
+        assert_eq!(config.max_cues, DEFAULT_MAX_CUES);
+        assert_eq!(config.max_resampled_samples, DEFAULT_MAX_RESAMPLED_SAMPLES);
+        config.validate().expect("default config validates");
     }
 }

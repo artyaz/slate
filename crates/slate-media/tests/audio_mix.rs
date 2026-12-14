@@ -638,3 +638,131 @@ async fn resampling_and_sound_engine_port_path() {
     assert_eq!(decoded.frames(), 48_000, "port mix covers the full second");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A crafted 1 Hz WAV must be rejected before resampling, and a clip
+/// whose resampled length exceeds the configured cap must be
+/// rejected before its resampled buffer is allocated.
+#[tokio::test]
+async fn out_of_range_and_oversized_resample_are_rejected() {
+    let (store, root) = test_store("rate-bounds");
+    let project_id = project("proj-rate-bounds");
+    let run_id = run("run-rate-bounds");
+    let mixer = PcmSoundMixer::new(store.clone(), project_id.clone());
+
+    let one_hz = put_wav(
+        &store,
+        &project_id,
+        Some(run_id.clone()),
+        &[1_000, -1_000, 1_000, -1_000],
+        1,
+        1,
+        "fixture-1hz",
+    )
+    .await;
+    let req = layered_request(run_id.clone(), vec![cue(one_hz, TrackKind::Sfx, 0)], true);
+    expect_mix_failed(mixer.mix_layered(req).await.unwrap_err(), "sample rate");
+
+    // 6 s at 8 kHz resamples to 288_000 frames at 48 kHz, above a
+    // 1_000-frame configured cap.
+    let low_rate = put_wav(
+        &store,
+        &project_id,
+        Some(run_id.clone()),
+        &sine(440.0, 8_000, 48_000, 8_000),
+        1,
+        8_000,
+        "fixture-8k",
+    )
+    .await;
+    let capped = MixerConfig {
+        max_resampled_samples: 1_000,
+        ..MixerConfig::default()
+    };
+    let capped_mixer = PcmSoundMixer::new(store.clone(), project_id.clone()).with_config(capped);
+    let req = layered_request(run_id.clone(), vec![cue(low_rate, TrackKind::Sfx, 0)], true);
+    expect_mix_failed(
+        capped_mixer.mix_layered(req).await.unwrap_err(),
+        "max_resampled_samples",
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Exceeding `max_cues`, or the aggregate declared byte budget by
+/// repeating the same clip, is rejected cleanly before decoding.
+#[tokio::test]
+async fn cue_count_and_aggregate_budgets_are_enforced() {
+    let (store, root) = test_store("cue-bounds");
+    let project_id = project("proj-cue-bounds");
+    let run_id = run("run-cue-bounds");
+    let tiny = put_wav(
+        &store,
+        &project_id,
+        Some(run_id.clone()),
+        &sine(440.0, 8_000, 4_800, 48_000),
+        1,
+        48_000,
+        "fixture-tiny-cues",
+    )
+    .await;
+
+    // max_cues = 2, three cues (same clip repeated).
+    let cue_capped = MixerConfig {
+        max_cues: 2,
+        ..MixerConfig::default()
+    };
+    let cue_mixer = PcmSoundMixer::new(store.clone(), project_id.clone()).with_config(cue_capped);
+    let req = layered_request(
+        run_id.clone(),
+        (0..3)
+            .map(|_| cue(tiny.clone(), TrackKind::Sfx, 0))
+            .collect(),
+        true,
+    );
+    expect_mix_failed(cue_mixer.mix_layered(req).await.unwrap_err(), "max_cues");
+
+    // Aggregate budget: room for two copies of the clip, three cues
+    // (with a generous cue-count cap so only the byte budget fires).
+    let byte_capped = MixerConfig {
+        max_cues: 100_000,
+        max_total_input_bytes: tiny.size_bytes * 2,
+        ..MixerConfig::default()
+    };
+    let byte_mixer = PcmSoundMixer::new(store.clone(), project_id.clone()).with_config(byte_capped);
+    let req = layered_request(
+        run_id.clone(),
+        (0..3)
+            .map(|_| cue(tiny.clone(), TrackKind::Sfx, 0))
+            .collect(),
+        true,
+    );
+    expect_mix_failed(
+        byte_mixer.mix_layered(req).await.unwrap_err(),
+        "max_total_input_bytes",
+    );
+
+    // Default cue cap also rejects a flood of repeated cues up front.
+    let mixer = PcmSoundMixer::new(store.clone(), project_id.clone());
+    let req = layered_request(
+        run_id.clone(),
+        (0..(DEFAULT_MAX_CUES + 1))
+            .map(|_| cue(tiny.clone(), TrackKind::Sfx, 0))
+            .collect(),
+        true,
+    );
+    expect_mix_failed(mixer.mix_layered(req).await.unwrap_err(), "max_cues");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Trailing bytes after the declared RIFF boundary are ignored:
+/// they are never parsed as chunks.
+#[test]
+fn trailing_bytes_past_riff_bound_are_ignored() {
+    let samples = [100i16, -100, 200, -200];
+    let mut bytes = encode_pcm16_wav(&samples, 1, 48_000);
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&999_999u32.to_le_bytes());
+    bytes.extend_from_slice(b"garbage that declares a huge chunk");
+    let decoded = decode_pcm16_wav(&bytes).expect("trailing bytes ignored");
+    assert_eq!(decoded.sample_rate_hz, 48_000);
+    assert_eq!(decoded.samples, samples);
+}
