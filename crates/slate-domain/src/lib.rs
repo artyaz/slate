@@ -12,6 +12,7 @@ mod edit_timeline;
 mod identity;
 mod pose_evaluator;
 mod shot;
+mod shot_plan;
 mod time;
 mod timeline;
 
@@ -20,6 +21,7 @@ pub use edit_timeline::*;
 pub use identity::*;
 pub use pose_evaluator::*;
 pub use shot::*;
+pub use shot_plan::*;
 pub use time::*;
 pub use timeline::*;
 
