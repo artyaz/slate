@@ -1,0 +1,316 @@
+# Rust module boundaries
+
+**Status: proposal under SLA-29.** The product rules in
+[foundations.md](../foundations.md) are the v0.1 baseline. This document records the
+proposed Cargo workspace, the dependency rules, and the local-first deployment shape.
+It does not report software runs. Compiling-ready trait signatures live in
+[ports-and-contracts.md](./ports-and-contracts.md).
+
+## 1. Principles
+
+Slate is one modular Rust application on one machine. AI makes creative decisions.
+Rust enforces correctness, state, permissions, budgets, and recovery. So the code
+splits into a pure domain core, port traits, workflow orchestration, and adapters
+at the edges. Dependencies point inward only. Adapters depend on ports. Ports
+depend on the domain. Nothing in the core knows about SQLite, Blender, FFmpeg,
+a model provider, or the network.
+
+The entry point uses Laravel Rust `0.3.0` with the `database-sqlite` feature.
+That pin is the starting point for the SLA-35 spike. It is not a production lock-in.
+The domain, ports, and workflow crates must compile and test with no Laravel Rust,
+no database, and no network. If the framework trial fails, only the app crate and
+the agent adapter change. The core does not change.
+
+## 2. Workspace layout
+
+```text
+Cargo.toml                     workspace manifest, one version pin set
+crates/
+  slate-domain/                pure types and rules, zero framework/DB/network deps
+    src/lib.rs
+    src/identity.rs            ids, pinned revisions, content hashes
+    src/time.rs                FrameRange [start, end), fps, duration limits
+    src/project.rs             project, short, run, artifact value types
+    src/continuity.rs          beat coverage, speaker, prop-state rules
+    src/permissions.rs         tool allowlists, default-deny checks
+    src/spend.rs               spend reservations and settlement states
+    src/publication.rs         validation and publish gates
+  slate-ports/                 port traits and error/result contracts
+    src/lib.rs
+    src/run_store.rs
+    src/artifact_store.rs
+    src/role_runner.rs
+    src/renderer.rs
+    src/sound.rs
+    src/encoder.rs
+    src/skill_registry.rs
+  slate-workflow/              stage orchestration and recovery
+    src/lib.rs
+    src/orchestrator.rs        run loop, split and join
+    src/checkpoint.rs          checkpoint transitions
+    src/reconcile.rs           idempotency and unknown-outcome recovery
+  slate-storage/               SQLite + local content-addressed store
+    src/lib.rs
+    src/run_store.rs           SQLite implementation of RunStore
+    src/artifact_store.rs      filesystem implementation of ArtifactStore
+    src/skills.rs              filesystem skill registry, if not in-process data
+  slate-agents/                RoleRunner adapter + skill loading/policy
+    src/lib.rs
+    src/role_runner.rs         ADK-Rust first, Rig behind the same port
+    src/skill_loader.rs        loads and validates pinned skill packages
+    src/policy.rs              default-deny tool and context enforcement
+  slate-media/                 bounded child-process media adapters
+    src/lib.rs
+    src/renderer.rs            Blender headless
+    src/sound.rs               local TTS / cached clips / mix
+    src/encoder.rs             FFmpeg encode + decoded verification
+app/                           Laravel Rust entry point (binary crate)
+  Cargo.toml                   laravel-rust 0.3.0, features = ["database-sqlite"]
+  src/main.rs                  CLI / non-interactive runner wiring only
+  src/config.rs                config loading
+  src/wiring.rs                dependency injection (the only place adapters meet)
+```
+
+The binary crate is named `slate-app` in the workspace members list. Its directory
+is `app/` at the repository root, per the SLA-29 brief. It is the only crate that
+depends on Laravel Rust.
+
+## 3. Crate responsibilities and allowed dependencies
+
+Arrows in this document mean "depends on", not execution order. "Internal deps"
+means other Slate crates. External utility crates (for example `serde` for skill
+package data in `slate-agents`) are allowed only where the table says so. They
+must never appear in `slate-domain`.
+
+| Crate | Owns | Internal deps | Must not contain |
+| -- | -- | -- | -- |
+| `slate-domain` | Identities, revisions, `FrameRange [start, end)`, continuity rules, permission checks, spend reservations, publication and validation rules | none | Framework, DB, network, subprocess, filesystem, clock, random |
+| `slate-ports` | Port traits and typed error/result contracts for every external capability | `slate-domain` only | Adapter code, I/O, framework types |
+| `slate-workflow` | Stage orchestration, checkpoint transitions, split/join recovery, idempotency reconciliation | `slate-domain`, `slate-ports` | SQLite, Blender, FFmpeg, provider clients, Laravel Rust types |
+| `slate-storage` | SQLite run/directory store, local immutable content-addressed artifact store | `slate-domain`, `slate-ports` (+ SQLite driver) | Workflow decisions, render or model logic |
+| `slate-agents` | Production `RoleRunner` adapter, skill loader/validator, policy enforcement | `slate-domain`, `slate-ports` (+ one agent framework behind a feature) | Workflow state, DB writes, media processes |
+| `slate-media` | Bounded child-process adapters: Blender, sound/TTS/mix, FFmpeg encode and verification | `slate-domain`, `slate-ports` | Creative decisions, run-state decisions, unbounded process spawning |
+| `slate-app` (`app/`) | Laravel Rust entry point, CLI/non-interactive runner wiring, config loading, dependency injection | all of the above (+ `laravel-rust` `database-sqlite`) | Domain rules, port implementations, business logic |
+
+### `slate-domain`: the pure core
+
+`slate-domain` holds all rules that decide what is valid. It therefore has zero
+framework, database, network, subprocess, filesystem, clock, and random
+dependencies. Time is integer frames. Money is integer minor units in a spend
+reservation. Identity is typed: `ProjectId`, `ShortId`, `RunId`, `Revision`,
+`ContentHash`, `BeatId`, `SpeakerId`, `RequestKey`. A frame range is
+`[start, end)` and `end` is exclusive. The last displayed frame is `end - 1`.
+At 24 fps, `[0, 7200)` is 300 seconds and passes. `[0, 7201)` fails. Duration,
+coverage, gap, overlap, unknown-speaker, permission, spend, and publication
+checks are pure functions on these types. A unit test needs no fixture file, no
+database, and no process. It constructs values and asserts a result.
+
+### `slate-ports`: contracts only
+
+`slate-ports` defines traits and the typed values they exchange. It depends only
+on `slate-domain` internally. It contains no implementation. A second, fake
+implementation of every trait must be possible without touching production code.
+That is what makes offline recovery tests possible. See
+[ports-and-contracts.md](./ports-and-contracts.md) for the signatures.
+
+### `slate-workflow`: orchestration over ports
+
+`slate-workflow` owns the run loop. It loads a run, finds the next stage, reserves
+spend, records attempt intent durably, dispatches through a port, validates the
+result with domain rules, and commits the checkpoint with optimistic concurrency.
+Split creates independent shot subjects. Join publishes only when every expected
+subject revision exists. On recovery it reconciles unknown paid outcomes by
+request key before any resubmission. It depends only on `slate-domain` and
+`slate-ports`, so it runs in tests against in-memory fakes.
+
+### `slate-storage`: SQLite metadata, local blobs
+
+`slate-storage` implements `RunStore` on SQLite and `ArtifactStore` on the local
+filesystem. The run store persists runs, directory revisions, checkpoints,
+attempts, and spend reservations. Writers use compare-and-swap on an expected
+revision, so a stale writer gets a conflict instead of overwriting newer state.
+The artifact store writes bytes to a temporary file, hashes them, verifies the
+hash, fsyncs, and renames into a content-addressed immutable path. It never
+overwrites an existing blob and exposes no delete operation. Reads happen only
+by authorized reference, not by scanning a directory.
+
+### `slate-agents`: framework behind the port
+
+`slate-agents` implements `RoleRunner`. The agent framework (ADK-Rust first, Rig
+as comparison, per foundations section 3) is a dependency of this crate only,
+behind a Cargo feature such as `adk-rust` or `rig`. Framework types must not leak
+into `slate-ports` or `slate-workflow` signatures. The adapter sends only scoped
+context: pinned references the role may see, nothing else. It enforces a
+default-deny tool allowlist. A skill cannot grant itself tools. The skill loader
+in this crate loads a pinned skill package, checks its contract version and
+capabilities against run policy, and rejects invalid packages without falling
+back to unvalidated instructions. Which framework wins is decided by the SLA-35
+trial on identical fake transcripts. `slate-workflow` does not care which wins.
+
+### `slate-media`: bounded child processes
+
+`slate-media` implements `Renderer`, `SoundEngine`, and `VideoEncoder`. Each
+adapter runs a named external binary (Blender headless, a local TTS/mix tool,
+FFmpeg) as a bounded child process in a per-run directory. Bounded means: fixed
+argument list built in Rust (never a shell string from model output), a timeout,
+a CPU/memory limit where the platform allows it, captured stdout/stderr capped
+in size, and a non-zero exit mapped to a typed diagnostic. The renderer receives
+validated declarative scene data only. It never receives a model-authored
+executable script. The encoder adapter also decodes the finished MP4 and returns
+decoded metadata. The planned length alone never proves a film is valid.
+
+### `slate-app`: wiring only
+
+`app/` is the Laravel Rust binary. It parses CLI/non-interactive arguments,
+loads config, constructs the SQLite store, the artifact store, the agent adapter,
+and the media adapters, and injects them into `slate-workflow`. It contains no
+domain rules and no port implementations. In Phase 1 the CLI runner drives the
+workflow in-process. Laravel Rust durable workflow/queue execution is adopted
+only after SLA-35 proves a two-shot split and join on the intended backend. If
+adopted, a worker process hosts the same `slate-workflow` code behind the same
+ports. The offline application does not depend on that decision.
+
+## 4. Dependency diagram
+
+Arrows mean "depends on". Every arrow points inward toward `slate-domain`.
+No path leads back out. The graph is acyclic by construction.
+
+```mermaid
+flowchart TD
+    App[slate-app: Laravel Rust entry, CLI, config, wiring]
+    W[slate-workflow: orchestration, checkpoints, recovery]
+    P[slate-ports: port traits and contracts]
+    D[slate-domain: pure types and rules]
+    S[slate-storage: SQLite run store, local artifact store]
+    A[slate-agents: RoleRunner adapter, skill loader, policy]
+    M[slate-media: Blender, sound/TTS/mix, FFmpeg adapters]
+
+    App --> W
+    App --> S
+    App --> A
+    App --> M
+    W --> P
+    W --> D
+    S --> P
+    A --> P
+    M --> P
+    P --> D
+```
+
+Read the diagram as a build order as well as a boundary proof. `slate-domain`
+builds first and knows nothing. `slate-ports` builds next. `slate-workflow`,
+`slate-storage`, `slate-agents`, and `slate-media` build in parallel against the
+ports. Only `slate-app` sees the whole graph. There is no arrow from
+`slate-workflow` to any adapter, and no arrow from `slate-ports` to any adapter.
+Adapters satisfy ports; the workflow never names a concrete adapter type.
+
+## 5. Dependency rules and enforcement
+
+1. `slate-domain` has no internal dependencies and no external dependencies
+   beyond `std`. This is the strictest rule in the workspace.
+2. `slate-ports` depends internally only on `slate-domain`. It has no I/O.
+3. `slate-workflow` depends internally only on `slate-domain` and `slate-ports`.
+4. `slate-storage`, `slate-agents`, and `slate-media` depend internally only on
+   `slate-domain` and `slate-ports`. Each implements ports. None depends on
+   another adapter crate. Storage must not call the renderer. Agents must not
+   write the run store directly. Media must not decide creative content.
+5. Only `slate-app` depends on all crates and on Laravel Rust.
+6. Only `slate-agents` depends on an agent framework crate (ADK-Rust or Rig),
+   behind a feature flag. Only `slate-storage` depends on a SQLite driver.
+   Only `slate-app` enables `laravel-rust` with `database-sqlite`.
+7. Fakes and recorded transcripts live in test code (`#[cfg(test)]`, `tests/`,
+   or dev-dependencies). They never ship in the production binary.
+
+Enforcement is mechanical, not by convention alone:
+
+- `cargo tree -p slate-domain` must show no framework, database, network, or
+  process crate. A CI check fails the build if a forbidden dependency appears.
+- The workspace manifest lists internal dependencies explicitly. Adding an
+  internal edge that points outward (for example domain becoming dependent on
+  ports) is a review-blocking change.
+- `cargo test -p slate-domain -p slate-workflow --offline` must pass with no
+  credentials, no binaries, and no network. See the testing section in
+  [ports-and-contracts.md](./ports-and-contracts.md#11-offline--fake-provider-testing-strategy).
+
+## 6. Development orchestration stays outside production
+
+The development orchestrator is not part of the production workspace or binary.
+Issue pickup, development skill authoring, and worker job handling (foundations
+section 3: Neon, GPT Astra, Muse Ember as configurable preferences) run in
+separate tooling with separate credentials. No development-orchestrator crate
+exists in `crates/`. No production crate imports one. No production binary can
+pick up development issues, and no development tool runs inside a creator run.
+The boundary is a directory boundary and a dependency boundary at once. This
+keeps unattended creator runs free of development credentials and keeps
+development tooling free of production run state.
+
+## 7. Local-first deployment decision
+
+**Decision: Phase 1 rehearsal runs on a single machine.** Metadata lives in
+SQLite. Media lives as local immutable content-addressed blobs. Blender and
+FFmpeg run as bounded child processes in per-run directories. Live model
+services are external only when enabled. No Redis, S3, web UI, or render farm
+is required for Phase 1.
+
+| Component | Runs as | Why |
+| -- | -- | -- |
+| `slate-domain`, `slate-ports`, `slate-workflow` | In-process (compiled into the binary) | Pure logic and orchestration. Needs no isolation. Must test offline with fakes. |
+| `slate-app` CLI / non-interactive runner | In-process entry point | One operator starts one run. No server, no queue required for Phase 1. |
+| SQLite run/directory store | In-process library, local database file | Single-machine metadata with transactions and optimistic concurrency. No separate database server. |
+| Content-addressed artifact store | In-process code, local filesystem | Immutable verified blobs by hash. Local disk is enough for one machine. No object storage service. |
+| `RoleRunner` adapter (`slate-agents`) | In-process client; model provider is external only when enabled | The adapter is small Rust code. The paid model call leaves the machine only by config. Offline runs use recorded transcripts instead. |
+| Skill registry / loader | In-process; pinned local skill packages | Packages are data files resolved by exact pinned revision. No service needed. |
+| Blender renderer (`slate-media`) | Separate OS child process, per-run directory | Blender can crash, leak, or run long. Process isolation bounds it. Timeout and limits apply per render. |
+| Sound / local TTS and mix (`slate-media`) | Separate OS child process when a local binary is used; recorded clips in-process data when offline | Local TTS is an external binary with its own limits. Recorded voice/effects are fixture files for the offline baseline. |
+| FFmpeg encoder + decoder (`slate-media`) | Separate OS child processes, per-run directory | Encoding is CPU-heavy and long-running. Decode verification is a second bounded invocation, so planned length never stands in for proof. |
+| Laravel Rust durable workflow/queue | Not required in Phase 1; separate worker process only if SLA-35 adopts it | The CLI runner drives the workflow directly. Any future queue/worker sits behind the same ports and never enters the domain. |
+| Redis, S3/object storage, web UI, render farm | Not present in Phase 1 | None is needed to prove one film on one machine. Adding one later is an adapter change behind a port, not a core change. |
+| Development orchestrator | Outside the production binary entirely | Separate tooling, separate credentials, separate state. See section 6. |
+
+Two consequences follow. First, a crash in Blender or FFmpeg cannot corrupt run
+state. The child dies, the adapter returns a typed diagnostic, and the workflow
+keeps its last durable checkpoint. Second, every expensive or external action
+(modeled run, render, encode) has a named process or service boundary where
+timeout, budget, and idempotency controls apply. Cheap validation stays
+in-process in `slate-domain`, where it costs no process spawn and needs no
+credential.
+
+## 8. Wiring sketch
+
+Only `slate-app` performs dependency injection. The sketch below is illustrative
+wiring, not the final API. Final signatures are in
+[ports-and-contracts.md](./ports-and-contracts.md).
+
+```rust
+// app/src/wiring.rs — the only place concrete adapters meet the workflow.
+let run_store = SqliteRunStore::open(&config.database_path)?;
+let artifacts = LocalArtifactStore::new(&config.artifact_dir)?;
+let skills = FilesystemSkillRegistry::new(&config.skills_dir)?;
+let roles = AdkRoleRunner::new(skills.clone(), config.model_profiles.clone())?;
+let renderer = BlenderRenderer::new(config.blender_binary.clone())?;
+let sound = LocalSoundEngine::new(config.sound_binary.clone())?;
+let encoder = FfmpegEncoder::new(config.ffmpeg_binary.clone())?;
+
+let services = WorkflowServices {
+    run_store: &run_store,
+    artifacts: &artifacts,
+    roles: &roles,
+    renderer: &renderer,
+    sound: &sound,
+    encoder: &encoder,
+    skills: &skills,
+};
+slate_workflow::run_once(&services, &run_request)?;
+```
+
+Config supplies paths, binary locations, model profiles, and budgets. Config
+never supplies domain rules. A missing binary or missing credential fails at
+wiring time with an actionable message, before any paid dispatch.
+
+## 9. Related work
+
+- Product baseline: [foundations.md](../foundations.md) sections 1-2.
+- Trait signatures and offline testing: [ports-and-contracts.md](./ports-and-contracts.md).
+- Framework trial (ADK-Rust vs Rig) and split/join proof: SLA-35.
+- Offline recovery proof: SLA-41, SLA-71. One real film: SLA-86.
+
