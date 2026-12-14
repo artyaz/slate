@@ -1,0 +1,134 @@
+{
+  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate entity IDs (beat IDs first, preserving DUPLICATE_BEAT_ID, then artifact IDs as DUPLICATE_ARTIFACT_ID, attempt IDs as DUPLICATE_ATTEMPT_ID, and shot/line IDs plus speaker IDs globally across the union of pinnedDirectory.speakers and setup.resolvedSpeakers as DUPLICATE_ENTITY_ID), unknown speakers, run ID agreement, duration, frame ranges, timeline coverage (including nested shot/beat/line containment and shot partition), artifact grant project binding, positional timed chunkId/index contiguity (exact sequence 1..=N in array order), revision-pin consistency, setup-reference matching, semantic chunk-continuity matching (stateful-scene-subject-only resolution of entryState/exitState keys — props/assets/cast/localOverrides subjects, never stateless camera/motion/light/sfx rules or rigs — before boundary comparison, then full exit-to-entry carryover of every exited key), and finally full referential integrity (every remaining reference-bearing field must resolve to a bundle-declared entity or a pinned-directory entry, with every imported directory ref verified against the authoritative pinnedDirectory catalog for projectRef and not accepted on mere proj: prefix matching, else UNRESOLVED_REFERENCE). Each case pins the exact stage and structured error code that order must produce.",
+  "documentVersion": 1,
+  "schema": "production-handoff.v1.schema.json",
+  "validationOrder": [
+    {
+      "step": 1,
+      "stage": "json-parse",
+      "errorCode": "INVALID_JSON",
+      "rule": "The file must parse as JSON."
+    },
+    {
+      "step": 2,
+      "stage": "version-dispatch",
+      "errorCode": "UNSUPPORTED_SCHEMA_VERSION",
+      "rule": "schemaVersion must be the integer 1, checked before any v1 schema validation. Any other value (including 99, a string, or a missing field) is rejected here and never coerced to v1."
+    },
+    {
+      "step": 3,
+      "stage": "schema",
+      "errorCode": "SCHEMA_INVALID",
+      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields and on entryState/exitState keys (propertyNames: pinned subject-reference syntax plus the line-terminator not-pattern), closed fixed-shape objects (additionalProperties: false; entryState/exitState are keyed maps allowing only propertyNames-validated keys with string values), the Chunk 0 frameRange/duration ban and zero consts, setup.chunkId const chunk:0, timed chunkId pattern ^chunk:[1-9][0-9]*$ (nonzero), entryState and exitState required on every timed chunk (empty object declares no facts; omission is schema-invalid), and modelAttempt upstreamRefs required with minItems 1. totalFrames carries only minimum 0 here so 0 reaches step 7. Any schema or semantic failure on setup.frameRange, setup.durationFrames (likewise durationSeconds), setup.screenTimeFrames, a nonzero setup.speechInEditFrames, or a nonzero setup.captionsInEdit is reported with the specific code TIMED_SETUP, never SCHEMA_INVALID."
+    },
+    {
+      "step": 4,
+      "stage": "semantic-duplicate-entity-ids",
+      "errorCode": "DUPLICATE_BEAT_ID / DUPLICATE_ARTIFACT_ID / DUPLICATE_ATTEMPT_ID / DUPLICATE_ENTITY_ID",
+      "rule": "Entity IDs must be unique bundle-wide, checked in this sub-order. (a) beatId across all chunks and shots: a repeat emits DUPLICATE_BEAT_ID (the invalid-duplicate-ids.json outcome, unchanged). (b) artifactId across artifacts[]: any repeat, conflicting or identical, emits DUPLICATE_ARTIFACT_ID. (c) attemptId across run.modelAttempts[]: any repeat emits DUPLICATE_ATTEMPT_ID. (d) shotId bundle-wide, lineId bundle-wide, and speakerId globally across the union of both speaker sources (pinnedDirectory.speakers plus setup.resolvedSpeakers, Chunk 0 local speakers): a repeat within either source or across the two sources, conflicting or identical, emits DUPLICATE_ENTITY_ID; a speakerId is declared in exactly one source. Timed chunkId/index uniqueness is step 11 (CHUNK_ID_INDEX_MISMATCH), not this step."
+    },
+    {
+      "step": 5,
+      "stage": "semantic-unknown-speaker",
+      "errorCode": "UNKNOWN_SPEAKER",
+      "rule": "Every line speakerId must resolve in Chunk 0 resolvedSpeakers or in the pinned directory speakers."
+    },
+    {
+      "step": 6,
+      "stage": "semantic-run-id",
+      "errorCode": "RUN_ID_MISMATCH",
+      "rule": "The top-level runId must equal run.runId."
+    },
+    {
+      "step": 7,
+      "stage": "semantic-duration",
+      "errorCode": "DURATION_OUT_OF_RANGE",
+      "rule": "Duration must satisfy 0 < totalFrames <= fps * 300 with positive integer fps. The schema sets minimum 0 on totalFrames, so totalFrames 0 reaches this step and emits DURATION_OUT_OF_RANGE like an overlong cut (e.g. 7201 at 24 fps), not SCHEMA_INVALID."
+    },
+    {
+      "step": 8,
+      "stage": "semantic-frame-range",
+      "errorCode": "FRAME_RANGE_INVALID",
+      "rule": "Every frameRange must satisfy end > start."
+    },
+    {
+      "step": 9,
+      "stage": "semantic-timeline",
+      "errorCode": "TIMELINE_GAP / TIMELINE_OVERLAP / TIMELINE_RANGE_OUT_OF_BOUNDS / TIMELINE_COVERAGE_INVALID",
+      "rule": "Timed chunks sorted by start must cover [0, totalFrames) exactly: a start below the cursor is TIMELINE_OVERLAP, a start above the cursor (or coverage ending short of totalFrames) is TIMELINE_GAP. Then containment: every shot and beat inside a timed chunk must satisfy chunk.start <= item.start < item.end <= chunk.end, every beat and line must stay inside its enclosing shot and within [0, totalFrames); any escape (e.g. shot:3 mutated to [360, 361) inside chunk:2 [120, 360)) is TIMELINE_RANGE_OUT_OF_BOUNDS. Finally the shots inside each chunk, sorted by start, must partition the chunk [start, end) with no gaps or overlaps, else TIMELINE_COVERAGE_INVALID."
+    },
+    {
+      "step": 10,
+      "stage": "semantic-artifact-grant",
+      "errorCode": "ARTIFACT_GRANT_PROJECT_MISMATCH",
+      "rule": "Every artifact grantRef must equal grant:<projectId>@<projectRevision> from the top-level pinned projectId and projectRevision. The grantRef schema pattern checks shape only; a cross-project grant such as grant:proj:another-project@7, or a wrong-revision grant, is rejected here."
+    },
+    {
+      "step": 11,
+      "stage": "semantic-chunk-id-index",
+      "errorCode": "CHUNK_ID_INDEX_MISMATCH",
+      "rule": "Timed chunks in array order must form the exact unique contiguous sequence 1..=N: for every position i (0-based), chunks[i].index must equal i + 1 and chunks[i].chunkId must equal chunk:<i + 1>. Duplicate indexes (e.g. a second chunk with index 1 and chunkId chunk:1, giving [1, 1]) and non-contiguous indexes (e.g. [1, 3], or index 2 with chunkId chunk:3) are rejected here, never renumbered. The schema already role-locks setup.chunkId to const chunk:0 and timed chunkId to ^chunk:[1-9][0-9]*$ at step 3; this step enforces the positional cross-field equality JSON Schema cannot express."
+    },
+    {
+      "step": 12,
+      "stage": "semantic-revision-pins",
+      "errorCode": "REVISION_PIN_MISMATCH",
+      "rule": "Top-level projectRef must equal <projectId>@<projectRevision> and shortRef must equal <shortId>@<shortRevision>, built by exact string equality; repeated pins run.projectRef/run.shortRef and pinnedDirectory.projectRef (with pinnedDirectory.revision against projectRevision) must equal the top-level pins exactly. A contradictory pin such as projectRef proj:customer-b@9 on proj:last-drop-world revision 1 is rejected here."
+    },
+    {
+      "step": 13,
+      "stage": "semantic-setup-reference",
+      "errorCode": "SETUP_REFERENCE_MISMATCH",
+      "rule": "Every setup:* entry in any upstreamRefs array must equal the exact declared <setup.setupId>@<setup.revision> by exact string equality with the declared Chunk 0 record and its authoritative revision (e.g. setup:last-drop-chunk0@1 when setup.revision is 1; setup:last-drop@1 and setup:last-drop-chunk0@999 resolve nowhere and are rejected here)."
+    },
+    {
+      "step": 14,
+      "stage": "semantic-chunk-continuity",
+      "errorCode": "UNKNOWN_STATE_SUBJECT / CHUNK_CONTINUITY_MISMATCH",
+      "rule": "Two ordered parts. (1) Subject resolution (UNKNOWN_STATE_SUBJECT): every key in every timed chunk entryState and exitState must resolve by exact string equality to a stateful scene subject declared in setup.resolvedRefs or a setup.localOverrides with/replaces reference — a prop, asset, cast member, or local override carrying story state across a boundary (v1 identifies such subjects among resolvedRefs/localOverrides; there is no separate cast/props array). Stateless rules/rigs resolved in setup.resolvedRefs (camera:*, motion-*, light:*, sfx:*, sound cues) are not state subjects and must never be state-map keys, even though they resolve as imports; an unresolved/typo key such as bead@4 (bead@3 is declared), or a stateless key such as camera:vertical-9x16@1 or motion-ltr@1, is rejected here BEFORE any boundary comparison, never silently dropped. The valid fixture uses only the stateful props bead@3 and flower@1 as state keys. (2) Full carryover (CHUNK_CONTINUITY_MISMATCH): for every adjacent timed chunk pair (chunks[i], chunks[i + 1]) in array order, every key in chunks[i].exitState must also be present in chunks[i + 1].entryState (chunks[i].exitState.keys() subset of chunks[i + 1].entryState.keys()) with the exact same value (chunks[i].exitState[k] == chunks[i + 1].entryState[k]); e.g. chunk:1 exitState bead@3 and flower@1 must both appear unchanged in chunk:2 entryState, and an empty {} chunk:2 entryState after a non-empty chunk:1 exitState is rejected here. A key entered but never exited imposes no equality (it must still resolve). In v1 Chunk 0 declares no initial-state map, so chunks[0].entryState is the initial timed state (its keys must still resolve). A contradictory or omitted boundary fact is rejected here, never repaired by copying one side over the other."
+    },
+    {
+      "step": 15,
+      "stage": "semantic-referential-integrity",
+      "errorCode": "UNRESOLVED_REFERENCE",
+      "rule": "Every remaining reference-bearing field must resolve by exact string equality to an entity declared in this bundle or to an entry of the pinned project directory revision. Use fields (must resolve): bundle upstreamRefs, setup.upstreamRefs, chunks[].upstreamRefs, chunks[].shots[].subjectRefs, chunks[].shots[].audioCueRefs, run.modelAttempts[].upstreamRefs, run.modelAttempts[].chunkId (declared chunk:0 or timed chunkId), run.modelAttempts[].outputArtifactIds (declared artifactId), artifacts[].upstreamRefs. Declaration fields (bring a pinned-directory entry into the bundle; every imported ref MUST resolve against the authoritative pinnedDirectory catalog for projectRef at the pinned revision — the exact pinned ref must be a catalog entry owned by projectRef, rejecting any entry not owned by projectRef or absent at that revision, and never accepted on mere proj: string-prefix matching or on Chunk 0 declaration alone; proj: base must additionally equal pinned projectRef exactly, short: base the pinned shortRef, setup: base the declared setup pin): setup.resolvedRefs, setup.localOverrides[].replaces/with, setup.resolvedSpeakers[].speakerRef/voiceRef, pinnedDirectory.speakers[].speakerRef/voiceRef, run.modelAttempts[].modelRef. Resolution universe for a use field: the pinned projectRef and shortRef; the declared <setupId>@<setup.revision>; every setup.resolvedRefs entry; every setup.localOverrides with/replaces reference; every declared speaker speakerRef/voiceRef; and the constructed v1 pinned form <declaredId>@1 of every declared chunk, shot, beat, line, speaker, attempt, and artifact. A dangling reference such as artifact:missing@1 in upstreamRefs and a cross-project reference such as set:other-project@1 in subjectRefs resolve nowhere and are rejected here with UNRESOLVED_REFERENCE, as is a declaration import (resolvedRefs entry, speakerRef/voiceRef, modelRef) that Chunk 0 declares but the authoritative pinnedDirectory catalog for projectRef does not own for projectRef at the pinned revision — declaration plus proj: prefix matching never substitutes for the catalog lookup. Earlier specific steps keep precedence for the fields they own (speakerId step 5, grantRef step 10, revision pins step 12, setup:* upstream refs step 13, entryState/exitState keys step 14); the valid fixture passes every step-15 check cleanly."
+    }
+  ],
+  "cases": [
+    {
+      "fixture": "valid-two-chunk-handoff.json",
+      "expected": "pass",
+      "stage": null,
+      "errorCode": null,
+      "detail": "The Last Drop at 24 fps: untimed Chunk 0 setup with no frameRange, timed chunks [0,120) and [120,360) with positional indexes [1, 2], three shots, no lines, synchronized foley audio track, model attempts recorded only on the Run. Every timed chunk carries entryState and exitState; every state key (bead@3, flower@1) is a stateful prop declared in setup.resolvedRefs — those two are the fixture's only state-map keys anywhere, and its stateless imports (camera:vertical-9x16@1, motion-ltr@1, sound:*@1 cues) never appear as state keys — and both chunk:1 exitState keys (bead@3, flower@1) are present in chunk:2 entryState with exactly the same values, satisfying both parts of step 14 (stateful-subject resolution and full exit-to-entry carryover). The speakerId union of pinnedDirectory.speakers and setup.resolvedSpeakers is empty, so step 4 global speaker uniqueness holds trivially. Every step-15 reference also resolves cleanly: all upstreamRefs, subjectRefs, audioCueRefs (each an entry of setup.resolvedRefs), model-attempt chunkId links (chunk:0, chunk:1, chunk:2 as declared), and constructed @1 pinned forms (chunk:1@1, attempt:chunk2-shot3-write@1, artifact:last-drop-storyboard@1, artifact:last-drop-frames@1) resolve to declared entities, and every declaration field (resolvedRefs, modelRef; no speakers are declared, so no speakerRef/voiceRef imports arise) resolves against the authoritative pinnedDirectory catalog for proj:last-drop-world@1 at revision 1, owned by that projectRef under the pinned directory revision."
+    },
+    {
+      "fixture": "invalid-duplicate-ids.json",
+      "expected": "fail",
+      "stage": "semantic-duplicate-entity-ids",
+      "errorCode": "DUPLICATE_BEAT_ID",
+      "detail": "beat:bead-waits appears in chunk:1 shot:1 and again in chunk:2 shot:3. Schema validation passes; the semantic duplicate check at step 4 rejects it with DUPLICATE_BEAT_ID (the beat sub-case of step 4, whose other sub-cases emit DUPLICATE_ARTIFACT_ID, DUPLICATE_ATTEMPT_ID, and DUPLICATE_ENTITY_ID)."
+    },
+    {
+      "fixture": "invalid-dangling-speaker.json",
+      "expected": "fail",
+      "stage": "semantic-unknown-speaker",
+      "errorCode": "UNKNOWN_SPEAKER",
+      "detail": "line:ghost-line in shot:2 is attributed to speaker:ghost, which is in neither Chunk 0 resolvedSpeakers nor the pinned directory speakers. Step 5 rejects it."
+    },
+    {
+      "fixture": "invalid-unsupported-version.json",
+      "expected": "fail",
+      "stage": "version-dispatch",
+      "errorCode": "UNSUPPORTED_SCHEMA_VERSION",
+      "detail": "schemaVersion 99 with an otherwise valid v1 body. Step 2 rejects it before v1 schema validation runs, proving dispatch precedes the const-1 schema check."
+    },
+    {
+      "fixture": "invalid-timed-setup.json",
+      "expected": "fail",
+      "stage": "schema",
+      "errorCode": "TIMED_SETUP",
+      "detail": "Chunk 0 setup carries frameRange [0,120). The v1 schema forbids frameRange on setup (always-false property schema plus a not-required allOf clause), so step 3 rejects it and classifies the setup frameRange failure as TIMED_SETUP."
+    }
+  ]
+}

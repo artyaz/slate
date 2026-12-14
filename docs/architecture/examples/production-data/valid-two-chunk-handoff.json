@@ -1,0 +1,229 @@
+{
+  "$schema": "production-handoff.v1.schema.json",
+  "$comment": "SLA-39 valid Contract v1 handoff for The Last Drop (short:last-drop@1): untimed Chunk 0 setup with no frameRange, timed chunks [0,120) and [120,360) at 24 fps, three shots, no attributed lines (silent cut with foley audio track). Model attempts are recorded on the Run only and do not define chunk boundaries.",
+  "schemaVersion": 1,
+  "contract": "slate.production-handoff",
+  "title": "The Last Drop",
+  "projectId": "proj:last-drop-world",
+  "projectRevision": 1,
+  "projectRef": "proj:last-drop-world@1",
+  "shortId": "short:last-drop",
+  "shortRevision": 1,
+  "shortRef": "short:last-drop@1",
+  "runId": "run:last-drop-001",
+  "fps": 24,
+  "totalFrames": 360,
+  "setup": {
+    "setupId": "setup:last-drop-chunk0",
+    "revision": 1,
+    "chunkId": "chunk:0",
+    "kind": "setup",
+    "timed": false,
+    "screenTimeFrames": 0,
+    "speechInEditFrames": 0,
+    "captionsInEdit": 0,
+    "resolvedSpeakers": [],
+    "resolvedRefs": [
+      "proj:last-drop-world@1",
+      "set:workshop-chute@1",
+      "camera:vertical-9x16@1",
+      "motion-ltr@1",
+      "chute@2",
+      "basin@1",
+      "bead@3",
+      "flower@1",
+      "sound:room-tone@1",
+      "sound:bead-roll@1",
+      "sound:contact-click@1",
+      "sound:bloom-chime@1"
+    ],
+    "localOverrides": [],
+    "upstreamRefs": [
+      "proj:last-drop-world@1",
+      "short:last-drop@1"
+    ]
+  },
+  "pinnedDirectory": {
+    "projectRef": "proj:last-drop-world@1",
+    "revision": 1,
+    "speakers": []
+  },
+  "chunks": [
+    {
+      "chunkId": "chunk:1",
+      "index": 1,
+      "kind": "timed",
+      "frameRange": { "start": 0, "end": 120, "endExclusive": true },
+      "shots": [
+        {
+          "shotId": "shot:1",
+          "frameRange": { "start": 0, "end": 120, "endExclusive": true },
+          "cutIn": "film start (no incoming cut)",
+          "beats": [
+            {
+              "beatId": "beat:bead-waits",
+              "frameRange": { "start": 0, "end": 120, "endExclusive": true },
+              "description": "A cobalt bead waits balanced above the high end of the chute; the mechanical flower droops with petals closed (opening angle 0 deg)."
+            }
+          ],
+          "lines": [],
+          "audioCueRefs": ["sound:room-tone@1"],
+          "subjectRefs": ["bead@3", "chute@2", "basin@1", "flower@1"]
+        }
+      ],
+      "entryState": {
+        "bead@3": "balanced above chute at [-0.82, 0.62, 0]",
+        "flower@1": "drooping, petal opening angle 0 deg"
+      },
+      "exitState": {
+        "bead@3": "balanced above chute at [-0.82, 0.62, 0]",
+        "flower@1": "drooping, petal opening angle 0 deg"
+      },
+      "upstreamRefs": [
+        "setup:last-drop-chunk0@1",
+        "proj:last-drop-world@1"
+      ]
+    },
+    {
+      "chunkId": "chunk:2",
+      "index": 2,
+      "kind": "timed",
+      "frameRange": { "start": 120, "end": 360, "endExclusive": true },
+      "shots": [
+        {
+          "shotId": "shot:2",
+          "frameRange": { "start": 120, "end": 240, "endExclusive": true },
+          "cutIn": "hard cut at frame 120",
+          "beats": [
+            {
+              "beatId": "beat:bead-roll",
+              "frameRange": { "start": 120, "end": 228, "endExclusive": true },
+              "description": "The bead rolls left to right down the chute (motion-ltr@1) and drops into the basin; bead x increases monotonically until contact at frame 228."
+            },
+            {
+              "beatId": "beat:contact-click",
+              "frameRange": { "start": 228, "end": 240, "endExclusive": true },
+              "description": "Contact: the bead lands and rests in the basin at [0.62, -0.56, 0]; a sharp mechanical click sounds exactly at frame 228."
+            }
+          ],
+          "lines": [],
+          "audioCueRefs": ["sound:room-tone@1", "sound:bead-roll@1", "sound:contact-click@1"],
+          "subjectRefs": ["bead@3", "chute@2", "basin@1"]
+        },
+        {
+          "shotId": "shot:3",
+          "frameRange": { "start": 240, "end": 360, "endExclusive": true },
+          "cutIn": "hard cut at frame 240",
+          "beats": [
+            {
+              "beatId": "beat:flower-bloom",
+              "frameRange": { "start": 240, "end": 336, "endExclusive": true },
+              "description": "After contact, the five petals unfold synchronously from 0 deg to 75 deg, opening into the bloom pose; the bead stays resting in the basin."
+            },
+            {
+              "beatId": "beat:final-hold",
+              "frameRange": { "start": 336, "end": 360, "endExclusive": true },
+              "description": "Hold the final readable bloom pose (petal opening angle 75 deg) unchanged across frames 336-359."
+            }
+          ],
+          "lines": [],
+          "audioCueRefs": ["sound:room-tone@1", "sound:bloom-chime@1"],
+          "subjectRefs": ["flower@1", "bead@3", "basin@1"]
+        }
+      ],
+      "entryState": {
+        "bead@3": "balanced above chute at [-0.82, 0.62, 0]",
+        "flower@1": "drooping, petal opening angle 0 deg"
+      },
+      "exitState": {
+        "bead@3": "resting in basin at [0.62, -0.56, 0]",
+        "flower@1": "bloom open, petal opening angle 75 deg, held"
+      },
+      "upstreamRefs": [
+        "setup:last-drop-chunk0@1",
+        "proj:last-drop-world@1"
+      ]
+    }
+  ],
+  "run": {
+    "runId": "run:last-drop-001",
+    "shortRef": "short:last-drop@1",
+    "projectRef": "proj:last-drop-world@1",
+    "modelAttempts": [
+      {
+        "attemptId": "attempt:setup-resolve",
+        "role": "setup",
+        "modelRef": "model:example-setup@1",
+        "chunkId": "chunk:0",
+        "outcome": "completed",
+        "upstreamRefs": ["proj:last-drop-world@1", "set:workshop-chute@1"]
+      },
+      {
+        "attemptId": "attempt:chunk1-write",
+        "role": "writer",
+        "modelRef": "model:example-writer@1",
+        "chunkId": "chunk:1",
+        "outcome": "completed",
+        "upstreamRefs": ["setup:last-drop-chunk0@1"]
+      },
+      {
+        "attemptId": "attempt:chunk2-shot2-write",
+        "role": "writer",
+        "modelRef": "model:example-writer@1",
+        "chunkId": "chunk:2",
+        "outcome": "completed",
+        "upstreamRefs": ["setup:last-drop-chunk0@1", "chunk:1@1"]
+      },
+      {
+        "attemptId": "attempt:chunk2-shot3-write",
+        "role": "writer",
+        "modelRef": "model:example-writer@1",
+        "chunkId": "chunk:2",
+        "outcome": "completed",
+        "upstreamRefs": ["setup:last-drop-chunk0@1", "chunk:1@1"]
+      },
+      {
+        "attemptId": "attempt:chunk2-repair",
+        "role": "repair",
+        "modelRef": "model:example-writer@1",
+        "chunkId": "chunk:2",
+        "outcome": "repaired",
+        "upstreamRefs": ["attempt:chunk2-shot3-write@1"]
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "artifactId": "artifact:last-drop-storyboard",
+      "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sizeBytes": 4096,
+      "producingStage": "handoff",
+      "grantRef": "grant:proj:last-drop-world@1",
+      "upstreamRefs": ["short:last-drop@1", "proj:last-drop-world@1"]
+    },
+    {
+      "artifactId": "artifact:last-drop-frames",
+      "contentHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "sizeBytes": 12582912,
+      "producingStage": "render",
+      "grantRef": "grant:proj:last-drop-world@1",
+      "upstreamRefs": ["artifact:last-drop-storyboard@1"]
+    },
+    {
+      "artifactId": "artifact:last-drop-mix",
+      "contentHash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "sizeBytes": 576000,
+      "producingStage": "mix",
+      "grantRef": "grant:proj:last-drop-world@1",
+      "upstreamRefs": ["artifact:last-drop-frames@1"]
+    }
+  ],
+  "upstreamRefs": [
+    "proj:last-drop-world@1",
+    "short:last-drop@1"
+  ],
+  "audioTrack": {
+    "present": true,
+    "kind": "foley-ambient"
+  }
+}
