@@ -10,6 +10,7 @@
 mod chunk_planner;
 mod edit_timeline;
 mod identity;
+mod pose_evaluator;
 mod shot;
 mod time;
 mod timeline;
@@ -17,6 +18,7 @@ mod timeline;
 pub use chunk_planner::*;
 pub use edit_timeline::*;
 pub use identity::*;
+pub use pose_evaluator::*;
 pub use shot::*;
 pub use time::*;
 pub use timeline::*;
