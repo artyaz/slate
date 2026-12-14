@@ -121,6 +121,12 @@ impl fmt::Display for ObservedCost {
 /// fully-known (or zero-cost) one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CostSummary {
+    /// The single ISO 4217 currency of the run's exact actual
+    /// costs. `None` when no actual request has an exact cost
+    /// (all unknown, or no attempts). Mixed currencies in one
+    /// run are rejected at record/settle time, so this is the
+    /// only currency `known_actual_minor` can be denominated in.
+    pub currency: Option<String>,
     /// Sum of every exact actual cost, in minor units.
     pub known_actual_minor: u128,
     /// Sum of reserved (held) amounts over actual requests.
@@ -440,6 +446,10 @@ pub enum TelemetryError {
     },
     /// Checked arithmetic overflowed (`u128` money / `u64` time).
     Overflow,
+    /// An exact cost presented a currency different from the
+    /// single currency already established for this run.
+    /// Minor units in different currencies are never summed.
+    CurrencyMismatch { expected: String, presented: String },
 }
 impl fmt::Display for TelemetryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -472,6 +482,15 @@ impl fmt::Display for TelemetryError {
                 attempt_id,
             } => write!(f, "no telemetry for {request_key} attempt {attempt_id}"),
             Self::Overflow => write!(f, "telemetry aggregation overflow"),
+            Self::CurrencyMismatch {
+                expected,
+                presented,
+            } => write!(
+                f,
+                "telemetry currency mismatch: expected {}, presented {}",
+                scrub_credentials(expected),
+                scrub_credentials(presented)
+            ),
         }
     }
 }
@@ -699,6 +718,10 @@ fn push_cost_summary_json(out: &mut String, summary: &CostSummary) {
         false,
     );
     push_bool_field(out, "has_unknown_cost", summary.has_unknown_cost, false);
+    match &summary.currency {
+        Some(currency) => push_str_field(out, "currency", currency, false),
+        None => out.push_str(",\"currency\":null"),
+    }
     json_escape_into(out, "exact_total_minor");
     out.push(':');
     match summary.exact_total_minor() {
@@ -862,6 +885,12 @@ pub struct ProductionTelemetryLedger {
     project_id: ProjectId,
     run_id: RunId,
     attempts: BTreeMap<(String, String), StageAttemptTelemetry>,
+    /// Insertion sequence per attempt key, assigned once when the
+    /// attempt is first recorded. Settlement updates an attempt in
+    /// place and keeps its original sequence, so "latest attempt"
+    /// means latest-recorded, not lexicographically last.
+    attempt_sequences: BTreeMap<(String, String), u64>,
+    next_attempt_sequence: u64,
     /// Reuse events whose key collides with a stored original
     /// attempt; counted once each, never stored as attempts.
     reused_collision_keys: BTreeSet<(String, String)>,
@@ -875,6 +904,8 @@ impl ProductionTelemetryLedger {
             project_id,
             run_id,
             attempts: BTreeMap::new(),
+            attempt_sequences: BTreeMap::new(),
+            next_attempt_sequence: 0,
             reused_collision_keys: BTreeSet::new(),
             validation_failures: Vec::new(),
             fallbacks: Vec::new(),
@@ -926,6 +957,44 @@ impl ProductionTelemetryLedger {
             attempt.attempt_id.as_str().to_string(),
         )
     }
+    fn assign_attempt_sequence(&mut self, key: &(String, String)) {
+        if !self.attempt_sequences.contains_key(key) {
+            let sequence = self.next_attempt_sequence;
+            self.next_attempt_sequence += 1;
+            self.attempt_sequences.insert(key.clone(), sequence);
+        }
+    }
+    /// The single currency established by stored exact costs,
+    /// optionally ignoring one attempt key (the one being settled).
+    fn established_currency(&self, exclude: Option<&(String, String)>) -> Option<String> {
+        for (key, attempt) in &self.attempts {
+            if Some(key) == exclude {
+                continue;
+            }
+            if let ObservedCost::Exact { currency, .. } = &attempt.actual_cost {
+                return Some(currency.clone());
+            }
+        }
+        None
+    }
+    fn check_currency(
+        &self,
+        cost: &ObservedCost,
+        exclude: Option<&(String, String)>,
+    ) -> Result<(), TelemetryError> {
+        let ObservedCost::Exact { currency, .. } = cost else {
+            return Ok(());
+        };
+        if let Some(expected) = self.established_currency(exclude) {
+            if expected != *currency {
+                return Err(TelemetryError::CurrencyMismatch {
+                    expected,
+                    presented: currency.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
     fn conflict(attempt: &StageAttemptTelemetry, detail: &str) -> TelemetryError {
         TelemetryError::Conflict {
             request_key: attempt.request_key.clone(),
@@ -944,7 +1013,9 @@ impl ProductionTelemetryLedger {
         let telemetry = telemetry.scrubbed();
         let key = Self::key(&telemetry);
         let Some(existing) = self.attempts.get(&key) else {
+            self.check_currency(&telemetry.actual_cost, None)?;
             let reused = telemetry.is_reused();
+            self.assign_attempt_sequence(&key);
             self.attempts.insert(key, telemetry);
             return Ok(if reused {
                 RecordOutcome::ReusedRecorded
@@ -970,9 +1041,18 @@ impl ProductionTelemetryLedger {
         if existing.is_reused() {
             // An actual request arriving under a key previously
             // recorded only as a reuse placeholder replaces it.
+            self.check_currency(&telemetry.actual_cost, Some(&key))?;
             self.attempts.insert(key, telemetry);
             return Ok(RecordOutcome::Recorded);
         }
+        // Snapshot the immutable-identity comparison before any
+        // in-place settlement: settling an unknown-cost record
+        // under a different stage/subject would charge the wrong
+        // stage, so any identity divergence is a conflict.
+        let identity_mismatch = existing.project_id != telemetry.project_id
+            || existing.run_id != telemetry.run_id
+            || existing.stage_id != telemetry.stage_id
+            || existing.subject_id != telemetry.subject_id;
         match (&existing.actual_cost, &telemetry.actual_cost) {
             (ObservedCost::Exact { .. }, ObservedCost::Exact { .. }) => Err(Self::conflict(
                 &telemetry,
@@ -983,10 +1063,23 @@ impl ProductionTelemetryLedger {
                 "settled exact cost cannot be downgraded to unknown",
             )),
             (ObservedCost::Unknown { .. }, ObservedCost::Exact { .. }) => {
+                if identity_mismatch {
+                    return Err(Self::conflict(
+                        &telemetry,
+                        "attempt identity mismatch for the same request and attempt",
+                    ));
+                }
+                self.check_currency(&telemetry.actual_cost, Some(&key))?;
                 self.settle_in_place(key, telemetry)?;
                 Ok(RecordOutcome::Settled)
             }
             (ObservedCost::Unknown { .. }, ObservedCost::Unknown { .. }) => {
+                if identity_mismatch {
+                    return Err(Self::conflict(
+                        &telemetry,
+                        "attempt identity mismatch for the same request and attempt",
+                    ));
+                }
                 self.settle_in_place(key, telemetry)?;
                 Ok(RecordOutcome::Updated)
             }
@@ -1063,6 +1156,7 @@ impl ProductionTelemetryLedger {
                 detail: "settled exact cost cannot change".to_string(),
             });
         }
+        self.check_currency(&actual_cost, Some(&key))?;
         let incoming = StageAttemptTelemetry {
             project_id: existing.project_id.clone(),
             run_id: existing.run_id.clone(),
@@ -1119,7 +1213,20 @@ impl ProductionTelemetryLedger {
                 .checked_add(u128::from(attempt.reserved_cost))
                 .ok_or(TelemetryError::Overflow)?;
             match &attempt.actual_cost {
-                ObservedCost::Exact { minor_units, .. } => {
+                ObservedCost::Exact {
+                    minor_units,
+                    currency,
+                } => {
+                    match &summary.currency {
+                        Some(expected) if expected != currency => {
+                            return Err(TelemetryError::CurrencyMismatch {
+                                expected: expected.clone(),
+                                presented: currency.clone(),
+                            });
+                        }
+                        Some(_) => {}
+                        None => summary.currency = Some(currency.clone()),
+                    }
                     summary.known_actual_minor = summary
                         .known_actual_minor
                         .checked_add(u128::from(*minor_units))
@@ -1263,38 +1370,81 @@ impl ProductionTelemetryLedger {
 
         let status = self
             .explicit_status
-            .unwrap_or_else(|| derived_status(&attempts));
+            .unwrap_or_else(|| derived_status(&attempts, &self.attempt_sequences));
 
+        // Sort by every serialized field so the canonical JSON is
+        // invariant to insertion order even when the leading keys tie.
         let mut validation_failures = self.validation_failures.clone();
         validation_failures.sort_by(|x, y| {
             (
+                x.project_id.as_str(),
+                x.run_id.as_str(),
                 x.stage_id.as_str(),
                 x.subject_id.as_str(),
                 x.attempt_id.as_str(),
                 x.rule_code.as_str(),
+                x.detail.as_str(),
+                x.artifact_hash
+                    .as_ref()
+                    .map(|hash| hash.as_str().to_string()),
             )
                 .cmp(&(
+                    y.project_id.as_str(),
+                    y.run_id.as_str(),
                     y.stage_id.as_str(),
                     y.subject_id.as_str(),
                     y.attempt_id.as_str(),
                     y.rule_code.as_str(),
+                    y.detail.as_str(),
+                    y.artifact_hash
+                        .as_ref()
+                        .map(|hash| hash.as_str().to_string()),
                 ))
         });
+        fn cost_sort_key(cost: &ObservedCost) -> (u8, u64, String) {
+            match cost {
+                ObservedCost::Exact {
+                    minor_units,
+                    currency,
+                } => (0, *minor_units, currency.clone()),
+                ObservedCost::Unknown { reason } => (1, 0, reason.clone()),
+            }
+        }
         let mut fallbacks = self.fallbacks.clone();
         fallbacks.sort_by(|x, y| {
             (
+                x.project_id.as_str(),
+                x.run_id.as_str(),
                 x.stage_id.as_str(),
                 x.subject_id.as_str(),
+                x.attempt_id
+                    .as_ref()
+                    .map(|attempt| attempt.as_str().to_string()),
                 x.primary_option.as_str(),
                 x.selected_fallback.as_str(),
+                x.reason.as_str(),
                 x.trigger_code.as_str(),
+                cost_sort_key(&x.cost_impact),
+                x.artifact_hash
+                    .as_ref()
+                    .map(|hash| hash.as_str().to_string()),
             )
                 .cmp(&(
+                    y.project_id.as_str(),
+                    y.run_id.as_str(),
                     y.stage_id.as_str(),
                     y.subject_id.as_str(),
+                    y.attempt_id
+                        .as_ref()
+                        .map(|attempt| attempt.as_str().to_string()),
                     y.primary_option.as_str(),
                     y.selected_fallback.as_str(),
+                    y.reason.as_str(),
                     y.trigger_code.as_str(),
+                    cost_sort_key(&y.cost_impact),
+                    y.artifact_hash
+                        .as_ref()
+                        .map(|hash| hash.as_str().to_string()),
                 ))
         });
 
@@ -1314,11 +1464,17 @@ impl ProductionTelemetryLedger {
     }
 }
 
-fn derived_status(attempts: &[StageAttemptTelemetry]) -> RunReportStatus {
-    // A (stage, subject) is failed/unknown/cancelled only when it
-    // has no succeeding actual attempt (a later retry success
-    // supersedes an earlier failure for the run status, while the
-    // failed attempt stays listed in `failed_stages`).
+fn derived_status(
+    attempts: &[StageAttemptTelemetry],
+    attempt_sequences: &BTreeMap<(String, String), u64>,
+) -> RunReportStatus {
+    // Each (stage, subject) group's status comes from its latest
+    // recorded actual attempt (by insertion sequence, kept on
+    // in-place settlement): a later retry success supersedes an
+    // earlier failure, and a later failure is not masked by an
+    // earlier success. Reused-checkpoint records are not actual
+    // requests, so a reuse after a success leaves the group's
+    // latest actual attempt — the success — in charge.
     let mut groups: BTreeMap<(String, String), Vec<&StageAttemptTelemetry>> = BTreeMap::new();
     for attempt in attempts.iter().filter(|a| a.is_actual_request()) {
         groups
@@ -1332,30 +1488,31 @@ fn derived_status(attempts: &[StageAttemptTelemetry]) -> RunReportStatus {
     if groups.is_empty() {
         return RunReportStatus::Pending;
     }
+    let sequence_of = |attempt: &StageAttemptTelemetry| {
+        let key = (
+            attempt.request_key.as_str().to_string(),
+            attempt.attempt_id.as_str().to_string(),
+        );
+        (
+            attempt_sequences.get(&key).copied().unwrap_or(0),
+            key.0,
+            key.1,
+        )
+    };
     let mut any_succeeded = false;
     let mut any_failed = false;
     let mut any_unknown = false;
     let mut any_cancelled = false;
     for group in groups.values() {
-        let succeeded = group
-            .iter()
-            .any(|a| matches!(a.outcome, StageAttemptOutcome::Succeeded));
-        any_succeeded |= succeeded;
-        if succeeded {
+        let Some(latest) = group.iter().max_by_key(|attempt| sequence_of(attempt)) else {
             continue;
-        }
-        if group.iter().any(|a| a.outcome.is_failed()) {
-            any_failed = true;
-        } else if group
-            .iter()
-            .any(|a| matches!(a.outcome, StageAttemptOutcome::OutcomeUnknown))
-        {
-            any_unknown = true;
-        } else if group
-            .iter()
-            .any(|a| matches!(a.outcome, StageAttemptOutcome::Cancelled))
-        {
-            any_cancelled = true;
+        };
+        match &latest.outcome {
+            StageAttemptOutcome::Succeeded => any_succeeded = true,
+            StageAttemptOutcome::Failed { .. } => any_failed = true,
+            StageAttemptOutcome::OutcomeUnknown => any_unknown = true,
+            StageAttemptOutcome::Cancelled => any_cancelled = true,
+            StageAttemptOutcome::ReusedCheckpoint | StageAttemptOutcome::ReusedFromCheckpoint => {}
         }
     }
     if any_failed {

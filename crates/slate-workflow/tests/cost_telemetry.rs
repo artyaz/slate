@@ -710,3 +710,350 @@ fn large_costs_aggregate_in_checked_u128_and_scope_is_enforced() {
     }
     assert_eq!(slow.report(), Err(TelemetryError::Overflow));
 }
+
+#[test]
+fn unknown_cost_settlement_with_mismatched_identity_conflicts() {
+    let proj = project("project-sla73");
+    let run_id = run("run-sla73-5");
+    let mut ledger = ProductionTelemetryLedger::new(proj.clone(), run_id.clone());
+    ledger
+        .record_attempt(telemetry(
+            &proj,
+            &run_id,
+            "voice",
+            "subject-1",
+            "run-sla73-5:voice:1",
+            "voice-attempt-1",
+            10,
+            80,
+            ObservedCost::unknown("provider response lost"),
+            StageAttemptOutcome::OutcomeUnknown,
+            None,
+            vec![],
+        ))
+        .unwrap();
+
+    // Same (request_key, attempt_id) but a different stage: the
+    // settlement must conflict instead of charging the new stage.
+    let wrong_stage = telemetry(
+        &proj,
+        &run_id,
+        "render",
+        "subject-1",
+        "run-sla73-5:voice:1",
+        "voice-attempt-1",
+        12,
+        80,
+        ObservedCost::exact(75, "USD"),
+        StageAttemptOutcome::Succeeded,
+        None,
+        vec![hash('e')],
+    );
+    assert!(matches!(
+        ledger.record_attempt(wrong_stage),
+        Err(TelemetryError::Conflict { .. })
+    ));
+
+    // Same key but a different subject: also a conflict.
+    let wrong_subject = telemetry(
+        &proj,
+        &run_id,
+        "voice",
+        "subject-2",
+        "run-sla73-5:voice:1",
+        "voice-attempt-1",
+        12,
+        80,
+        ObservedCost::exact(75, "USD"),
+        StageAttemptOutcome::Succeeded,
+        None,
+        vec![hash('e')],
+    );
+    assert!(matches!(
+        ledger.record_attempt(wrong_subject),
+        Err(TelemetryError::Conflict { .. })
+    ));
+
+    // An unknown-to-unknown update under a different stage conflicts too.
+    let wrong_stage_unknown = telemetry(
+        &proj,
+        &run_id,
+        "render",
+        "subject-1",
+        "run-sla73-5:voice:1",
+        "voice-attempt-1",
+        12,
+        80,
+        ObservedCost::unknown("still lost"),
+        StageAttemptOutcome::OutcomeUnknown,
+        None,
+        vec![],
+    );
+    assert!(matches!(
+        ledger.record_attempt(wrong_stage_unknown),
+        Err(TelemetryError::Conflict { .. })
+    ));
+
+    // Nothing settled: the original attempt is still unknown-cost.
+    let report = ledger.report().unwrap();
+    assert_eq!(report.cost_summary.unknown_cost_request_count, 1);
+    assert_eq!(report.cost_summary.exact_total_minor(), None);
+    assert_eq!(report.stages.len(), 1);
+    assert_eq!(report.stages[0].stage_id, stage("voice"));
+}
+
+#[test]
+fn mixed_currencies_in_one_run_are_rejected() {
+    let proj = project("project-sla73");
+    let run_id = run("run-sla73-6");
+    let mut ledger = ProductionTelemetryLedger::new(proj.clone(), run_id.clone());
+    ledger
+        .record_attempt(telemetry(
+            &proj,
+            &run_id,
+            "plan",
+            "subject-1",
+            "run-sla73-6:plan:1",
+            "plan-attempt-1",
+            10,
+            100,
+            ObservedCost::exact(100, "USD"),
+            StageAttemptOutcome::Succeeded,
+            None,
+            vec![],
+        ))
+        .unwrap();
+    assert_eq!(ledger.summary().unwrap().currency, Some("USD".to_string()));
+
+    // 100 JPY cannot be added to 100 USD in the same run.
+    let yen = telemetry(
+        &proj,
+        &run_id,
+        "render",
+        "subject-1",
+        "run-sla73-6:render:1",
+        "render-attempt-1",
+        10,
+        100,
+        ObservedCost::exact(100, "JPY"),
+        StageAttemptOutcome::Succeeded,
+        None,
+        vec![],
+    );
+    assert!(matches!(
+        ledger.record_attempt(yen),
+        Err(TelemetryError::CurrencyMismatch { .. })
+    ));
+    let report = ledger.report().unwrap();
+    assert_eq!(report.cost_summary.currency, Some("USD".to_string()));
+    assert_eq!(report.cost_summary.known_actual_minor, 100);
+    assert!(report.to_json().contains("\"currency\":\"USD\""));
+
+    // Settling an unknown-cost attempt into a second currency fails too.
+    ledger
+        .record_attempt(telemetry(
+            &proj,
+            &run_id,
+            "voice",
+            "subject-1",
+            "run-sla73-6:voice:1",
+            "voice-attempt-1",
+            10,
+            10,
+            ObservedCost::unknown("provider response lost"),
+            StageAttemptOutcome::OutcomeUnknown,
+            None,
+            vec![],
+        ))
+        .unwrap();
+    assert!(matches!(
+        ledger.settle_attempt(
+            &request_key("run-sla73-6:voice:1"),
+            &attempt("voice-attempt-1"),
+            ObservedCost::exact(100, "JPY"),
+            StageAttemptOutcome::Succeeded,
+            None,
+            10,
+            vec![],
+        ),
+        Err(TelemetryError::CurrencyMismatch { .. })
+    ));
+    // The same settlement in the run currency succeeds.
+    assert_eq!(
+        ledger
+            .settle_attempt(
+                &request_key("run-sla73-6:voice:1"),
+                &attempt("voice-attempt-1"),
+                ObservedCost::exact(50, "USD"),
+                StageAttemptOutcome::Succeeded,
+                None,
+                10,
+                vec![],
+            )
+            .unwrap(),
+        RecordOutcome::Settled
+    );
+    assert_eq!(
+        ledger.report().unwrap().cost_summary.exact_total_minor(),
+        Some(150)
+    );
+}
+
+#[test]
+fn latest_attempt_for_stage_subject_determines_derived_status() {
+    let proj = project("project-sla73");
+
+    // Succeeded recorded first, later Failed: status is Failed.
+    // The failed attempt's ids sort first lexicographically, so
+    // this also proves latest means latest-recorded, not last-sorted.
+    let run_id = run("run-sla73-7");
+    let mut ledger = ProductionTelemetryLedger::new(proj.clone(), run_id.clone());
+    ledger
+        .record_attempt(telemetry(
+            &proj,
+            &run_id,
+            "render",
+            "subject-1",
+            "run-sla73-7:render:2",
+            "render-attempt-2",
+            10,
+            10,
+            ObservedCost::exact(10, "USD"),
+            StageAttemptOutcome::Succeeded,
+            None,
+            vec![],
+        ))
+        .unwrap();
+    ledger
+        .record_attempt(telemetry(
+            &proj,
+            &run_id,
+            "render",
+            "subject-1",
+            "run-sla73-7:render:1",
+            "render-attempt-1",
+            10,
+            10,
+            ObservedCost::exact(10, "USD"),
+            StageAttemptOutcome::Failed {
+                class: StageFailureClass::Temporary,
+                reason: "provider 503 transient".to_string(),
+            },
+            None,
+            vec![],
+        ))
+        .unwrap();
+    assert_eq!(ledger.report().unwrap().status, RunReportStatus::Failed);
+
+    // Failed recorded first, later retry Succeeded: status is Succeeded.
+    let run_id = run("run-sla73-8");
+    let mut retry = ProductionTelemetryLedger::new(proj.clone(), run_id.clone());
+    retry
+        .record_attempt(telemetry(
+            &proj,
+            &run_id,
+            "render",
+            "subject-1",
+            "run-sla73-8:render:1",
+            "render-attempt-1",
+            10,
+            10,
+            ObservedCost::exact(10, "USD"),
+            StageAttemptOutcome::Failed {
+                class: StageFailureClass::Temporary,
+                reason: "provider 503 transient".to_string(),
+            },
+            None,
+            vec![],
+        ))
+        .unwrap();
+    retry
+        .record_attempt(telemetry(
+            &proj,
+            &run_id,
+            "render",
+            "subject-1",
+            "run-sla73-8:render:2",
+            "render-attempt-2",
+            10,
+            10,
+            ObservedCost::exact(10, "USD"),
+            StageAttemptOutcome::Succeeded,
+            None,
+            vec![],
+        ))
+        .unwrap();
+    // A checkpoint reuse after the success keeps the status Succeeded.
+    retry
+        .record_attempt(StageAttemptTelemetry::reused_from_checkpoint(
+            proj.clone(),
+            run_id.clone(),
+            stage("render"),
+            subject("subject-1"),
+            request_key("run-sla73-8:render:3"),
+            attempt("render-attempt-3"),
+            0,
+            "USD",
+            vec![hash('c')],
+        ))
+        .unwrap();
+    assert_eq!(retry.report().unwrap().status, RunReportStatus::Succeeded);
+}
+
+#[test]
+fn canonical_json_is_invariant_to_tied_insertion_order() {
+    let proj = project("project-sla73");
+    let run_id = run("run-sla73-9");
+
+    let fallback = |reason: &str, minor: u64, artifact: char| FallbackDecision {
+        project_id: proj.clone(),
+        run_id: run_id.clone(),
+        stage_id: stage("render"),
+        subject_id: subject("subject-1"),
+        attempt_id: Some(attempt("render-attempt-1")),
+        primary_option: "primary-renderer-v1".to_string(),
+        selected_fallback: "fallback-renderer-v2".to_string(),
+        reason: reason.to_string(),
+        trigger_code: "primary_unavailable".to_string(),
+        cost_impact: ObservedCost::exact(minor, "USD"),
+        artifact_hash: Some(hash(artifact)),
+    };
+    let failure = |detail: &str, artifact: char| ValidationFailureRecord {
+        project_id: proj.clone(),
+        run_id: run_id.clone(),
+        stage_id: stage("render"),
+        subject_id: subject("subject-1"),
+        attempt_id: attempt("render-attempt-1"),
+        rule_code: "render.output_present".to_string(),
+        detail: detail.to_string(),
+        artifact_hash: Some(hash(artifact)),
+    };
+    // The two fallbacks (and failures) tie on every leading sort key;
+    // only later fields differ.
+    let fallbacks = [
+        fallback("alpha reason", 20, 'a'),
+        fallback("beta reason", 10, 'b'),
+    ];
+    let failures = [failure("alpha detail", 'a'), failure("beta detail", 'b')];
+
+    let mut forward = ProductionTelemetryLedger::new(proj.clone(), run_id.clone());
+    for decision in &fallbacks {
+        forward.record_fallback(decision.clone()).unwrap();
+    }
+    for record in &failures {
+        forward.record_validation_failure(record.clone()).unwrap();
+    }
+
+    let mut reverse = ProductionTelemetryLedger::new(proj.clone(), run_id.clone());
+    for decision in fallbacks.iter().rev() {
+        reverse.record_fallback(decision.clone()).unwrap();
+    }
+    for record in failures.iter().rev() {
+        reverse.record_validation_failure(record.clone()).unwrap();
+    }
+
+    assert_eq!(
+        forward.report().unwrap().to_json(),
+        reverse.report().unwrap().to_json()
+    );
+}
