@@ -1106,6 +1106,36 @@ pub enum ShotPlanError {
         field: &'static str,
         value: String,
     },
+    /// A shot sits inside a chunk plan for a different chunk than its
+    /// own `chunk_id`.
+    ShotChunkMismatch {
+        shot_id: String,
+        expected_chunk_id: ChunkId,
+        actual_chunk_id: ChunkId,
+    },
+    /// A shot lists a beat whose chunk-local interval does not strictly
+    /// overlap the shot's local frame range.
+    BeatTemporalMismatch {
+        shot_id: String,
+        beat_id: String,
+        shot_start: u32,
+        shot_end: u32,
+        beat_start: u32,
+        beat_end: u32,
+    },
+    /// The union of a shot's beats leaves part of its local frame range
+    /// uncovered.
+    ShotBeatCoverageGap {
+        shot_id: String,
+        expected_start: u32,
+        actual_start: u32,
+    },
+    /// A line cue belongs to a different chunk or beat than the shot
+    /// carrying it.
+    CueOwnerMismatch {
+        cue_id: String,
+        shot_id: String,
+    },
     EmptyBeatIds {
         shot_id: String,
     },
@@ -1289,6 +1319,43 @@ impl fmt::Display for ShotPlanError {
                 f,
                 "invalid identifier in {field} (control characters are forbidden): {}",
                 escaped(value)
+            ),
+            Self::ShotChunkMismatch {
+                shot_id,
+                expected_chunk_id,
+                actual_chunk_id,
+            } => write!(
+                f,
+                "shot {} belongs to {actual_chunk_id}, not its enclosing chunk plan {expected_chunk_id}",
+                escaped(shot_id)
+            ),
+            Self::BeatTemporalMismatch {
+                shot_id,
+                beat_id,
+                shot_start,
+                shot_end,
+                beat_start,
+                beat_end,
+            } => write!(
+                f,
+                "shot {} local range [{shot_start}, {shot_end}) does not overlap beat {} local range [{beat_start}, {beat_end})",
+                escaped(shot_id),
+                escaped(beat_id)
+            ),
+            Self::ShotBeatCoverageGap {
+                shot_id,
+                expected_start,
+                actual_start,
+            } => write!(
+                f,
+                "shot {} beats leave frames from {expected_start} uncovered (next covered frame {actual_start})",
+                escaped(shot_id)
+            ),
+            Self::CueOwnerMismatch { cue_id, shot_id } => write!(
+                f,
+                "line cue {} belongs to a different chunk or beat than shot {}",
+                escaped(cue_id),
+                escaped(shot_id)
             ),
             Self::EmptyBeatIds { shot_id } => {
                 write!(f, "shot {} covers no beats", escaped(shot_id))
@@ -1579,28 +1646,44 @@ fn deterministic_content_hash(seed: &str) -> ContentHash {
     ContentHash::new(repeated).expect("deterministic hash is 64 lowercase hex digits")
 }
 
-/// Indexed view of an approved script for validation.
+/// Indexed view of an approved script for validation. Each cue keeps
+/// its owning beat (whose `chunk_id` is the cue's owning chunk) and
+/// each beat keeps its chunk-local interval, so shot validation can
+/// bind beats and cues temporally to the shot that carries them.
 struct ScriptIndex<'a> {
     beats: BTreeMap<&'a str, &'a ApprovedBeatScript>,
     actions: BTreeMap<&'a str, (&'a ScriptAction, &'a ApprovedBeatScript)>,
-    cues: BTreeMap<&'a str, &'a ScriptLineCue>,
+    cues: BTreeMap<&'a str, (&'a ScriptLineCue, &'a ApprovedBeatScript)>,
+    beat_local_ranges: BTreeMap<&'a str, (u32, u32)>,
 }
 fn index_script(script: &ApprovedScript) -> ScriptIndex<'_> {
     let mut index = ScriptIndex {
         beats: BTreeMap::new(),
         actions: BTreeMap::new(),
         cues: BTreeMap::new(),
+        beat_local_ranges: BTreeMap::new(),
     };
     for chunk in &script.chunks {
         for beat in &chunk.beats {
             index.beats.insert(beat.beat_id.as_str(), beat);
+            let local_start = beat
+                .frame_range
+                .start()
+                .saturating_sub(chunk.frame_range.start());
+            let local_end = beat
+                .frame_range
+                .end()
+                .saturating_sub(chunk.frame_range.start());
+            index
+                .beat_local_ranges
+                .insert(beat.beat_id.as_str(), (local_start, local_end));
             for action in &beat.actions {
                 index
                     .actions
                     .insert(action.action_id.as_str(), (action, beat));
             }
             for cue in &beat.line_cues {
-                index.cues.insert(cue.cue_id.as_str(), cue);
+                index.cues.insert(cue.cue_id.as_str(), (cue, beat));
             }
         }
     }
@@ -1751,6 +1834,13 @@ pub fn validate_shot_plan(
             });
         }
         for shot in &shots {
+            if shot.chunk_id != chunk.chunk_id {
+                return Err(ShotPlanError::ShotChunkMismatch {
+                    shot_id: shot.shot_id.clone(),
+                    expected_chunk_id: chunk.chunk_id,
+                    actual_chunk_id: shot.chunk_id,
+                });
+            }
             validate_shot_fields(shot, catalog, &index)?;
             if !seen_shot_ids.insert(shot.shot_id.as_str()) {
                 return Err(ShotPlanError::DuplicateShotId {
@@ -1767,11 +1857,12 @@ pub fn validate_shot_plan(
                     });
                 }
                 covered_cues.insert(cue.cue_id.as_str());
-                let script_cue = index.cues.get(cue.cue_id.as_str()).ok_or_else(|| {
-                    ShotPlanError::OrphanCue {
-                        cue_id: cue.cue_id.clone(),
-                    }
-                })?;
+                let (script_cue, _owner_beat) =
+                    index.cues.get(cue.cue_id.as_str()).ok_or_else(|| {
+                        ShotPlanError::OrphanCue {
+                            cue_id: cue.cue_id.clone(),
+                        }
+                    })?;
                 if *script_cue != cue {
                     return Err(ShotPlanError::CueMismatch {
                         cue_id: cue.cue_id.clone(),
@@ -1851,25 +1942,35 @@ pub fn validate_shot_plan(
             }
         }
     }
-    // Camera direction survives cuts.
+    // Camera direction survives cuts. A stationary shot is a neutral
+    // transition: entering or leaving it never fails, and it resets
+    // the tracked active side, direction and axis heading, so the
+    // next non-stationary shot starts a fresh continuity track.
     if plan.camera_direction_policy.enforce_180_degree_rule {
-        for pair in ordered_shots.windows(2) {
-            let (prev, next) = (pair[0], pair[1]);
-            if prev.continuity_key() != next.continuity_key()
-                || prev.location_id != next.location_id
-            {
+        let mut active: Option<&PlannedShot> = None;
+        for next in &ordered_shots {
+            if next.screen_direction.is_stationary() {
+                active = None;
                 continue;
             }
-            let flipped_side = prev.camera_side != next.camera_side;
-            let reversed_direction = prev.screen_direction.is_opposite_to(next.screen_direction);
-            let crossed_axis =
-                angular_difference_deg(prev.axis_heading_deg, next.axis_heading_deg) > 90.0;
-            if flipped_side || reversed_direction || crossed_axis {
-                return Err(ShotPlanError::CameraDirectionReversed {
-                    previous_shot_id: prev.shot_id.clone(),
-                    shot_id: next.shot_id.clone(),
-                });
+            if let Some(prev) = active {
+                if prev.continuity_key() == next.continuity_key()
+                    && prev.location_id == next.location_id
+                {
+                    let flipped_side = prev.camera_side != next.camera_side;
+                    let reversed_direction =
+                        prev.screen_direction.is_opposite_to(next.screen_direction);
+                    let crossed_axis =
+                        angular_difference_deg(prev.axis_heading_deg, next.axis_heading_deg) > 90.0;
+                    if flipped_side || reversed_direction || crossed_axis {
+                        return Err(ShotPlanError::CameraDirectionReversed {
+                            previous_shot_id: prev.shot_id.clone(),
+                            shot_id: next.shot_id.clone(),
+                        });
+                    }
+                }
             }
+            active = Some(next);
         }
     }
     Ok(())
@@ -1895,6 +1996,7 @@ fn validate_shot_fields(
         });
     }
     let mut seen_beats: BTreeSet<&str> = BTreeSet::new();
+    let mut beat_intervals: Vec<(u32, u32)> = Vec::new();
     for beat_id in &shot.beat_ids {
         validate_id(beat_id, "beat_id")?;
         if !seen_beats.insert(beat_id.as_str()) {
@@ -1912,6 +2014,47 @@ fn validate_shot_fields(
                 });
             }
         }
+        let (beat_start, beat_end) = index.beat_local_ranges[beat_id.as_str()];
+        let overlap_start = shot.local_frame_range.start().max(beat_start);
+        let overlap_end = shot.local_frame_range.end().min(beat_end);
+        if overlap_start >= overlap_end {
+            return Err(ShotPlanError::BeatTemporalMismatch {
+                shot_id: shot.shot_id.clone(),
+                beat_id: beat_id.clone(),
+                shot_start: shot.local_frame_range.start(),
+                shot_end: shot.local_frame_range.end(),
+                beat_start,
+                beat_end,
+            });
+        }
+        beat_intervals.push((beat_start, beat_end));
+    }
+    // The union of the listed beats (clipped to the shot) must cover
+    // every frame of the shot, so a shot cannot claim beats that leave
+    // part of its range outside the claimed action.
+    beat_intervals.sort_unstable();
+    let mut cursor = shot.local_frame_range.start();
+    for (beat_start, beat_end) in &beat_intervals {
+        let clipped_start = (*beat_start).max(shot.local_frame_range.start());
+        let clipped_end = (*beat_end).min(shot.local_frame_range.end());
+        if clipped_start > cursor {
+            return Err(ShotPlanError::ShotBeatCoverageGap {
+                shot_id: shot.shot_id.clone(),
+                expected_start: cursor,
+                actual_start: clipped_start,
+            });
+        }
+        cursor = cursor.max(clipped_end);
+        if cursor >= shot.local_frame_range.end() {
+            break;
+        }
+    }
+    if cursor < shot.local_frame_range.end() {
+        return Err(ShotPlanError::ShotBeatCoverageGap {
+            shot_id: shot.shot_id.clone(),
+            expected_start: cursor,
+            actual_start: shot.local_frame_range.end(),
+        });
     }
     validate_id(&shot.location_id, "location_id")?;
     if !catalog.has_location(&shot.location_id) {
@@ -1974,6 +2117,26 @@ fn validate_shot_fields(
                 cue_id: cue.cue_id.clone(),
                 shot_id: shot.shot_id.clone(),
             });
+        }
+        // The cue must belong to this shot's chunk and one of its
+        // beats, and lie inside the owning beat's local range. An
+        // unknown cue is left for the caller's orphan check.
+        if let Some((_script_cue, owner_beat)) = index.cues.get(cue.cue_id.as_str()) {
+            if shot.chunk_id != owner_beat.chunk_id
+                || !shot.beat_ids.iter().any(|b| b == &owner_beat.beat_id)
+            {
+                return Err(ShotPlanError::CueOwnerMismatch {
+                    cue_id: cue.cue_id.clone(),
+                    shot_id: shot.shot_id.clone(),
+                });
+            }
+            let (beat_start, beat_end) = index.beat_local_ranges[owner_beat.beat_id.as_str()];
+            if cue.local_range.start() < beat_start || cue.local_range.end() > beat_end {
+                return Err(ShotPlanError::CueOutOfBounds {
+                    cue_id: cue.cue_id.clone(),
+                    shot_id: shot.shot_id.clone(),
+                });
+            }
         }
     }
     shot.validate_camera()

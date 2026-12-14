@@ -697,3 +697,157 @@ fn non_finite_and_separator_inputs_are_rejected() {
         }
     ));
 }
+
+#[test]
+fn shot_assigned_to_other_chunk_inside_chunk_plan_is_rejected() {
+    let (script, catalog, mut plan) = planned();
+    shot_mut(&mut plan, "shot:1-1").chunk_id = chunk(2);
+    assert_eq!(
+        compile(&script, &catalog, &plan).unwrap_err(),
+        ShotPlanError::ShotChunkMismatch {
+            shot_id: "shot:1-1".to_string(),
+            expected_chunk_id: chunk(1),
+            actual_chunk_id: chunk(2),
+        }
+    );
+}
+
+#[test]
+fn beat_references_are_bound_temporally_to_the_shot_range() {
+    // (a) Swapping beat_ids between adjacent shots fails: each shot
+    // now claims only a beat that does not overlap its frames.
+    let (script, catalog, mut plan) = planned();
+    shot_mut(&mut plan, "shot:2-1").beat_ids = ids(&["beat:bead-lands"]);
+    shot_mut(&mut plan, "shot:2-2").beat_ids = ids(&["beat:bead-roll"]);
+    assert_eq!(
+        compile(&script, &catalog, &plan).unwrap_err(),
+        ShotPlanError::BeatTemporalMismatch {
+            shot_id: "shot:2-1".to_string(),
+            beat_id: "beat:bead-lands".to_string(),
+            shot_start: 0,
+            shot_end: 108,
+            beat_start: 108,
+            beat_end: 120,
+        }
+    );
+
+    // (b) A shot over [50, 100) claiming beat A [0, 50) and its action
+    // fails: the claimed beat does not strictly overlap the shot.
+    let script = ApprovedScript::from_chunks(
+        ShortId::new("short:two-beats".to_string()).unwrap(),
+        fps(24),
+        vec![ApprovedChunkScript::new(
+            chunk(1),
+            range(0, 100),
+            vec![
+                ApprovedBeatScript::new(
+                    "beat:a".to_string(),
+                    chunk(1),
+                    "set:workshop-chute".to_string(),
+                    range(0, 50),
+                    vec![action(
+                        "action:a",
+                        "Beat A happens",
+                        &["bead@3"],
+                        &[],
+                        ScreenDirection::LeftToRight,
+                    )],
+                    vec![],
+                ),
+                ApprovedBeatScript::new(
+                    "beat:b".to_string(),
+                    chunk(1),
+                    "set:workshop-chute".to_string(),
+                    range(50, 100),
+                    vec![action(
+                        "action:b",
+                        "Beat B happens",
+                        &["bead@3"],
+                        &[],
+                        ScreenDirection::LeftToRight,
+                    )],
+                    vec![],
+                ),
+            ],
+        )],
+    )
+    .unwrap();
+    let mut plan = plan_shot_plan_deterministically(&script, &catalog, &policy()).unwrap();
+    let claimed = shot_mut(&mut plan, "shot:1-2");
+    assert_eq!(claimed.local_frame_range, range(50, 100));
+    claimed.beat_ids = ids(&["beat:a"]);
+    claimed.covered_action_ids = ids(&["action:a"]);
+    assert_eq!(
+        compile(&script, &catalog, &plan).unwrap_err(),
+        ShotPlanError::BeatTemporalMismatch {
+            shot_id: "shot:1-2".to_string(),
+            beat_id: "beat:a".to_string(),
+            shot_start: 50,
+            shot_end: 100,
+            beat_start: 0,
+            beat_end: 50,
+        }
+    );
+
+    // A shot claiming only the first beat of its chunk cannot span the
+    // whole chunk: the union of its beats must cover its range.
+    let (script, catalog, mut plan) = planned();
+    plan.chunks[1].shots.retain(|s| s.shot_id == "shot:2-1");
+    shot_mut(&mut plan, "shot:2-1").local_frame_range = range(0, 120);
+    assert_eq!(
+        compile(&script, &catalog, &plan).unwrap_err(),
+        ShotPlanError::ShotBeatCoverageGap {
+            shot_id: "shot:2-1".to_string(),
+            expected_start: 108,
+            actual_start: 120,
+        }
+    );
+}
+
+#[test]
+fn cue_moved_into_another_chunk_is_rejected() {
+    let (script, catalog, mut plan) = planned();
+    let cue = shot_mut(&mut plan, "shot:2-2").line_cues[0].clone();
+    shot_mut(&mut plan, "shot:2-2").line_cues.clear();
+    // The cue range [108, 114) fits shot:1-1's local range, but the
+    // cue belongs to chunk 2 / beat:bead-lands, not chunk 1.
+    shot_mut(&mut plan, "shot:1-1").line_cues.push(cue);
+    assert_eq!(
+        compile(&script, &catalog, &plan).unwrap_err(),
+        ShotPlanError::CueOwnerMismatch {
+            cue_id: "cue:contact-click".to_string(),
+            shot_id: "shot:1-1".to_string(),
+        }
+    );
+}
+
+#[test]
+fn stationary_shot_resets_camera_continuity() {
+    // Direct LeftToRight (side A) -> RightToLeft (side B) still fails.
+    let (script, catalog, mut plan) = planned();
+    let direct = shot_mut(&mut plan, "shot:2-1");
+    direct.screen_direction = ScreenDirection::RightToLeft;
+    direct.camera_side = CameraSide::Right;
+    assert_eq!(
+        compile(&script, &catalog, &plan).unwrap_err(),
+        ShotPlanError::CameraDirectionReversed {
+            previous_shot_id: "shot:1-1".to_string(),
+            shot_id: "shot:2-1".to_string(),
+        }
+    );
+
+    // LeftToRight (side A) -> Stationary (neutral reset, even on side
+    // B with a swung axis) -> RightToLeft (side B) passes cleanly.
+    let (script, catalog, mut plan) = planned();
+    let neutral = shot_mut(&mut plan, "shot:2-1");
+    neutral.screen_direction = ScreenDirection::Stationary;
+    neutral.camera_side = CameraSide::Right;
+    neutral.axis_heading_deg = 180.0;
+    for shot_id in ["shot:2-2", "shot:3-1", "shot:3-2"] {
+        let shot = shot_mut(&mut plan, shot_id);
+        shot.screen_direction = ScreenDirection::RightToLeft;
+        shot.camera_side = CameraSide::Right;
+        shot.axis_heading_deg = 180.0;
+    }
+    assert!(compile(&script, &catalog, &plan).is_ok());
+}
