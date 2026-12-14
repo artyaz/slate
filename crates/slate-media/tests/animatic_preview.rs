@@ -399,7 +399,7 @@ fn deliberately_cropped_subject_pinpoints_shot_subject_and_frame() {
         (228, [1.62, 0.0, -0.2]),
         (239, [1.62, 0.0, -0.2]),
     ]);
-    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config());
+    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config()).unwrap();
     let cropped: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.kind == PreviewCheckKind::CroppedSubject)
@@ -431,7 +431,7 @@ fn missing_subject_is_identified() {
     let mut docs = clean_docs();
     docs[1].nodes.retain(|n| n.node_id != "node:bead");
     docs[1].channels.clear();
-    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config());
+    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config()).unwrap();
     let missing: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.kind == PreviewCheckKind::MissingSubject)
@@ -450,7 +450,7 @@ fn subject_completely_outside_frame_is_missing_not_cropped() {
         (228, [6.0, 0.0, -0.2]),
         (239, [6.0, 0.0, -0.2]),
     ]);
-    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config());
+    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config()).unwrap();
     assert!(
         diagnostics
             .iter()
@@ -464,7 +464,7 @@ fn subject_completely_outside_frame_is_missing_not_cropped() {
 #[test]
 fn missing_shot_coverage_and_timing_gap_are_identified() {
     let docs = vec![shot1(), shot3()];
-    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config());
+    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config()).unwrap();
     assert!(
         diagnostics
             .iter()
@@ -493,7 +493,7 @@ fn screen_direction_reversal_across_cut_is_detected() {
         (228, [-0.82, 0.0, 0.62]),
         (239, [-0.82, 0.0, 0.62]),
     ]);
-    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config());
+    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config()).unwrap();
     let reversed: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.kind == PreviewCheckKind::ScreenDirectionReversed)
@@ -510,7 +510,7 @@ fn screen_direction_reversal_across_cut_is_detected() {
     let mut plan = clean_plan();
     plan.shots[1].allow_direction_flip = true;
     plan.shots[1].expected_screen_direction = None;
-    let diagnostics = check_animatic_preview(&docs, &plan, &config());
+    let diagnostics = check_animatic_preview(&docs, &plan, &config()).unwrap();
     assert!(
         !diagnostics
             .iter()
@@ -559,7 +559,7 @@ fn repeated_failures_stop_under_configured_policy() {
 fn behind_camera_subject_is_reported() {
     let mut docs = clean_docs();
     docs[1] = shot2(&[(120, [0.0, -5.0, 0.0]), (239, [0.0, -5.0, 0.0])]);
-    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config());
+    let diagnostics = check_animatic_preview(&docs, &clean_plan(), &config()).unwrap();
     assert!(
         diagnostics
             .iter()
@@ -645,4 +645,329 @@ fn auto_plan_from_documents_advances_clean_scene() {
     let outcome = run_animatic_preview_auto(&docs, &config(), &PreviewPolicy::default()).unwrap();
     assert!(outcome.passed(), "diagnostics: {:?}", outcome.diagnostics);
     assert!(outcome.decision.is_auto_advance());
+}
+
+// --- Regression tests for the PR #59 review findings (SLA-77) ---
+
+fn bead_doc(shot_id: &str, start: i64, end: i64) -> ShotDocument {
+    let bead = node(
+        "node:bead",
+        Some("bead@3"),
+        Some(GeometryDef::Sphere { radius: 0.13 }),
+        None,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    );
+    make_shot(
+        shot_id,
+        start,
+        end,
+        [0.0, -5.0, 0.0],
+        [0.0, 0.0, 0.0],
+        vec![bead],
+        vec![],
+    )
+}
+
+fn bead_plan(shots: &[(&str, i64, i64)]) -> AnimaticPlan {
+    AnimaticPlan::new(
+        shots
+            .iter()
+            .map(|(shot_id, start, end)| {
+                PlannedShotExpectation::new(
+                    *shot_id,
+                    *start,
+                    *end,
+                    vec![SubjectRequirement::required("node:bead")],
+                )
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+fn carrier_doc(carrier_scale: [f64; 3], carrier_rotation: [f64; 3]) -> ShotDocument {
+    let mut carrier = node(
+        "node:carrier",
+        None,
+        None,
+        None,
+        [0.0, 0.0, 0.0],
+        carrier_rotation,
+    );
+    carrier.transform.scale = carrier_scale;
+    let payload = node(
+        "node:payload",
+        Some("bead@3"),
+        Some(GeometryDef::Box {
+            size: [0.6, 0.4, 0.4],
+        }),
+        Some("node:carrier"),
+        [0.3, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    );
+    make_shot(
+        "shot:1",
+        0,
+        10,
+        [0.0, -5.0, 0.0],
+        [0.0, 0.0, 0.0],
+        vec![carrier, payload],
+        vec![],
+    )
+}
+
+fn carrier_plan() -> AnimaticPlan {
+    AnimaticPlan::new(vec![PlannedShotExpectation::new(
+        "shot:1",
+        0,
+        10,
+        vec![SubjectRequirement::required("node:carrier")],
+    )])
+    .unwrap()
+}
+
+/// Finding 1: geometry bounds must reflect the full ancestor world
+/// transform (rotation + non-uniform scale), not just the node's local
+/// transform around its world location.
+#[test]
+fn ancestor_rotation_and_scale_shape_subject_bounds() {
+    // Framed baseline: identity ancestor, the payload is well inside
+    // the safe frame (world x in [0, 0.6] at depth ~5).
+    let framed = carrier_doc([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+    let diagnostics = check_animatic_preview(&[framed], &carrier_plan(), &config()).unwrap();
+    assert!(
+        diagnostics.is_empty(),
+        "identity ancestor must be framed cleanly: {diagnostics:?}"
+    );
+
+    // Non-uniform ancestor scale x6: the payload's full world x range
+    // becomes [0, 3.6] (NDC x up to ~1.4, cropped). The node's local
+    // bounds around its world center x=1.8 would be [1.5, 2.1]
+    // (NDC <= 0.82, safe) — the old bug passed this shot.
+    let scaled = carrier_doc([6.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+    let diagnostics = check_animatic_preview(&[scaled], &carrier_plan(), &config()).unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.kind == PreviewCheckKind::CroppedSubject
+                && d.shot_id == "shot:1"
+                && d.subject_id.as_deref() == Some("node:carrier")),
+        "ancestor-scaled subject must be cropped: {diagnostics:?}"
+    );
+
+    // Rotated + scaled ancestor (Ry 90deg, scale x10): the scaled
+    // x-extent [0, 6] rotates into the vertical axis (world z in
+    // [-6, 0], NDC y down to ~-1.37, cropped). Local-only bounds
+    // around the world center z=-3 would stay inside the safe frame.
+    let rotated = carrier_doc([10.0, 1.0, 1.0], [0.0, 90.0, 0.0]);
+    let diagnostics = check_animatic_preview(&[rotated], &carrier_plan(), &config()).unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.kind == PreviewCheckKind::CroppedSubject
+                && d.shot_id == "shot:1"
+                && d.subject_id.as_deref() == Some("node:carrier")),
+        "ancestor-rotated/scaled subject must be cropped: {diagnostics:?}"
+    );
+}
+
+/// Finding 2: direct callers of `check_animatic_preview` cannot bypass
+/// config validation (unbounded sampling / NaN safe margin).
+#[test]
+fn check_animatic_preview_validates_config_directly() {
+    let docs = clean_docs();
+    let plan = clean_plan();
+    let unbounded = AnimaticConfig {
+        sampling: KeyframeSampling::Uniform { count: u32::MAX },
+        ..config()
+    };
+    assert!(
+        matches!(
+            check_animatic_preview(&docs, &plan, &unbounded),
+            Err(AnimaticError::InvalidConfig { .. })
+        ),
+        "u32::MAX uniform sampling must be rejected before allocating"
+    );
+    for margin in [f64::NAN, f64::INFINITY, -0.1, 0.5] {
+        let bad = AnimaticConfig {
+            safe_margin_ndc: margin,
+            ..config()
+        };
+        assert!(
+            matches!(
+                check_animatic_preview(&docs, &plan, &bad),
+                Err(AnimaticError::InvalidConfig { .. })
+            ),
+            "safe_margin_ndc {margin} must be rejected"
+        );
+    }
+    // `frames_for` is defensive even when called directly.
+    let frames = KeyframeSampling::Uniform { count: u32::MAX }.frames_for(0, 10);
+    assert!(
+        frames.len() <= 64,
+        "frames_for must cap uniform sampling, got {} frames",
+        frames.len()
+    );
+}
+
+/// Finding 3: a subject partly clipped by the near plane must fail
+/// even when its surviving (in-front) corners project inside the
+/// safe frame.
+#[test]
+fn partly_near_clipped_subject_does_not_pass() {
+    // Long thin box along the view axis (y) centered just in front of
+    // the camera at y=-3.4: its far corners (y=-2.95, depth 0.45)
+    // project near NDC center, its near corners (y=-3.55) are behind
+    // the camera / closer than clip_start=0.1. Dropping the clipped
+    // corners (the old behavior) left only safely-framed corners.
+    let subject = node(
+        "node:bead",
+        Some("bead@3"),
+        Some(GeometryDef::Box {
+            size: [0.02, 0.6, 0.02],
+        }),
+        None,
+        [0.0, -3.25, 0.25],
+        [0.0, 0.0, 0.0],
+    );
+    let doc = make_shot(
+        "shot:1",
+        0,
+        10,
+        [0.0, -3.4, 0.25],
+        [0.0, 0.0, 0.25],
+        vec![subject],
+        vec![],
+    );
+    let plan = AnimaticPlan::new(vec![PlannedShotExpectation::new(
+        "shot:1",
+        0,
+        10,
+        vec![SubjectRequirement::required("node:bead")],
+    )])
+    .unwrap();
+    let diagnostics = check_animatic_preview(&[doc], &plan, &config()).unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.kind == PreviewCheckKind::CroppedSubject
+                && d.shot_id == "shot:1"
+                && d.subject_id.as_deref() == Some("node:bead")
+                && d.message.contains("near plane")),
+        "partly near-clipped subject must be flagged: {diagnostics:?}"
+    );
+}
+
+/// Finding 4: keyframe hashes cover camera state and full node
+/// transforms, so a lens/camera move or an in-place rotation/scale
+/// (same `world_location`) changes the hash.
+#[test]
+fn keyframe_hash_depends_on_camera_and_in_place_node_transforms() {
+    fn first_hash(doc: &ShotDocument) -> String {
+        let plan = bead_plan(&[("shot:1", 0, 10)]);
+        generate_animatic(std::slice::from_ref(doc), &plan, &config())
+            .unwrap()
+            .keyframes[0]
+            .artifact
+            .hash
+            .as_str()
+            .to_string()
+    }
+    let base_doc = bead_doc("shot:1", 0, 10);
+    let base = first_hash(&base_doc);
+    assert_eq!(
+        base,
+        first_hash(&bead_doc("shot:1", 0, 10)),
+        "deterministic"
+    );
+
+    let mut lensed = bead_doc("shot:1", 0, 10);
+    lensed.camera.lens_mm = 50.0;
+    assert_ne!(base, first_hash(&lensed), "lens change must change hash");
+
+    let mut moved_camera = bead_doc("shot:1", 0, 10);
+    moved_camera.camera.location = [0.5, -5.0, 0.0];
+    assert_ne!(
+        base,
+        first_hash(&moved_camera),
+        "camera move must change hash"
+    );
+
+    // Rotation in place at the origin: world_location stays [0,0,0].
+    let mut rotated = bead_doc("shot:1", 0, 10);
+    rotated.nodes[0].transform.rotation_euler_deg = [0.0, 45.0, 0.0];
+    assert_ne!(
+        base,
+        first_hash(&rotated),
+        "in-place rotation must change hash"
+    );
+
+    // Scale in place at the origin: world_location stays [0,0,0].
+    let mut scaled = bead_doc("shot:1", 0, 10);
+    scaled.nodes[0].transform.scale = [2.0, 1.0, 1.0];
+    assert_ne!(base, first_hash(&scaled), "in-place scale must change hash");
+
+    // Geometry size is render-affecting metadata.
+    let mut bigger = bead_doc("shot:1", 0, 10);
+    bigger.nodes[0].geometry = Some(GeometryDef::Sphere { radius: 0.26 });
+    assert_ne!(
+        base,
+        first_hash(&bigger),
+        "geometry change must change hash"
+    );
+}
+
+/// Finding 5: `total_frames` is the checked `[min start, max end)`
+/// span, and overflowing/huge intervals are clean errors.
+#[test]
+fn total_frames_is_checked_span_and_huge_intervals_are_rejected() {
+    // Gap: [0,10) and [20,30) cover the span [0,30) — total is 30,
+    // not the summed durations (20).
+    let gap_docs = vec![bead_doc("shot:1", 0, 10), bead_doc("shot:2", 20, 30)];
+    let gap_plan = bead_plan(&[("shot:1", 0, 10), ("shot:2", 20, 30)]);
+    let manifest = generate_animatic(&gap_docs, &gap_plan, &config()).unwrap();
+    assert_eq!(manifest.total_frames, 30);
+
+    // Overlap: [0,20) and [10,30) must not double-count to 40.
+    let overlap_docs = vec![bead_doc("shot:1", 0, 20), bead_doc("shot:2", 10, 30)];
+    let overlap_plan = bead_plan(&[("shot:1", 0, 20), ("shot:2", 10, 30)]);
+    let manifest = generate_animatic(&overlap_docs, &overlap_plan, &config()).unwrap();
+    assert_eq!(manifest.total_frames, 30);
+
+    // Huge interval: rejected with an error, never a panic/wrap.
+    let huge = vec![bead_doc("shot:1", 0, i64::MAX)];
+    let small_plan = bead_plan(&[("shot:1", 0, 10)]);
+    assert!(
+        matches!(
+            generate_animatic(&huge, &small_plan, &config()),
+            Err(AnimaticError::InvalidShotInterval { .. })
+        ),
+        "[0, i64::MAX) must be rejected by generate_animatic"
+    );
+    assert!(
+        matches!(
+            check_animatic_preview(&huge, &small_plan, &config()),
+            Err(AnimaticError::InvalidShotInterval { .. })
+        ),
+        "[0, i64::MAX) must be rejected by check_animatic_preview"
+    );
+    let extreme = vec![bead_doc("shot:1", i64::MIN, i64::MAX)];
+    assert!(
+        matches!(
+            generate_animatic(&extreme, &small_plan, &config()),
+            Err(AnimaticError::InvalidShotInterval { .. })
+        ),
+        "[i64::MIN, i64::MAX) must be rejected"
+    );
+    // Plan construction rejects an overflowing span as well.
+    assert!(matches!(
+        AnimaticPlan::new(vec![PlannedShotExpectation::new(
+            "shot:1",
+            i64::MIN,
+            i64::MAX,
+            vec![SubjectRequirement::required("node:bead")],
+        )]),
+        Err(AnimaticError::InvalidShotInterval { .. })
+    ));
 }

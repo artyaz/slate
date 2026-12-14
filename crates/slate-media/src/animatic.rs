@@ -27,8 +27,8 @@
 use sha2::{Digest, Sha256};
 use slate_domain::{
     camera_forward_axis, camera_right_axis, evaluate_shot_pose, ArtifactRef, CameraDef,
-    ContentHash, EvaluatedFramePose, GeometryDef, PoseEvalError, SceneNode, ScreenDirection,
-    ShotDocument, StageId,
+    ContentHash, EvaluatedFramePose, EvaluatedNodePose, GeometryDef, PoseEvalError, SceneNode,
+    ScreenDirection, ShotDocument, StageId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -81,25 +81,39 @@ pub enum KeyframeSampling {
     Uniform { count: u32 },
 }
 impl KeyframeSampling {
+    /// Sample frames in `[start_frame, end_frame)`.
+    ///
+    /// Defensive against direct callers that bypass
+    /// [`AnimaticConfig::validate`]: all arithmetic is done in `i128`
+    /// (an extreme span such as `[i64::MIN, i64::MAX)` cannot overflow
+    /// it), results are clamped back into the interval, and a uniform
+    /// count above [`MAX_KEYFRAMES_PER_SHOT`] is capped rather than
+    /// allocating an unbounded number of frame entries.
     pub fn frames_for(&self, start_frame: i64, end_frame: i64) -> Vec<i64> {
         if end_frame <= start_frame {
             return Vec::new();
         }
-        let last = end_frame - 1;
+        let last = end_frame.checked_sub(1).unwrap_or(start_frame);
+        let start128 = i128::from(start_frame);
+        let last128 = i128::from(last);
         let mut frames: Vec<i64> = match *self {
             Self::StartMidEnd => {
-                let mid = start_frame + (end_frame - start_frame) / 2;
+                let mid128 = start128 + (i128::from(end_frame) - start128) / 2;
+                let mid = i64::try_from(mid128.min(last128)).unwrap_or(last);
                 vec![start_frame, mid.min(last), last]
             }
             Self::Uniform { count } => {
-                let count = usize::try_from(count.max(1)).unwrap_or(1);
+                let capped = count.clamp(1, MAX_KEYFRAMES_PER_SHOT);
+                let count = usize::try_from(capped).unwrap_or(1);
                 if count == 1 {
                     vec![start_frame]
                 } else {
-                    let span = (last - start_frame) as f64;
+                    let span = (last128 - start128) as f64;
                     (0..count)
                         .map(|i| {
-                            start_frame + (span * i as f64 / (count - 1) as f64).round() as i64
+                            let offset = (span * i as f64 / (count - 1) as f64).round();
+                            let frame128 = (start128 + offset as i128).clamp(start128, last128);
+                            i64::try_from(frame128).unwrap_or(last)
                         })
                         .collect()
                 }
@@ -239,12 +253,86 @@ impl fmt::Display for AnimaticError {
                 end_frame,
             } => write!(
                 f,
-                "shot {shot_id} interval [{start_frame}, {end_frame}) is empty or reversed"
+                "shot {shot_id} interval [{start_frame}, {end_frame}) is empty, reversed, overflowing, or longer than the sane duration bound for its frame rate"
             ),
         }
     }
 }
 impl std::error::Error for AnimaticError {}
+
+/// Normative per-shot duration ceiling in seconds (the shot-format
+/// 300-second ceiling): a single shot longer than `fps * 300` frames is
+/// not a sane animatic interval, however it fits in `i64`.
+pub const MAX_ANIMATIC_SHOT_SECONDS: i64 = 300;
+
+/// Checked `[start, end)` validation: `end > start`, the duration must
+/// fit in `i64` (`checked_sub`, so `[i64::MIN, i64::MAX)` is rejected
+/// rather than wrapping), and — when `max_duration_frames` is given —
+/// the duration must not exceed that sane bound.
+fn validate_frame_interval(
+    shot_id: &str,
+    start_frame: i64,
+    end_frame: i64,
+    max_duration_frames: Option<i64>,
+) -> Result<(), AnimaticError> {
+    let invalid = || AnimaticError::InvalidShotInterval {
+        shot_id: shot_id.to_string(),
+        start_frame,
+        end_frame,
+    };
+    if end_frame <= start_frame {
+        return Err(invalid());
+    }
+    let duration = end_frame.checked_sub(start_frame).ok_or_else(invalid)?;
+    if let Some(max) = max_duration_frames {
+        if duration > max {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+/// Sane per-shot frame ceiling for a document: `fps * 300` for a valid
+/// frame rate, otherwise the absolute `240 * 300` ceiling.
+fn max_frames_for_fps(fps: i64) -> i64 {
+    if (1..=240).contains(&fps) {
+        fps.checked_mul(MAX_ANIMATIC_SHOT_SECONDS)
+            .unwrap_or(240 * MAX_ANIMATIC_SHOT_SECONDS)
+    } else {
+        240 * MAX_ANIMATIC_SHOT_SECONDS
+    }
+}
+
+/// Validate one shot document's interval (checked + sane duration bound).
+fn validate_shot_document_interval(doc: &ShotDocument) -> Result<(), AnimaticError> {
+    validate_frame_interval(
+        &doc.shot_id,
+        doc.frame_interval.start_frame,
+        doc.frame_interval.end_frame,
+        Some(max_frames_for_fps(doc.fps)),
+    )
+}
+
+/// Checked `[min start, max end)` span over non-empty `intervals`:
+/// `max_end.checked_sub(min_start)`, or the interval error for the shot
+/// attaining `max_end` when the span overflows `i64`.
+fn checked_span_total(intervals: &[(String, i64, i64)]) -> Result<i64, AnimaticError> {
+    let (_, min_start, _) = intervals
+        .iter()
+        .min_by_key(|(_, start, _)| *start)
+        .expect("caller checked non-empty");
+    let (max_shot, _, max_end) = intervals
+        .iter()
+        .max_by_key(|(_, _, end)| *end)
+        .expect("caller checked non-empty");
+    max_end
+        .checked_sub(*min_start)
+        .ok_or_else(|| AnimaticError::InvalidShotInterval {
+            shot_id: max_shot.clone(),
+            start_frame: *min_start,
+            end_frame: *max_end,
+        })
+}
 
 /// One subject the plan requires to be framed in a shot. `subject_id` is a
 /// scene `nodeId` (e.g. `node:bead`); the subject's world-space bounds —
@@ -319,13 +407,7 @@ impl AnimaticPlan {
         }
         let mut seen = BTreeSet::new();
         for shot in &shots {
-            if shot.end_frame <= shot.start_frame {
-                return Err(AnimaticError::InvalidShotInterval {
-                    shot_id: shot.shot_id.clone(),
-                    start_frame: shot.start_frame,
-                    end_frame: shot.end_frame,
-                });
-            }
+            validate_frame_interval(&shot.shot_id, shot.start_frame, shot.end_frame, None)?;
             if !seen.insert(shot.shot_id.clone()) {
                 return Err(AnimaticError::DuplicateShot {
                     shot_id: shot.shot_id.clone(),
@@ -403,11 +485,31 @@ pub struct NdcBounds {
     pub max_y: f64,
 }
 impl NdcBounds {
+    /// True when any bound is non-finite. A non-finite bound can never
+    /// prove a subject is inside the frame.
+    fn has_non_finite(&self) -> bool {
+        !self.min_x.is_finite()
+            || !self.max_x.is_finite()
+            || !self.min_y.is_finite()
+            || !self.max_y.is_finite()
+    }
     /// True when every corner lies outside the frame on one shared side.
+    /// Non-finite bounds count as outside: they cannot be shown framed.
     fn completely_outside(&self) -> bool {
-        self.max_x < -1.0 || self.min_x > 1.0 || self.max_y < -1.0 || self.min_y > 1.0
+        self.has_non_finite()
+            || self.max_x < -1.0
+            || self.min_x > 1.0
+            || self.max_y < -1.0
+            || self.min_y > 1.0
     }
     fn violates_margin(&self, margin: f64) -> bool {
+        // Defensive: a non-finite or out-of-range margin (e.g. NaN, for
+        // which every comparison below is false and a cropped subject
+        // would silently pass) is itself a violation, as are
+        // non-finite bounds.
+        if !margin.is_finite() || !(0.0..0.5).contains(&margin) || self.has_non_finite() {
+            return true;
+        }
         self.min_x < -1.0 + margin
             || self.max_x > 1.0 - margin
             || self.min_y < -1.0 + margin
@@ -607,12 +709,24 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// World-space corner points of a subject subtree at one evaluated pose.
+///
+/// Each local geometry corner is transformed through the node's *full*
+/// ancestor world transform chain — its own local
+/// `T(location) * R(rotation) * S(scale)` followed by every ancestor's
+/// local transform from the immediate parent outward to the root, in
+/// the same composition order `pose_evaluator` uses for
+/// `world_location` (`ancestor.location + R_ancestor * (S_ancestor * p)`).
+/// Using only the node's local transform around `world_location` would
+/// ignore ancestor rotations and non-uniform scales and mis-frame a
+/// child of a rotated/scaled parent.
 fn subject_corners(
     doc: &ShotDocument,
     pose: &EvaluatedFramePose,
     subject_id: &str,
 ) -> Option<Vec<[f64; 3]>> {
     let members = subtree_ids(doc, subject_id);
+    let evaluated_by_id: BTreeMap<&str, &EvaluatedNodePose> =
+        pose.nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
     let mut corners = Vec::new();
     for node_id in &members {
         let Some(evaluated) = pose.node(node_id) else {
@@ -626,22 +740,41 @@ fn subject_corners(
             .as_ref()
             .map(local_half_extents)
             .unwrap_or([0.0, 0.0, 0.0]);
-        let center = evaluated.world_location;
+        // Ancestor chain from this node outward to the root, following
+        // evaluated parent links. A cycle (already a pose-evaluation
+        // error) stops the walk instead of looping forever.
+        let mut chain: Vec<&EvaluatedNodePose> = Vec::new();
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        let mut current = Some(evaluated);
+        while let Some(node_pose) = current {
+            if !visited.insert(node_pose.node_id.as_str()) {
+                break;
+            }
+            chain.push(node_pose);
+            current = node_pose
+                .parent_node_id
+                .as_deref()
+                .and_then(|parent| evaluated_by_id.get(parent).copied());
+        }
         for sx in [-1.0, 1.0] {
             for sy in [-1.0, 1.0] {
                 for sz in [-1.0, 1.0] {
-                    let local = [
-                        sx * half[0] * evaluated.transform.scale[0],
-                        sy * half[1] * evaluated.transform.scale[1],
-                        sz * half[2] * evaluated.transform.scale[2],
-                    ];
-                    let rotated =
-                        rotate_euler_xyz_deg(local, evaluated.transform.rotation_euler_deg);
-                    corners.push([
-                        center[0] + rotated[0],
-                        center[1] + rotated[1],
-                        center[2] + rotated[2],
-                    ]);
+                    let mut point = [sx * half[0], sy * half[1], sz * half[2]];
+                    for ancestor in &chain {
+                        let scaled = [
+                            point[0] * ancestor.transform.scale[0],
+                            point[1] * ancestor.transform.scale[1],
+                            point[2] * ancestor.transform.scale[2],
+                        ];
+                        let rotated =
+                            rotate_euler_xyz_deg(scaled, ancestor.transform.rotation_euler_deg);
+                        point = [
+                            ancestor.transform.location[0] + rotated[0],
+                            ancestor.transform.location[1] + rotated[1],
+                            ancestor.transform.location[2] + rotated[2],
+                        ];
+                    }
+                    corners.push(point);
                 }
             }
         }
@@ -661,6 +794,7 @@ struct CameraProjection {
     tan_h: f64,
     tan_v: f64,
     clip_start: f64,
+    clip_end: f64,
 }
 
 fn camera_projection(doc: &ShotDocument) -> Result<CameraProjection, PoseEvalError> {
@@ -679,6 +813,7 @@ fn camera_projection(doc: &ShotDocument) -> Result<CameraProjection, PoseEvalErr
         tan_h,
         tan_v,
         clip_start: camera.clip_start,
+        clip_end: camera.clip_end,
     })
 }
 
@@ -699,12 +834,21 @@ enum Framing {
     Visible {
         bounds: NdcBounds,
         center_ndc_x: f64,
+        /// Some corner is behind the camera or closer than
+        /// `clip_start` (the near plane clips part of the subject).
+        near_clipped: bool,
+        /// Some corner lies beyond `clip_end`.
+        far_clipped: bool,
     },
     BehindCamera,
 }
 
 fn frame_subject(projection: &CameraProjection, corners: &[[f64; 3]]) -> Framing {
+    let clip_end_valid =
+        projection.clip_end.is_finite() && projection.clip_end > projection.clip_start;
     let mut any_in_front = false;
+    let mut near_clipped = false;
+    let mut far_clipped = false;
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut min_y = f64::INFINITY;
@@ -713,7 +857,19 @@ fn frame_subject(projection: &CameraProjection, corners: &[[f64; 3]]) -> Framing
     let mut projected = 0usize;
     for corner in corners {
         let (x, y, depth) = project(projection, *corner);
-        if depth <= 0.0 || depth < projection.clip_start {
+        if !depth.is_finite() || depth <= 0.0 || depth < projection.clip_start {
+            // Behind the camera or clipped by the near plane. Tracked,
+            // not silently dropped: a partly near-clipped subject must
+            // never pass as cleanly framed on its remaining corners.
+            near_clipped = true;
+            continue;
+        }
+        if clip_end_valid && depth > projection.clip_end {
+            far_clipped = true;
+            continue;
+        }
+        if !x.is_finite() || !y.is_finite() {
+            near_clipped = true;
             continue;
         }
         any_in_front = true;
@@ -735,7 +891,195 @@ fn frame_subject(projection: &CameraProjection, corners: &[[f64; 3]]) -> Framing
             max_y,
         },
         center_ndc_x: sum_x / projected as f64,
+        near_clipped,
+        far_clipped,
     }
+}
+
+fn push_f64_bits(out: &mut String, value: f64) {
+    push_field(out, &value.to_bits().to_string());
+}
+
+fn push_vec3_bits(out: &mut String, value: [f64; 3]) {
+    for component in value {
+        push_f64_bits(out, component);
+    }
+}
+
+fn push_opt_vec3_bits(out: &mut String, value: Option<[f64; 3]>) {
+    match value {
+        Some(vec3) => {
+            push_field(out, "some");
+            push_vec3_bits(out, vec3);
+        }
+        None => push_field(out, "none"),
+    }
+}
+
+fn push_opt_f64_bits(out: &mut String, value: Option<f64>) {
+    match value {
+        Some(scalar) => {
+            push_field(out, "some");
+            push_f64_bits(out, scalar);
+        }
+        None => push_field(out, "none"),
+    }
+}
+
+fn geometry_seed(out: &mut String, geometry: Option<&GeometryDef>) {
+    match geometry {
+        None => push_field(out, "no-geometry"),
+        Some(GeometryDef::Box { size }) => {
+            push_field(out, "box");
+            push_vec3_bits(out, *size);
+        }
+        Some(GeometryDef::Sphere { radius }) => {
+            push_field(out, "sphere");
+            push_f64_bits(out, *radius);
+        }
+        Some(GeometryDef::Cylinder { radius, depth }) => {
+            push_field(out, "cylinder");
+            push_f64_bits(out, *radius);
+            push_f64_bits(out, *depth);
+        }
+        Some(GeometryDef::Cone { radius, depth }) => {
+            push_field(out, "cone");
+            push_f64_bits(out, *radius);
+            push_f64_bits(out, *depth);
+        }
+        Some(GeometryDef::Plane { size }) => {
+            push_field(out, "plane");
+            push_f64_bits(out, size[0]);
+            push_f64_bits(out, size[1]);
+        }
+        Some(GeometryDef::Torus {
+            major_radius,
+            minor_radius,
+        }) => {
+            push_field(out, "torus");
+            push_f64_bits(out, *major_radius);
+            push_f64_bits(out, *minor_radius);
+        }
+        Some(GeometryDef::Unsupported { shape }) => {
+            push_field(out, "unsupported");
+            push_field(out, shape);
+        }
+    }
+}
+
+/// Deterministic seed of every render-affecting input to one keyframe:
+/// the declared and evaluated camera (position, aim/target, rotation,
+/// lens, sensor, clip planes), frame rate and resolution, every
+/// evaluated node in sorted order (id, parent, world location, full
+/// local location/rotation/scale, scalar channel values, and its
+/// declared asset/material/geometry metadata), every scalar channel,
+/// and the declared materials and lights in sorted order. Changing
+/// the camera lens/position or rotating/scaling a node in place (same
+/// `world_location`) therefore changes the keyframe hash.
+fn keyframe_pose_seed(doc: &ShotDocument, pose: &EvaluatedFramePose) -> String {
+    let mut out = String::new();
+    push_field(&mut out, &pose.shot_id);
+    push_field(&mut out, &pose.frame.to_string());
+    push_field(&mut out, &doc.fps.to_string());
+    push_field(&mut out, &doc.resolution.width_px.to_string());
+    push_field(&mut out, &doc.resolution.height_px.to_string());
+    // Declared camera, all render-affecting fields.
+    let camera = &doc.camera;
+    push_field(&mut out, &camera.camera_id);
+    push_field(&mut out, camera.rig_ref.as_deref().unwrap_or(""));
+    push_field(&mut out, &camera.movement);
+    push_vec3_bits(&mut out, camera.location);
+    push_opt_vec3_bits(&mut out, camera.target);
+    push_opt_vec3_bits(&mut out, camera.rotation_euler_deg);
+    push_f64_bits(&mut out, camera.lens_mm);
+    push_f64_bits(&mut out, camera.sensor_width_mm);
+    push_f64_bits(&mut out, camera.clip_start);
+    push_f64_bits(&mut out, camera.clip_end);
+    // Evaluated camera pose.
+    push_field(&mut out, &pose.camera.camera_id);
+    push_vec3_bits(&mut out, pose.camera.location);
+    push_opt_vec3_bits(&mut out, pose.camera.target);
+    push_opt_vec3_bits(&mut out, pose.camera.rotation_euler_deg);
+    push_f64_bits(&mut out, pose.camera.lens_mm);
+    // Evaluated nodes, sorted by id for declaration-order independence.
+    let declared_by_id: BTreeMap<&str, &SceneNode> =
+        doc.nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
+    let mut nodes: Vec<&EvaluatedNodePose> = pose.nodes.iter().collect();
+    nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    push_field(&mut out, &nodes.len().to_string());
+    for node in nodes {
+        push_field(&mut out, &node.node_id);
+        push_field(&mut out, node.parent_node_id.as_deref().unwrap_or(""));
+        push_vec3_bits(&mut out, node.world_location);
+        push_vec3_bits(&mut out, node.transform.location);
+        push_vec3_bits(&mut out, node.transform.rotation_euler_deg);
+        push_vec3_bits(&mut out, node.transform.scale);
+        push_opt_f64_bits(&mut out, node.petal_opening_angle_deg);
+        push_opt_f64_bits(&mut out, node.segment_lit);
+        if let Some(declared) = declared_by_id.get(node.node_id.as_str()) {
+            push_field(&mut out, declared.asset_ref.as_deref().unwrap_or(""));
+            push_field(&mut out, declared.material_ref.as_deref().unwrap_or(""));
+            push_field(&mut out, declared.parent_node_id.as_deref().unwrap_or(""));
+            push_vec3_bits(&mut out, declared.transform.location);
+            push_vec3_bits(&mut out, declared.transform.rotation_euler_deg);
+            push_vec3_bits(&mut out, declared.transform.scale);
+            geometry_seed(&mut out, declared.geometry.as_ref());
+        } else {
+            push_field(&mut out, "undeclared");
+        }
+    }
+    // Scalar channels, sorted by (node, property).
+    let mut scalars: Vec<_> = pose.scalars.iter().collect();
+    scalars.sort_by(|a, b| {
+        a.node_id
+            .cmp(&b.node_id)
+            .then_with(|| a.property.as_str().cmp(b.property.as_str()))
+    });
+    push_field(&mut out, &scalars.len().to_string());
+    for scalar in scalars {
+        push_field(&mut out, &scalar.node_id);
+        push_field(&mut out, scalar.property.as_str());
+        push_f64_bits(&mut out, scalar.value);
+    }
+    // Declared materials, sorted by id.
+    let mut materials: Vec<_> = doc.materials.iter().collect();
+    materials.sort_by(|a, b| a.material_id.cmp(&b.material_id));
+    push_field(&mut out, &materials.len().to_string());
+    for material in materials {
+        push_field(&mut out, &material.material_id);
+        push_field(&mut out, &material.material_type);
+        push_field(&mut out, &material.base_color_hex);
+        push_f64_bits(&mut out, material.roughness);
+        push_f64_bits(&mut out, material.metallic);
+        push_field(&mut out, material.emissive_hex.as_deref().unwrap_or(""));
+        push_opt_f64_bits(&mut out, material.emissive_strength);
+    }
+    // Declared lights, sorted by id.
+    let mut lights: Vec<_> = doc.lights.iter().collect();
+    lights.sort_by(|a, b| a.light_id.cmp(&b.light_id));
+    push_field(&mut out, &lights.len().to_string());
+    for light in lights {
+        push_field(&mut out, &light.light_id);
+        push_field(&mut out, light.kind.as_str());
+        push_field(&mut out, &light.kind_name);
+        push_vec3_bits(&mut out, light.location);
+        push_opt_vec3_bits(&mut out, light.rotation_euler_deg);
+        push_field(&mut out, &light.color_hex);
+        push_f64_bits(&mut out, light.energy);
+        push_field(&mut out, &light.cast_shadow.to_string());
+        push_opt_f64_bits(&mut out, light.angle_deg);
+        push_opt_f64_bits(&mut out, light.spot_size_deg);
+        push_opt_f64_bits(&mut out, light.spot_blend);
+        match light.size {
+            Some([w, h]) => {
+                push_field(&mut out, "some");
+                push_f64_bits(&mut out, w);
+                push_f64_bits(&mut out, h);
+            }
+            None => push_field(&mut out, "none"),
+        }
+    }
+    out
 }
 
 fn direction_of(delta_x: f64) -> ScreenDirection {
@@ -752,9 +1096,10 @@ fn direction_of(delta_x: f64) -> ScreenDirection {
 ///
 /// Pure and offline: poses come from [`evaluate_shot_pose`], keyframe
 /// artifacts are deterministic content hashes of every render-affecting
-/// input (shot, frame, preview dimensions, evaluated subject positions),
-/// and the timing preview is the hash of the ordered keyframe set. No
-/// subprocess is spawned.
+/// input (shot, frame, preview dimensions, camera/lens/clip state,
+/// every node's full evaluated transform, and its declared
+/// geometry/material metadata), and the timing preview is the hash of
+/// the ordered keyframe set. No subprocess is spawned.
 pub fn generate_animatic(
     docs: &[ShotDocument],
     _plan: &AnimaticPlan,
@@ -768,13 +1113,7 @@ pub fn generate_animatic(
     }
     let mut seen = BTreeSet::new();
     for doc in docs {
-        if doc.frame_interval.end_frame <= doc.frame_interval.start_frame {
-            return Err(AnimaticError::InvalidShotInterval {
-                shot_id: doc.shot_id.clone(),
-                start_frame: doc.frame_interval.start_frame,
-                end_frame: doc.frame_interval.end_frame,
-            });
-        }
+        validate_shot_document_interval(doc)?;
         if !seen.insert(doc.shot_id.clone()) {
             return Err(AnimaticError::DuplicateShot {
                 shot_id: doc.shot_id.clone(),
@@ -801,16 +1140,7 @@ pub fn generate_animatic(
             // placeholder artifact; the preview check reports the failure.
             let pose_seed = evaluate_shot_pose(doc, frame).map_or_else(
                 |_| "pose-error".to_string(),
-                |pose| {
-                    let mut parts = String::new();
-                    for node in &pose.nodes {
-                        push_field(&mut parts, &node.node_id);
-                        for component in node.world_location {
-                            push_field(&mut parts, &component.to_bits().to_string());
-                        }
-                    }
-                    parts
-                },
+                |pose| keyframe_pose_seed(doc, &pose),
             );
             let mut key_seed = String::new();
             push_field(&mut key_seed, ANIMATIC_STAGE);
@@ -834,10 +1164,19 @@ pub fn generate_animatic(
     let first = ordered.first().expect("non-empty checked above");
     let (width, height) =
         config.preview_dimensions(first.resolution.width_px, first.resolution.height_px)?;
-    let total_frames: i64 = ordered
+    // `[min start, max end)` span (gaps included, overlaps not
+    // double-counted), computed with checked arithmetic.
+    let intervals: Vec<(String, i64, i64)> = ordered
         .iter()
-        .map(|d| d.frame_interval.end_frame - d.frame_interval.start_frame)
-        .sum();
+        .map(|d| {
+            (
+                d.shot_id.clone(),
+                d.frame_interval.start_frame,
+                d.frame_interval.end_frame,
+            )
+        })
+        .collect();
+    let total_frames = checked_span_total(&intervals)?;
     let mut preview_seed = String::new();
     push_field(&mut preview_seed, "animatic-timing-preview");
     push_field(&mut preview_seed, &seed);
@@ -1057,20 +1396,22 @@ fn check_shot_framing_and_travel(
                             PreviewCheckKind::BehindCamera,
                             &doc.shot_id,
                             format!(
-                                "required subject {subject} is behind the camera at frame {frame} of shot {}",
-                                doc.shot_id
+                                "required subject {subject} is behind the camera, closer than the near plane (clip_start {}), or beyond the far plane (clip_end {}) at frame {frame} of shot {}",
+                                projection.clip_start, projection.clip_end, doc.shot_id
                             ),
                         );
                         diag.frame = Some(*frame);
                         diag.subject_id = Some(subject.to_string());
                         diag.repair_hint =
-                            "move the subject in front of the camera or re-aim the shot"
+                            "move the subject in front of the camera, between clip_start and clip_end, or re-aim the shot"
                                 .to_string();
                         diagnostics.push(diag);
                     }
                     Framing::Visible {
                         bounds,
                         center_ndc_x,
+                        near_clipped,
+                        far_clipped,
                     } => {
                         centers
                             .entry(subject.to_string())
@@ -1090,6 +1431,45 @@ fn check_shot_framing_and_travel(
                             diag.ndc_bounds = Some(bounds);
                             diag.repair_hint =
                                 "re-frame the shot or move the subject inside the frustum"
+                                    .to_string();
+                            diagnostics.push(diag);
+                        } else if near_clipped || far_clipped {
+                            // Partly clipped by a clipping plane: even
+                            // when the surviving corners project inside
+                            // the safe frame, part of the subject is
+                            // invisible in the render, so this is a
+                            // blocking cropped-subject failure (never
+                            // tolerated by allow-partial framing, which
+                            // only forgives frame-edge cropping).
+                            let clipping = if near_clipped && far_clipped {
+                                format!(
+                                    "partly clipped by the near plane (clip_start {}: some corners behind the camera or closer than clip_start) and beyond the far plane (clip_end {})",
+                                    projection.clip_start, projection.clip_end
+                                )
+                            } else if near_clipped {
+                                format!(
+                                    "partly clipped by the near plane (clip_start {}: some corners behind the camera or closer than clip_start)",
+                                    projection.clip_start
+                                )
+                            } else {
+                                format!(
+                                    "partly clipped beyond the far plane (clip_end {})",
+                                    projection.clip_end
+                                )
+                            };
+                            let mut diag = PreviewDiagnostic::new(
+                                PreviewCheckKind::CroppedSubject,
+                                &doc.shot_id,
+                                format!(
+                                    "required subject {subject} is {clipping} at frame {frame} of shot {} (projected NDC x [{:.3}..{:.3}] y [{:.3}..{:.3}])",
+                                    doc.shot_id, bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y
+                                ),
+                            );
+                            diag.frame = Some(*frame);
+                            diag.subject_id = Some(subject.to_string());
+                            diag.ndc_bounds = Some(bounds);
+                            diag.repair_hint =
+                                "move the subject fully between clip_start and clip_end in front of the camera"
                                     .to_string();
                             diagnostics.push(diag);
                         } else if !requirement.allow_partial_framing
@@ -1193,11 +1573,23 @@ fn check_screen_direction(travels: &[ShotTravel], diagnostics: &mut Vec<PreviewD
 
 /// Run every automatic preview check once. Returns structured diagnostics;
 /// an empty vector means the preview is valid.
+///
+/// The config is validated first (direct callers cannot bypass
+/// [`AnimaticConfig::validate`] to sample an unbounded number of
+/// keyframes or smuggle a non-finite safe margin past the framing
+/// checks), as are the checked shot/plan frame intervals.
 pub fn check_animatic_preview(
     docs: &[ShotDocument],
     plan: &AnimaticPlan,
     config: &AnimaticConfig,
-) -> Vec<PreviewDiagnostic> {
+) -> Result<Vec<PreviewDiagnostic>, AnimaticError> {
+    config.validate()?;
+    for doc in docs {
+        validate_shot_document_interval(doc)?;
+    }
+    for shot in &plan.shots {
+        validate_frame_interval(&shot.shot_id, shot.start_frame, shot.end_frame, None)?;
+    }
     let mut diagnostics = Vec::new();
     check_coverage(docs, plan, &mut diagnostics);
     let mut ordered: Vec<&ShotDocument> = docs.iter().collect();
@@ -1205,7 +1597,7 @@ pub fn check_animatic_preview(
     let ordered_docs: Vec<ShotDocument> = ordered.iter().map(|d| (*d).clone()).collect();
     let travels = check_shot_framing_and_travel(&ordered_docs, plan, config, &mut diagnostics);
     check_screen_direction(&travels, &mut diagnostics);
-    diagnostics
+    Ok(diagnostics)
 }
 
 /// Generate the animatic and decide, under `policy`, whether it advances.
@@ -1227,7 +1619,7 @@ pub fn run_animatic_preview(
     let mut attempts_used = 0u32;
     let diagnostics = loop {
         attempts_used += 1;
-        let found = check_animatic_preview(docs, plan, config);
+        let found = check_animatic_preview(docs, plan, config)?;
         if found.is_empty() || attempts_used >= max_attempts {
             break found;
         }
@@ -1270,4 +1662,76 @@ pub fn run_animatic_preview_auto(
 ) -> Result<AnimaticOutcome, AnimaticError> {
     let plan = AnimaticPlan::from_documents(docs)?;
     run_animatic_preview(docs, &plan, config, policy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn violates_margin_treats_non_finite_margin_and_bounds_as_violations() {
+        let inside = NdcBounds {
+            min_x: -0.5,
+            max_x: 0.5,
+            min_y: -0.5,
+            max_y: 0.5,
+        };
+        assert!(!inside.violates_margin(0.05));
+        // NaN margin: every ordinary comparison is false, which would
+        // let a cropped subject pass if not guarded explicitly.
+        assert!(inside.violates_margin(f64::NAN));
+        assert!(inside.violates_margin(f64::INFINITY));
+        assert!(inside.violates_margin(-0.1));
+        assert!(inside.violates_margin(0.5));
+        let nan_bounds = NdcBounds {
+            min_x: f64::NAN,
+            ..inside
+        };
+        assert!(nan_bounds.violates_margin(0.05));
+        assert!(nan_bounds.completely_outside());
+    }
+
+    #[test]
+    fn frames_for_caps_uniform_count_and_survives_extreme_spans() {
+        // Direct callers bypassing validate() must not trigger a
+        // `u32::MAX`-sized allocation.
+        let frames = KeyframeSampling::Uniform { count: u32::MAX }.frames_for(0, 10);
+        assert!(
+            frames.len() <= MAX_KEYFRAMES_PER_SHOT as usize,
+            "{frames:?}"
+        );
+        assert_eq!(frames.first().copied(), Some(0));
+        assert_eq!(frames.last().copied(), Some(9));
+        // Extreme spans use i128 arithmetic instead of overflowing i64.
+        let mid = KeyframeSampling::StartMidEnd.frames_for(i64::MIN, i64::MAX);
+        assert_eq!(mid.first().copied(), Some(i64::MIN));
+        assert_eq!(mid.last().copied(), Some(i64::MAX - 1));
+        assert!(mid.windows(2).all(|w| w[0] < w[1]), "{mid:?}");
+        let uniform = KeyframeSampling::Uniform { count: 3 }.frames_for(i64::MIN, i64::MAX);
+        assert!(uniform.windows(2).all(|w| w[0] <= w[1]), "{uniform:?}");
+    }
+
+    #[test]
+    fn checked_span_covers_gaps_without_double_counting_overlaps() {
+        let gap = checked_span_total(&[
+            ("shot:1".to_string(), 0, 10),
+            ("shot:2".to_string(), 20, 30),
+        ])
+        .unwrap();
+        assert_eq!(gap, 30);
+        let overlap = checked_span_total(&[
+            ("shot:1".to_string(), 0, 20),
+            ("shot:2".to_string(), 10, 30),
+        ])
+        .unwrap();
+        assert_eq!(overlap, 30);
+        // Span wider than i64: clean error, no wrap/panic.
+        assert!(matches!(
+            checked_span_total(&[
+                ("shot:1".to_string(), i64::MIN, 0),
+                ("shot:2".to_string(), 0, i64::MAX),
+            ]),
+            Err(AnimaticError::InvalidShotInterval { .. })
+        ));
+    }
 }
