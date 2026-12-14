@@ -6,6 +6,7 @@
 
 #![deny(warnings)]
 
+pub mod chunk_zero;
 pub mod cost_telemetry;
 pub mod policy_guard;
 pub mod recovery;
@@ -15,6 +16,7 @@ pub mod stage_executor;
 use slate_domain::*;
 use slate_ports::*;
 
+pub use chunk_zero::*;
 pub use cost_telemetry::*;
 pub use policy_guard::*;
 pub use recovery::*;
