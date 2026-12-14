@@ -146,9 +146,9 @@ examples pair by `issueRef` (`SLA-35` implementation, `SLA-33` skill).
 | File | Expected result |
 | -- | -- |
 | `valid-implementation-packet.json` | Passes schema and WP-1 to WP-12. |
-| `valid-implementation-evidence.json` | Passes WR-2 and WR-4 to WR-6 against the implementation packet (the checkable rules for an illustrative return); both `filesChanged` entries are exact allowlisted files. WR-1 branch-tip and WR-3 git-diff recomputation apply to real returns only. |
+| `valid-implementation-evidence.json` | Passes WR-1 (the `issueRef` equality and ID/SHA format checks), WR-2, WR-4, WR-5, and WR-6 against the implementation packet (the checkable rules for an illustrative return); both `filesChanged` entries are exact allowlisted files. The WR-1 branch-tip equality check and WR-3 git-diff recomputation apply to real returns only. |
 | `valid-skill-packet.json` | Passes schema and WP-1 to WP-12, including WP-11 (directory allowlist entry for the package). |
-| `valid-skill-evidence.json` | Passes WR-2 and WR-4 to WR-6 against the skill packet (same WR-1 and WR-3 caveat as above); carries `skillPackagePath`, `examples`, and `evaluationCases` as WR-6 requires. Case IDs mirror `docs/foundations.md` §4. |
+| `valid-skill-evidence.json` | Passes WR-1 (the `issueRef` equality and ID/SHA format checks), WR-2, WR-4, WR-5, and WR-6 against the skill packet (same WR-1 branch-tip and WR-3 caveat as above); carries `skillPackagePath`, `examples`, and `evaluationCases` as WR-6 requires. Case IDs mirror `docs/foundations.md` §4. |
 | `invalid-ambiguous-scope.json` | **Rejected before dispatch.** Fails WP-4 (`allowedPaths: ["**"]` is a wildcard root), WP-6 (`objective` is the generic 15-character phrase `Improve things.` and `outOfScope` is empty). |
 | `invalid-missing-acceptance.json` | **Rejected before dispatch.** Fails WP-1 and WP-5: the required `acceptanceCriteria` field is absent. Every other field is valid, so this is the only defect. |
 | `work-packet.v1.schema.json` | JSON Schema (draft 2020-12) for `WorkPacket`. |
@@ -269,16 +269,55 @@ for name in ("invalid-ambiguous-scope", "invalid-missing-acceptance"):
 probe = json.load(open(f"{base}/valid-implementation-packet.json"))
 probe["objective"] = "Do some work on this."
 assert "WP-6" in semantic_errors(probe), semantic_errors(probe)
-# WR-4: every packet verificationCheck is accounted for in the paired
-# evidence checksRun with exitCode 0.
+# WR-1, WR-2, WR-4, WR-5, and WR-6: the checkable return rules for both
+# valid pairs. (Section 5 numbers the skill-field rule WR-6 and the
+# acceptanceStatus rule WR-5.) The WR-1 branch-tip equality check and the
+# WR-3 git-diff recomputation apply to real returns only, not examples.
+def _inside(path, allowed):
+    return any(path == a or (a.endswith("/") and path.startswith(a)) for a in allowed)
+
 for packet_name, evidence_name in (
     ("valid-implementation-packet", "valid-implementation-evidence"),
     ("valid-skill-packet", "valid-skill-evidence"),
 ):
     packet = json.load(open(f"{base}/{packet_name}.json"))
     evidence = json.load(open(f"{base}/{evidence_name}.json"))
-    ran = {c["command"]: c.get("exitCode") for c in evidence.get("checksRun", [])}
+    # WR-1: issueRef equality plus single-line valid ID and SHA formats.
+    assert evidence.get("issueRef") == packet["issueRef"], evidence_name
+    assert (_single_line(evidence.get("issueRef", ""))
+            and ISSUE.match(evidence.get("issueRef", ""))), evidence_name
+    assert (_single_line(evidence.get("branch", ""))
+            and evidence.get("branch", "").strip()), evidence_name
+    assert (_single_line(evidence.get("headSha", ""))
+            and SHA40.match(evidence.get("headSha", ""))), evidence_name
+    # WR-2: non-empty filesChanged, every entry inside allowedPaths.
+    files_changed = evidence.get("filesChanged") or []
+    assert files_changed, evidence_name
+    assert all(_single_line(f) and _inside(f, packet["allowedPaths"])
+               for f in files_changed), evidence_name
+    # WR-4: every checksRun entry is well formed, and every packet
+    # verificationCheck is accounted for with exitCode 0.
+    ran = {}
+    for check in evidence.get("checksRun", []):
+        assert (_single_line(check.get("command", ""))
+                and check.get("command", "").strip()), evidence_name
+        assert type(check.get("exitCode")) is int, evidence_name
+        assert (_single_line(check.get("summary", ""))
+                and check.get("summary", "").strip()), evidence_name
+        ran[check["command"]] = check.get("exitCode")
     assert all(ran.get(cmd) == 0 for cmd in packet["verificationChecks"]), evidence_name
+    # WR-5: acceptanceStatus is in the valid enum; these fixtures claim accepted.
+    assert evidence.get("acceptanceStatus") in {"accepted", "changes-requested", "blocked"}, evidence_name
+    assert evidence.get("acceptanceStatus") == "accepted", evidence_name
+    # WR-6: skill returns carry skillPackagePath (inside allowedPaths),
+    # non-empty examples, and non-empty evaluationCases; others carry none.
+    if packet.get("workType") == "skill":
+        assert evidence.get("skillPackagePath"), evidence_name
+        assert _inside(evidence["skillPackagePath"], packet["allowedPaths"]), evidence_name
+        assert evidence.get("examples"), evidence_name
+        assert evidence.get("evaluationCases"), evidence_name
+    else:
+        assert not any(k in evidence for k in ("skillPackagePath", "examples", "evaluationCases")), evidence_name
 # Trailing-newline probe: \Z (not $) and the single-line guard reject it.
 assert not ISSUE.match("SLA-35\n") and not _single_line("SLA-35\n")
 assert "WP-2" in semantic_errors({**probe, "objective": probe["objective"], "issueRef": "SLA-35\n"})
