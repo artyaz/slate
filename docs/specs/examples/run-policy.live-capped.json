@@ -1,0 +1,127 @@
+{
+  "policyId": "slate.run-policy/live-capped-v1",
+  "version": 1,
+  "mode": "live-capped",
+  "allowPaidCalls": true,
+  "currency": "USD",
+  "spend": {
+    "maxTotalMinor": 1000,
+    "maxPerDispatchMinor": 150,
+    "maxPerStageMinor": 400,
+    "reservationTtlSeconds": 900,
+    "reservationBasis": "worst-case-upper-bound",
+    "requireProviderEnforcedCap": true
+  },
+  "tools": {
+    "default": "deny",
+    "allowedPaths": [
+      "project/"
+    ],
+    "byRole": {
+      "director": {
+        "allow": ["project.read", "provider.live"],
+        "deny": ["publish"]
+      },
+      "writer": {
+        "allow": ["project.read", "provider.live"],
+        "deny": ["publish"]
+      },
+      "render": {
+        "allow": ["media.blender", "media.ffmpeg"],
+        "deny": ["provider.live", "publish"]
+      },
+      "sound": {
+        "allow": ["media.ffmpeg", "provider.live", "audio.recorded"],
+        "deny": ["publish"]
+      }
+    },
+    "byStage": {
+      "setup-chunk-0": {
+        "allow": ["project.read", "provider.live", "audio.recorded"],
+        "deny": ["publish"]
+      },
+      "story-chunks": {
+        "allow": ["project.read", "provider.live"],
+        "deny": ["publish"]
+      },
+      "render": {
+        "allow": ["media.blender", "media.ffmpeg"],
+        "deny": ["publish"]
+      },
+      "mix-encode": {
+        "allow": ["media.ffmpeg", "provider.live", "audio.recorded"],
+        "deny": ["publish"]
+      }
+    }
+  },
+  "providers": {
+    "allowlist": ["provider-a", "provider-b", "local-tts-recorded"],
+    "fallback": {
+      "enabled": true,
+      "onlyBeforeSideEffects": true,
+      "maxFallbacksPerDispatch": 1,
+      "chain": ["provider-b"]
+    }
+  },
+  "retries": {
+    "provider_unavailable": {
+      "maxRetries": 2,
+      "backoffBaseSeconds": 1,
+      "backoffCapSeconds": 30,
+      "maxElapsedSeconds": 120
+    },
+    "rate_limited": {
+      "maxRetries": 2,
+      "backoffBaseSeconds": 2,
+      "backoffCapSeconds": 60,
+      "maxElapsedSeconds": 120,
+      "honorRetryAfter": true
+    },
+    "transient_io": {
+      "maxRetries": 2,
+      "backoffBaseSeconds": 1,
+      "backoffCapSeconds": 15,
+      "maxElapsedSeconds": 60
+    },
+    "schema_invalid": {
+      "maxRetries": 0
+    },
+    "preview_failed": {
+      "maxRetries": 0
+    },
+    "tool_denied": {
+      "maxRetries": 0
+    },
+    "budget_exhausted": {
+      "maxRetries": 0
+    },
+    "budget_overage_recorded": {
+      "maxRetries": 0
+    },
+    "outcome_unknown": {
+      "maxRetries": 0
+    }
+  },
+  "quality": {
+    "requireSchemaValid": true,
+    "requirePreviewPass": true,
+    "repair": {
+      "maxRepairsPerStage": 2,
+      "maxRepairsPerRun": 6,
+      "scope": "smallest-invalid-part"
+    },
+    "thresholds": {
+      "minPreviewScore": 0.8,
+      "requireFullFrameCoverage": true,
+      "maxDurationSeconds": 300,
+      "requireAudioTrack": true,
+      "requireDecodedVerification": true
+    }
+  },
+  "checkpoint": {
+    "resumeWith": "same-pinned-inputs-or-superseding-policy-revision",
+    "allowSamePolicyResume": true,
+    "allowSupersedingPolicyRevision": true,
+    "requireSamePinnedInputsForStageReuse": true
+  }
+}
