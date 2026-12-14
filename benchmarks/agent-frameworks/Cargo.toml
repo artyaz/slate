@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "slate-agent-framework-benchmark"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SLA-32 offline benchmark of ADK-Rust vs Rig on the identical fake-model transcript scenario from docs/foundations.md section 3."
+
+# Pinned framework versions (see REPORT.md). Exact `=` pins so the trial is
+# reproducible; Cargo.lock in this directory records the full resolution.
+[dependencies]
+adk-core = "=3.0.0"
+adk-agent = "=3.0.0"
+adk-runner = "=3.0.0"
+adk-session = "=3.0.0"
+rig-core = { version = "=0.47.0", features = ["test-utils"] }
+rig-agent = "=0.47.0"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = { version = "1", features = ["derive"] }
