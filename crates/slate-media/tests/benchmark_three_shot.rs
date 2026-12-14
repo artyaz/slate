@@ -10,16 +10,24 @@
 #![forbid(unsafe_code)]
 
 use sha2::{Digest, Sha256};
-use slate_domain::{evaluate_sequence_pose, AnimProperty, KeyframeValue, ShotDocument};
+use slate_domain::{
+    evaluate_sequence_pose, AnimProperty, ContentHash, Fps, FrameRange, KeyframeValue, ProjectId,
+    Revision, RunId, ShotDocument, StageId,
+};
+use slate_media::resumable_render::{FrameRangeRenderer, ShotRenderSpec};
 use slate_media::{
     build_contact_sheet, build_last_drop_shots, build_last_drop_shots_at_resolution,
     compare_benchmark_runs, decode_rgb_png, encode_rgb_png, expected_bead_position_fixture,
     expected_petal_angle_deg, run_interrupted_and_recovered_benchmark, run_three_shot_benchmark,
     run_three_shot_benchmark_with_shots, validate_benchmark_frame_ordering, verify_benchmark_poses,
-    BenchmarkConfig, BenchmarkError, BenchmarkRunReport, PreviewCheckKind, PreviewDecision,
-    BENCHMARK_CONTACT_SHEET_FRAMES, BENCHMARK_CUT_FRAMES, BENCHMARK_HOLD_START_FRAME,
-    BENCHMARK_POSITION_TOLERANCE, BENCHMARK_RESTING_POSITION_FIXTURE, BENCHMARK_TARGET_HEIGHT_PX,
-    BENCHMARK_TARGET_WIDTH_PX, BENCHMARK_TOTAL_FRAMES,
+    BenchmarkConfig, BenchmarkError, BenchmarkFrameRenderer, BenchmarkRunReport,
+    InMemoryArtifactStore, PreviewCheckKind, PreviewDecision, BENCHMARK_CONTACT_SHEET_FRAMES,
+    BENCHMARK_CUT_FRAMES, BENCHMARK_HOLD_START_FRAME, BENCHMARK_POSITION_TOLERANCE,
+    BENCHMARK_RESTING_POSITION_FIXTURE, BENCHMARK_TARGET_HEIGHT_PX, BENCHMARK_TARGET_WIDTH_PX,
+    BENCHMARK_TOTAL_FRAMES,
+};
+use slate_ports::{
+    ArtifactStore, ArtifactStoreError, NewArtifactGrant, PutArtifact, ReadAuthorization,
 };
 
 fn small_config() -> BenchmarkConfig {
@@ -688,4 +696,133 @@ fn png_helpers_reject_bad_input_cleanly() {
     truncated.truncate(20);
     assert!(decode_rgb_png(&truncated, 4, 3).is_err());
     assert!(decode_rgb_png(&png, 5, 3).is_err());
+}
+
+fn png_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+#[test]
+fn decode_rgb_png_rejects_nonzero_ihdr_methods() {
+    let valid = encode_rgb_png(4, 3, &[9u8; 36]).expect("encode valid png");
+    // IHDR starts at byte 8: 4-byte len (13), 4-byte "IHDR", 13-byte data (16..29), 4-byte CRC (29..33).
+    // Bytes 10, 11, 12 of IHDR data are compression (26), filter (27), interlace (28).
+    for (idx, label) in [(26, "compression"), (27, "filter"), (28, "interlace")] {
+        let mut mutated = valid.clone();
+        mutated[idx] = 1;
+        let crc = png_crc32(&mutated[12..29]);
+        mutated[29..33].copy_from_slice(&crc.to_be_bytes());
+        let err = decode_rgb_png(&mutated, 4, 3).expect_err(label);
+        assert!(
+            matches!(err, BenchmarkError::InvalidPng { .. }),
+            "expected InvalidPng for nonzero {label}, got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_frame_renderer_rejects_oversized_dimensions_before_allocating() {
+    let renderer = BenchmarkFrameRenderer {
+        shots: build_last_drop_shots(),
+    };
+    let spec = ShotRenderSpec::new(
+        "shot:1".to_string(),
+        FrameRange::new(0, 1).expect("range"),
+        Revision::new(1),
+        "benchmark-offline-v1".to_string(),
+        10_000,
+        10_000,
+        Fps::new(24).expect("fps"),
+        ContentHash::new("0".repeat(64)).expect("hash"),
+    )
+    .expect("spec");
+    let err = renderer
+        .render_frame(&spec, 0)
+        .await
+        .expect_err("oversized render spec must fail before allocating");
+    assert!(err.reason.contains("exceed max"), "{err:?}");
+}
+
+#[tokio::test]
+async fn in_memory_artifact_store_isolates_projects_and_metadata_on_duplicate_bytes() {
+    let store = InMemoryArtifactStore::new();
+    let payload = b"identical-benchmark-bytes".to_vec();
+
+    let proj_a = ProjectId::new("project-a".to_string()).unwrap();
+    let proj_b = ProjectId::new("project-b".to_string()).unwrap();
+    let run_a = RunId::new("run-a".to_string()).unwrap();
+    let run_b = RunId::new("run-b".to_string()).unwrap();
+    let stage_a = StageId::new("stage-a".to_string()).unwrap();
+    let stage_b = StageId::new("stage-b".to_string()).unwrap();
+
+    let ref_a = store
+        .put(PutArtifact {
+            grant: NewArtifactGrant {
+                project_id: proj_a.clone(),
+                run_id: Some(run_a.clone()),
+                producing_stage: stage_a.clone(),
+            },
+            media_type: "image/png".to_string(),
+            content: payload.clone(),
+        })
+        .await
+        .expect("put A");
+
+    let ref_b = store
+        .put(PutArtifact {
+            grant: NewArtifactGrant {
+                project_id: proj_b.clone(),
+                run_id: Some(run_b.clone()),
+                producing_stage: stage_b.clone(),
+            },
+            media_type: "application/octet-stream".to_string(),
+            content: payload.clone(),
+        })
+        .await
+        .expect("put B");
+
+    assert_eq!(ref_a.hash, ref_b.hash);
+    assert_eq!(ref_b.media_type, "application/octet-stream");
+    assert_eq!(ref_b.producing_stage, stage_b);
+
+    let auth_a = ReadAuthorization {
+        project_id: proj_a.clone(),
+        run_id: Some(run_a.clone()),
+    };
+    let auth_b = ReadAuthorization {
+        project_id: proj_b.clone(),
+        run_id: Some(run_b.clone()),
+    };
+
+    // Each project reads and grants its own reference cleanly.
+    assert_eq!(store.read(&ref_a, &auth_a).await.unwrap(), payload);
+    assert_eq!(store.read(&ref_b, &auth_b).await.unwrap(), payload);
+    assert_eq!(
+        store.grant(&ref_b, &auth_b).await.unwrap().project_id,
+        proj_b
+    );
+
+    // Cross-project read/grant with the other project's metadata fails, and
+    // a third project is unauthorized.
+    let auth_c = ReadAuthorization {
+        project_id: ProjectId::new("project-c".to_string()).unwrap(),
+        run_id: Some(RunId::new("run-c".to_string()).unwrap()),
+    };
+    assert!(matches!(
+        store.read(&ref_a, &auth_c).await,
+        Err(ArtifactStoreError::Unauthorized { .. })
+    ));
+    assert!(store.read(&ref_a, &auth_b).await.is_err());
+    assert!(store.read(&ref_b, &auth_a).await.is_err());
 }

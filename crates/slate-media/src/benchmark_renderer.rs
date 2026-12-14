@@ -1329,6 +1329,17 @@ pub fn decode_rgb_png(
                     "expected 8-bit truecolour (type 2) PNG".to_string(),
                 ));
             }
+            if bytes[data_start + 10] != 0
+                || bytes[data_start + 11] != 0
+                || bytes[data_start + 12] != 0
+            {
+                return Err(invalid(format!(
+                    "unsupported PNG IHDR methods (compression={}, filter={}, interlace={})",
+                    bytes[data_start + 10],
+                    bytes[data_start + 11],
+                    bytes[data_start + 12]
+                )));
+            }
             seen_ihdr = true;
         } else if chunk_type == b"IDAT" {
             let total = idat
@@ -1484,13 +1495,31 @@ fn rasterize_pose(
     height_px: u32,
 ) -> Result<Vec<u8>, BenchmarkError> {
     let invalid = |reason: String| BenchmarkError::InvalidPng { reason };
+    if width_px == 0 || height_px == 0 {
+        return Err(invalid("frame dimensions must be positive".to_string()));
+    }
+    if width_px > MAX_BENCHMARK_DIMENSION_PX || height_px > MAX_BENCHMARK_DIMENSION_PX {
+        return Err(invalid(format!(
+            "frame dimensions {width_px}x{height_px} exceed max {MAX_BENCHMARK_DIMENSION_PX}"
+        )));
+    }
     let pixels = u64::from(width_px)
         .checked_mul(u64::from(height_px))
         .ok_or_else(|| invalid("pixel count overflow".to_string()))?;
+    if pixels > MAX_BENCHMARK_FRAME_PIXELS {
+        return Err(invalid(format!(
+            "frame pixel count {pixels} exceeds max {MAX_BENCHMARK_FRAME_PIXELS}"
+        )));
+    }
     let len = usize::try_from(pixels)
         .ok()
         .and_then(|p| p.checked_mul(3))
         .ok_or_else(|| invalid("pixel buffer overflow".to_string()))?;
+    if len > MAX_BENCHMARK_RAW_BYTES {
+        return Err(invalid(format!(
+            "frame buffer {len} bytes exceeds max {MAX_BENCHMARK_RAW_BYTES}"
+        )));
+    }
     let mut buffer = vec![0u8; len];
     // Background with a gentle deterministic vertical falloff.
     for y in 0..height_px {
@@ -1717,7 +1746,7 @@ struct StoredBlob {
 /// corrupt), and per-project `read`/`grant` checks.
 #[derive(Clone, Default)]
 pub struct InMemoryArtifactStore {
-    blobs: Arc<Mutex<BTreeMap<String, StoredBlob>>>,
+    blobs: Arc<Mutex<BTreeMap<String, Vec<StoredBlob>>>>,
 }
 impl std::fmt::Debug for InMemoryArtifactStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1731,12 +1760,18 @@ impl InMemoryArtifactStore {
         Self::default()
     }
     pub fn blob_count(&self) -> usize {
-        self.blobs.lock().map(|m| m.len()).unwrap_or(0)
+        self.blobs
+            .lock()
+            .map(|m| m.values().map(Vec::len).sum())
+            .unwrap_or(0)
     }
     pub fn contains(&self, artifact: &ArtifactRef) -> bool {
         self.blobs
             .lock()
-            .map(|m| m.contains_key(artifact.hash.as_str()))
+            .map(|m| {
+                m.get(artifact.hash.as_str())
+                    .is_some_and(|entries| entries.iter().any(|b| b.artifact_ref == *artifact))
+            })
             .unwrap_or(false)
     }
     /// Flip one stored byte so `verify` reports a hash mismatch. Returns
@@ -1745,18 +1780,22 @@ impl InMemoryArtifactStore {
         let Ok(mut map) = self.blobs.lock() else {
             return false;
         };
-        let Some(blob) = map.get_mut(artifact.hash.as_str()) else {
+        let Some(entries) = map.get_mut(artifact.hash.as_str()) else {
             return false;
         };
-        if blob.bytes.is_empty() {
-            return false;
+        let mut corrupted = false;
+        for blob in entries.iter_mut() {
+            if blob.artifact_ref == *artifact && !blob.bytes.is_empty() {
+                blob.bytes[0] ^= 0xFF;
+                corrupted = true;
+            }
         }
-        blob.bytes[0] ^= 0xFF;
-        true
+        corrupted
     }
     fn lock(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, StoredBlob>>, ArtifactStoreError> {
+    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, Vec<StoredBlob>>>, ArtifactStoreError>
+    {
         self.blobs
             .lock()
             .map_err(|_| ArtifactStoreError::StorageFailed {
@@ -1768,34 +1807,42 @@ impl InMemoryArtifactStore {
 impl ArtifactStore for InMemoryArtifactStore {
     async fn put(&self, put: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
         let hash = content_hash(&put.content);
-        let mut map = self.lock()?;
-        if let Some(existing) = map.get(hash.as_str()) {
-            if sha256_hex(&existing.bytes) == hash.as_str() {
-                return Ok(existing.artifact_ref.clone());
-            }
-        }
         let artifact_ref = ArtifactRef {
             hash: hash.clone(),
             size_bytes: put.content.len() as u64,
             media_type: put.media_type,
             producing_stage: put.grant.producing_stage,
         };
-        map.insert(
-            hash.as_str().to_string(),
-            StoredBlob {
-                bytes: put.content,
-                artifact_ref: artifact_ref.clone(),
-                project_id: put.grant.project_id,
-            },
-        );
+        let mut map = self.lock()?;
+        let entries = map.entry(hash.as_str().to_string()).or_default();
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|b| b.project_id == put.grant.project_id && b.artifact_ref == artifact_ref)
+        {
+            if sha256_hex(&existing.bytes) != hash.as_str() {
+                existing.bytes = put.content;
+            }
+            return Ok(existing.artifact_ref.clone());
+        }
+        entries.push(StoredBlob {
+            bytes: put.content,
+            artifact_ref: artifact_ref.clone(),
+            project_id: put.grant.project_id,
+        });
         Ok(artifact_ref)
     }
     async fn verify(&self, artifact: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
         let map = self.lock()?;
-        let blob = map
-            .get(artifact.hash.as_str())
-            .ok_or_else(|| ArtifactStoreError::NotFound {
-                hash: artifact.hash.clone(),
+        let entries =
+            map.get(artifact.hash.as_str())
+                .ok_or_else(|| ArtifactStoreError::NotFound {
+                    hash: artifact.hash.clone(),
+                })?;
+        let blob = entries
+            .iter()
+            .find(|b| b.artifact_ref == *artifact)
+            .ok_or_else(|| ArtifactStoreError::StorageFailed {
+                reason: "artifact ref metadata mismatch".to_string(),
             })?;
         let actual = content_hash(&blob.bytes);
         if actual != artifact.hash {
@@ -1810,11 +1857,6 @@ impl ArtifactStore for InMemoryArtifactStore {
                 actual: blob.bytes.len() as u64,
             });
         }
-        if blob.artifact_ref != *artifact {
-            return Err(ArtifactStoreError::StorageFailed {
-                reason: "artifact ref metadata mismatch".to_string(),
-            });
-        }
         Ok(VerifiedArtifact {
             artifact_ref: artifact.clone(),
             size_bytes: artifact.size_bytes,
@@ -1826,16 +1868,26 @@ impl ArtifactStore for InMemoryArtifactStore {
         auth: &ReadAuthorization,
     ) -> Result<Vec<u8>, ArtifactStoreError> {
         let map = self.lock()?;
-        let blob = map
-            .get(artifact.hash.as_str())
-            .ok_or_else(|| ArtifactStoreError::NotFound {
-                hash: artifact.hash.clone(),
-            })?;
-        if blob.project_id != auth.project_id {
+        let entries =
+            map.get(artifact.hash.as_str())
+                .ok_or_else(|| ArtifactStoreError::NotFound {
+                    hash: artifact.hash.clone(),
+                })?;
+        let project_entries: Vec<&StoredBlob> = entries
+            .iter()
+            .filter(|b| b.project_id == auth.project_id)
+            .collect();
+        if project_entries.is_empty() {
             return Err(ArtifactStoreError::Unauthorized {
                 hash: artifact.hash.clone(),
             });
         }
+        let blob = project_entries
+            .into_iter()
+            .find(|b| b.artifact_ref == *artifact)
+            .ok_or_else(|| ArtifactStoreError::StorageFailed {
+                reason: "artifact ref metadata mismatch".to_string(),
+            })?;
         if content_hash(&blob.bytes) != artifact.hash {
             return Err(ArtifactStoreError::HashMismatch {
                 expected: artifact.hash.clone(),
@@ -1850,16 +1902,26 @@ impl ArtifactStore for InMemoryArtifactStore {
         auth: &ReadAuthorization,
     ) -> Result<ArtifactGrant, ArtifactStoreError> {
         let map = self.lock()?;
-        let blob = map
-            .get(artifact.hash.as_str())
-            .ok_or_else(|| ArtifactStoreError::NotFound {
-                hash: artifact.hash.clone(),
-            })?;
-        if blob.project_id != auth.project_id {
+        let entries =
+            map.get(artifact.hash.as_str())
+                .ok_or_else(|| ArtifactStoreError::NotFound {
+                    hash: artifact.hash.clone(),
+                })?;
+        let project_entries: Vec<&StoredBlob> = entries
+            .iter()
+            .filter(|b| b.project_id == auth.project_id)
+            .collect();
+        if project_entries.is_empty() {
             return Err(ArtifactStoreError::Unauthorized {
                 hash: artifact.hash.clone(),
             });
         }
+        let blob = project_entries
+            .into_iter()
+            .find(|b| b.artifact_ref == *artifact)
+            .ok_or_else(|| ArtifactStoreError::StorageFailed {
+                reason: "artifact ref metadata mismatch".to_string(),
+            })?;
         Ok(ArtifactGrant {
             project_id: blob.project_id.clone(),
             hash: artifact.hash.clone(),
