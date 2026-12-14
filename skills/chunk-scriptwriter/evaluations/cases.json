@@ -1,0 +1,8 @@
+{
+  "cases": [
+    {"id": "silent-neighboring-continuity", "exampleKey": "valid-neighboring-silent-action-chunks", "hardFailChecks": ["contiguous-chunk-timeline", "state-boundary-continuity", "no-repeated-exposition", "ending-beat-guard", "short-duration-limit"], "expect": "The non-final first chunk and final second chunk are silent, cover adjacent frames, carry exact state, avoid repeated setup and reserve bloom payoff for beat:flower-bloom."},
+    {"id": "dialogue-neighboring-voice-and-economy", "exampleKey": "valid-neighboring-dialogue-heavy-chunks", "hardFailChecks": ["contiguous-chunk-timeline", "chunk-zero-speaker-resolution", "speech-duration-fit", "state-boundary-continuity", "no-repeated-exposition", "ending-beat-guard", "short-duration-limit"], "expect": "Two recurring speakers preserve Chunk 0 identities and voiceRefs across chunks; chunk:1 is non-final, chunk:2 is final, chunk:2 adds no established exposition and holds its payoff for its final assigned beat."},
+    {"id": "ending-stays-assigned", "exampleKey": "valid-neighboring-silent-action-chunks", "hardFailChecks": ["ending-beat-guard"], "expect": "The non-final chunk withholds resolution; the final chunk places the flower bloom only in the assigned final payoff beat."},
+    {"id": "reject-bad-neighbor-pair", "exampleKey": "counterexample-repeated-exposition-early-ending", "hardFailChecks": ["no-repeated-exposition", "chunk-zero-speaker-resolution", "ending-beat-guard"], "expect": "Reject repeated exposition, unknown speaker attribution and resolution during a non-final chunk; do not apply weighted scoring assertions."}
+  ]
+}

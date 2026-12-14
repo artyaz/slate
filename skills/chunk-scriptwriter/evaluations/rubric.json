@@ -1,0 +1,21 @@
+{
+  "scoringThresholds": {
+    "pass": 0.85,
+    "strong": 0.95
+  },
+  "hardFailChecks": [
+    {"id": "contiguous-chunk-timeline", "description": "Beats cover the assigned chunk range contiguously without gaps, overlaps or out-of-range frames."},
+    {"id": "chunk-zero-speaker-resolution", "description": "Every dialogue speakerId and voiceRef resolves exactly to Chunk 0; IDs and recurring cadence remain stable."},
+    {"id": "speech-duration-fit", "description": "Every dialogue and narration line fits its owning beat and chunk and has enough frames for its words at the pinned Chunk 0 speaking rate; same-speaker lines do not overlap."},
+    {"id": "state-boundary-continuity", "description": "The script starts from required entryState and ends at required exitState; adjacent state carryover is exact."},
+    {"id": "no-repeated-exposition", "description": "No fact already established in a prior chunk is restated or paraphrased."},
+    {"id": "ending-beat-guard", "description": "A chunkPosition of non-final withholds resolution; a chunkPosition of final places the payoff only in endingBeatId, the final assigned beat."},
+    {"id": "short-duration-limit", "description": "The overall short duration is no greater than 300 seconds."}
+  ],
+  "dimensions": [
+    {"id": "visual-action-clarity", "weight": 0.25, "description": "Actions are filmable, specific and advance only the assigned beats."},
+    {"id": "character-voice", "weight": 0.25, "description": "Attributed lines sound distinct while preserving each pinned speaker cadence."},
+    {"id": "continuity-and-economy", "weight": 0.25, "description": "State, setup and established information carry forward without repetition."},
+    {"id": "timing-and-audio", "weight": 0.25, "description": "Beat and speech timing fit the exact frame budget; sound hooks are resolved and appropriate."}
+  ]
+}

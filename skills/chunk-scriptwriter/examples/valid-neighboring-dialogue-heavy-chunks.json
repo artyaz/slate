@@ -1,0 +1,352 @@
+{
+  "exampleKey": "valid-neighboring-dialogue-heavy-chunks",
+  "chunks": [
+    {
+      "input": {
+        "globalArc": "A maker and apprentice guide a bead through a chute; its landing triggers a flower to bloom.",
+        "short": {
+          "shortRef": "short:last-drop-dialogue@1",
+          "kind": "story",
+          "durationFrames": 360,
+          "fps": 24
+        },
+        "chunkZero": {
+          "setupRef": "setup:last-drop-dialogue-chunk0@1",
+          "resolvedSpeakerIds": [
+            "speaker:maker",
+            "speaker:apprentice"
+          ],
+          "resolvedVoiceRefs": [
+            "voice:maker@1",
+            "voice:apprentice@1"
+          ],
+          "resolvedSpeakerNotes": [
+            "Workshop maker; measured, low, economical; short declarative phrases",
+            "Workshop apprentice; bright, quick, curious; lightly rising questions"
+          ],
+          "speakingRatesWordsPerMinute": [
+            150,
+            150
+          ],
+          "resolvedSubjects": [
+            "bead@3",
+            "chute@2",
+            "basin@1",
+            "flower@1"
+          ]
+        },
+        "assignment": {
+          "chunkId": "chunk:1",
+          "frameRange": {
+            "start": 0,
+            "end": 180,
+            "beat": "chunk:1"
+          },
+          "assignedBeats": [
+            {
+              "start": 0,
+              "end": 90,
+              "beat": "beat:setup-talk"
+            },
+            {
+              "start": 90,
+              "end": 180,
+              "beat": "beat:ready-check"
+            }
+          ],
+          "entryState": [
+            "bead@3 = balanced above chute at [-0.82, 0.62, 0]",
+            "flower@1 = drooping, petal opening angle 0 deg"
+          ],
+          "exitState": [
+            "bead@3 = midway down chute, moving left to right",
+            "flower@1 = drooping, petal opening angle 0 deg"
+          ],
+          "endingBeatId": "beat:flower-bloom",
+          "chunkPosition": "non-final"
+        },
+        "priorChunkSummary": "No prior timed chunk exists.",
+        "establishedFacts": [],
+        "availableSoundCues": [
+          "sound:bead-roll@1",
+          "sound:room-tone@1"
+        ]
+      },
+      "output": {
+        "chunkId": "chunk:1",
+        "frameRange": {
+          "start": 0,
+          "end": 180,
+          "beat": "chunk:1"
+        },
+        "beats": [
+          {
+            "start": 0,
+            "end": 90,
+            "beat": "beat:setup-talk"
+          },
+          {
+            "start": 90,
+            "end": 180,
+            "beat": "beat:ready-check"
+          }
+        ],
+        "beatIds": [
+          "beat:setup-talk",
+          "beat:ready-check"
+        ],
+        "actionBeatIds": [
+          "beat:setup-talk",
+          "beat:ready-check"
+        ],
+        "actions": [
+          "Maker steadies the chute while apprentice watches the bead.",
+          "Apprentice checks the basin; maker releases the bead at frame 120."
+        ],
+        "lineBeatIds": [
+          "beat:setup-talk",
+          "beat:ready-check"
+        ],
+        "lineIds": [
+          "line:maker-path",
+          "line:apprentice-basin"
+        ],
+        "speakerIds": [
+          "speaker:maker",
+          "speaker:apprentice"
+        ],
+        "voiceRefs": [
+          "voice:maker@1",
+          "voice:apprentice@1"
+        ],
+        "deliveries": [
+          "measured instruction",
+          "quick, curious"
+        ],
+        "lineTexts": [
+          "Give the bead a clear path.",
+          "Basin steady. Ready?"
+        ],
+        "lineFrameRanges": [
+          {
+            "start": 4,
+            "end": 64,
+            "beat": "beat:setup-talk"
+          },
+          {
+            "start": 92,
+            "end": 132,
+            "beat": "beat:ready-check"
+          }
+        ],
+        "soundCueBeatIds": [
+          "beat:setup-talk",
+          "beat:ready-check",
+          "beat:ready-check"
+        ],
+        "soundCueRefs": [
+          "sound:room-tone@1",
+          "sound:room-tone@1",
+          "sound:bead-roll@1"
+        ],
+        "entryState": [
+          "bead@3 = balanced above chute at [-0.82, 0.62, 0]",
+          "flower@1 = drooping, petal opening angle 0 deg"
+        ],
+        "exitState": [
+          "bead@3 = midway down chute, moving left to right",
+          "flower@1 = drooping, petal opening angle 0 deg"
+        ]
+      }
+    },
+    {
+      "input": {
+        "globalArc": "A maker and apprentice guide a bead through a chute; its landing triggers a flower to bloom.",
+        "short": {
+          "shortRef": "short:last-drop-dialogue@1",
+          "kind": "story",
+          "durationFrames": 360,
+          "fps": 24
+        },
+        "chunkZero": {
+          "setupRef": "setup:last-drop-dialogue-chunk0@1",
+          "resolvedSpeakerIds": [
+            "speaker:maker",
+            "speaker:apprentice"
+          ],
+          "resolvedVoiceRefs": [
+            "voice:maker@1",
+            "voice:apprentice@1"
+          ],
+          "resolvedSpeakerNotes": [
+            "Workshop maker; measured, low, economical; short declarative phrases",
+            "Workshop apprentice; bright, quick, curious; lightly rising questions"
+          ],
+          "speakingRatesWordsPerMinute": [
+            150,
+            150
+          ],
+          "resolvedSubjects": [
+            "bead@3",
+            "chute@2",
+            "basin@1",
+            "flower@1"
+          ]
+        },
+        "assignment": {
+          "chunkId": "chunk:2",
+          "frameRange": {
+            "start": 180,
+            "end": 360,
+            "beat": "chunk:2"
+          },
+          "assignedBeats": [
+            {
+              "start": 180,
+              "end": 228,
+              "beat": "beat:roll-check"
+            },
+            {
+              "start": 228,
+              "end": 240,
+              "beat": "beat:contact"
+            },
+            {
+              "start": 240,
+              "end": 360,
+              "beat": "beat:flower-bloom"
+            }
+          ],
+          "entryState": [
+            "bead@3 = midway down chute, moving left to right",
+            "flower@1 = drooping, petal opening angle 0 deg"
+          ],
+          "exitState": [
+            "bead@3 = resting in basin at [0.62, -0.56, 0]",
+            "flower@1 = bloom open, petal opening angle 75 deg, held"
+          ],
+          "endingBeatId": "beat:flower-bloom",
+          "chunkPosition": "final"
+        },
+        "priorChunkSummary": "The maker gave a brief instruction; the apprentice confirmed the basin was steady. The bead began rolling at frame 120.",
+        "establishedFacts": [
+          "The chute provides a clear path.",
+          "The basin is steady."
+        ],
+        "availableSoundCues": [
+          "sound:bead-roll@1",
+          "sound:bloom-chime@1",
+          "sound:contact-click@1",
+          "sound:room-tone@1"
+        ]
+      },
+      "output": {
+        "chunkId": "chunk:2",
+        "frameRange": {
+          "start": 180,
+          "end": 360,
+          "beat": "chunk:2"
+        },
+        "beats": [
+          {
+            "start": 180,
+            "end": 228,
+            "beat": "beat:roll-check"
+          },
+          {
+            "start": 228,
+            "end": 240,
+            "beat": "beat:contact"
+          },
+          {
+            "start": 240,
+            "end": 360,
+            "beat": "beat:flower-bloom"
+          }
+        ],
+        "beatIds": [
+          "beat:roll-check",
+          "beat:contact",
+          "beat:flower-bloom"
+        ],
+        "actionBeatIds": [
+          "beat:roll-check",
+          "beat:contact",
+          "beat:flower-bloom"
+        ],
+        "actions": [
+          "Both track the bead's final travel toward the basin.",
+          "The bead touches down at frame 228 and rests in the basin.",
+          "The five petals open together from 0 to 75 degrees during frames 240–335; hold the bloom through frame 359 with the bead still visible."
+        ],
+        "lineBeatIds": [
+          "beat:roll-check",
+          "beat:contact",
+          "beat:flower-bloom"
+        ],
+        "lineIds": [
+          "line:apprentice-travel",
+          "line:maker-contact",
+          "line:apprentice-bloom"
+        ],
+        "speakerIds": [
+          "speaker:apprentice",
+          "speaker:maker",
+          "speaker:apprentice"
+        ],
+        "voiceRefs": [
+          "voice:apprentice@1",
+          "voice:maker@1",
+          "voice:apprentice@1"
+        ],
+        "deliveries": [
+          "quick, intent",
+          "quiet confirmation",
+          "soft wonder"
+        ],
+        "lineTexts": [
+          "It's almost there.",
+          "Landed.",
+          "It opened."
+        ],
+        "lineFrameRanges": [
+          {
+            "start": 184,
+            "end": 220,
+            "beat": "beat:roll-check"
+          },
+          {
+            "start": 229,
+            "end": 240,
+            "beat": "beat:contact"
+          },
+          {
+            "start": 300,
+            "end": 320,
+            "beat": "beat:flower-bloom"
+          }
+        ],
+        "soundCueBeatIds": [
+          "beat:roll-check",
+          "beat:roll-check",
+          "beat:contact",
+          "beat:flower-bloom"
+        ],
+        "soundCueRefs": [
+          "sound:room-tone@1",
+          "sound:bead-roll@1",
+          "sound:contact-click@1",
+          "sound:bloom-chime@1"
+        ],
+        "entryState": [
+          "bead@3 = midway down chute, moving left to right",
+          "flower@1 = drooping, petal opening angle 0 deg"
+        ],
+        "exitState": [
+          "bead@3 = resting in basin at [0.62, -0.56, 0]",
+          "flower@1 = bloom open, petal opening angle 75 deg, held"
+        ]
+      }
+    }
+  ]
+}
