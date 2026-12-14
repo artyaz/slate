@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -89,6 +90,103 @@ fn verify_existing_blob(
     Ok(())
 }
 
+/// Best-effort fsync of a directory so a publish inside it is durable.
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// Publish a synced temp blob to `dest` without ever overwriting an
+/// existing blob. The primary path is a no-replace hard link. If the hard
+/// link fails with `AlreadyExists`, the temp is removed and the existing
+/// blob is verified. For any other hard-link failure (e.g. a filesystem
+/// without hard links) this fails cleanly instead of doing a racy
+/// `exists()` -> `rename()` over a potentially concurrent destination:
+/// the only success path left is an already-present destination that
+/// verifies identically (read-only, so no overwrite race). When this
+/// call creates `dest`, `blobs/` is synced afterwards.
+fn publish_blob_no_replace(
+    tmp: &Path,
+    dest: &Path,
+    hash: &ContentHash,
+    expected_len: u64,
+) -> Result<(), ArtifactStoreError> {
+    match std::fs::hard_link(tmp, dest) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(tmp);
+            if let Some(blobs_dir) = dest.parent() {
+                sync_dir(blobs_dir);
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(tmp);
+            verify_existing_blob(dest, hash, expected_len)
+        }
+        Err(e) => {
+            // No rename fallback: never replace a destination that a
+            // concurrent publisher may have created after any check.
+            match verify_existing_blob(dest, hash, expected_len) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(tmp);
+                    Ok(())
+                }
+                Err(verify_err) => {
+                    let _ = std::fs::remove_file(tmp);
+                    if dest.exists() {
+                        // Dest is present but does not verify: surface
+                        // the bounded verifier's mismatch, not the
+                        // hard-link failure masking it.
+                        Err(verify_err)
+                    } else {
+                        Err(storage_err(format!("publishing blob failed: {e}")))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Remove `.tmp-*` staging files older than `max_age`. Only regular
+/// files directly inside `staging_dir` whose names start with `.tmp-`
+/// are eligible: `.grant` files, other names, subdirectories, symlinks,
+/// and anything under `blobs/` are never touched. A missing staging
+/// directory is not an error.
+fn sweep_stale_staging_dir(
+    staging_dir: &Path,
+    max_age: Duration,
+) -> Result<usize, ArtifactStoreError> {
+    if !staging_dir.exists() {
+        return Ok(0);
+    }
+    let cutoff = SystemTime::now()
+        .checked_sub(max_age)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(staging_dir).map_err(storage_err)? {
+        let entry = entry.map_err(storage_err)?;
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(".tmp-") {
+            continue;
+        }
+        let metadata = entry.metadata().map_err(storage_err)?;
+        // Regular files only: never follow or remove symlinks, dirs, etc.
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        let modified = match metadata.modified() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if modified <= cutoff {
+            std::fs::remove_file(entry.path()).map_err(storage_err)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 fn storage_err(reason: impl std::fmt::Display) -> ArtifactStoreError {
     ArtifactStoreError::StorageFailed {
         reason: reason.to_string(),
@@ -147,6 +245,11 @@ impl LocalArtifactStore {
         let root = root.as_ref().to_path_buf();
         let blobs = root.join("blobs");
         std::fs::create_dir_all(&blobs).map_err(storage_err)?;
+        // Best-effort cleanup of orphaned staging temps from crashed
+        // writes, older than one hour so no live writer is disturbed.
+        // Fresh torn files (e.g. from an interrupted write) survive and
+        // stay invisible: staging names are never published blobs.
+        let _ = sweep_stale_staging_dir(&root.join("staging"), Duration::from_secs(3600));
         let mut grants = HashMap::new();
         // Per-grant atomic files: grants/<project_hex>/<hash>.grant
         // Leftover `.tmp-*` files from a crashed write are ignored.
@@ -517,6 +620,22 @@ impl LocalArtifactStore {
         self.root().join("staging")
     }
 
+    /// Remove stale `.tmp-*` files from `staging/` older than `max_age`
+    /// (orphans of crashed writes) and return how many were removed.
+    /// Only `.tmp-*` regular files in `staging/` are ever deleted:
+    /// `.grant` files, other names, and everything under `blobs/` are
+    /// untouched. Callers should use a generous age (e.g. one hour) so
+    /// a live writer's in-flight temp file is never swept.
+    pub fn sweep_stale_staging(&self, max_age: Duration) -> Result<usize, ArtifactStoreError> {
+        sweep_stale_staging_dir(&self.staging_dir(), max_age)
+    }
+
+    /// Sweep staging temps older than one hour; see
+    /// [`Self::sweep_stale_staging`]. Also run best-effort on open.
+    pub fn cleanup_staging(&self) -> Result<usize, ArtifactStoreError> {
+        self.sweep_stale_staging(Duration::from_secs(3600))
+    }
+
     fn existing_project_grant(
         &self,
         project_id: &ProjectId,
@@ -564,8 +683,10 @@ impl LocalArtifactStore {
 
     /// Write an immutable blob without recording any grant. Content goes
     /// to an exclusively created temp file in `staging/`, is synced, then
-    /// published into `blobs/<hash>` by no-replace hard link (or rename
-    /// when the destination is still absent). `pre_publish`, when given,
+    /// published into `blobs/<hash>` by no-replace hard link; a non-
+    /// `AlreadyExists` hard-link failure fails cleanly (never a racy
+    /// rename) unless the destination already exists and verifies.
+    /// `pre_publish`, when given,
     /// runs after the temp file is synced and before the publish link; a
     /// failure there removes the temp file and leaves no blob behind, so
     /// an interrupted write never appears complete. An already-present
@@ -633,28 +754,7 @@ impl LocalArtifactStore {
                 return Err(e);
             }
         }
-        match std::fs::hard_link(&tmp, &dest) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(&tmp);
-                if let Ok(d) = std::fs::File::open(self.blobs_dir()) {
-                    let _ = d.sync_all();
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = std::fs::remove_file(&tmp);
-                verify_existing_blob(&dest, &hash, content.len() as u64)?;
-            }
-            Err(e) => {
-                if dest.exists() {
-                    let verify_result = verify_existing_blob(&dest, &hash, content.len() as u64);
-                    let _ = std::fs::remove_file(&tmp);
-                    verify_result?;
-                } else if let Err(e2) = std::fs::rename(&tmp, &dest) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(storage_err(format!("publishing blob failed: {e2}: {e}")));
-                }
-            }
-        }
+        publish_blob_no_replace(&tmp, &dest, &hash, content.len() as u64)?;
         Ok(ArtifactRef {
             hash,
             size_bytes: content.len() as u64,
@@ -762,33 +862,12 @@ impl ArtifactStore for LocalArtifactStore {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(storage_err(e));
             }
-            // Publish without clobbering an already-present blob: hard-link
-            // fails with AlreadyExists if a concurrent put won the race.
-            match std::fs::hard_link(&tmp, &dest) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(&tmp);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let _ = std::fs::remove_file(&tmp);
-                    verify_existing_blob(&dest, &hash, put.content.len() as u64)?;
-                }
-                Err(e) => {
-                    // Filesystems without hard links: rename only if dest absent.
-                    if dest.exists() {
-                        // Dest appeared (or was already there) despite the
-                        // failed hard link: never assume it matches. Verify
-                        // it with the bounded hash+size verifier and
-                        // propagate any mismatch before recording a grant.
-                        let verify_result =
-                            verify_existing_blob(&dest, &hash, put.content.len() as u64);
-                        let _ = std::fs::remove_file(&tmp);
-                        verify_result?;
-                    } else if let Err(e2) = std::fs::rename(&tmp, &dest) {
-                        let _ = std::fs::remove_file(&tmp);
-                        return Err(storage_err(format!("publishing blob failed: {e2}: {e}")));
-                    }
-                }
-            }
+            // Publish without clobbering an already-present blob: no-replace
+            // hard link, AlreadyExists verifies the winner, any other
+            // hard-link failure fails cleanly (no racy rename), and a
+            // publish that creates dest syncs `blobs/` afterwards. Any
+            // mismatch propagates before recording a grant.
+            publish_blob_no_replace(&tmp, &dest, &hash, put.content.len() as u64)?;
         }
         let grant = ArtifactGrant {
             project_id: put.grant.project_id.clone(),
@@ -1302,6 +1381,65 @@ mod tests {
         // A complete record still loads at startup.
         std::fs::write(&dest, &complete).unwrap();
         assert!(LocalArtifactStore::new(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sweep_stale_staging_only_removes_old_tmp_files() {
+        let dir = temp_dir("sweep-staging");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-a".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: b"sweep target".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        let staging = store.staging_dir();
+        std::fs::create_dir_all(&staging).unwrap();
+        let tmp_a = staging.join(".tmp-stale-1-0");
+        let tmp_b = staging.join(".tmp-fresh-1-0");
+        let grant_like = staging.join("keep.grant");
+        let other = staging.join("notes.txt");
+        std::fs::write(&tmp_a, b"stale").unwrap();
+        std::fs::write(&tmp_b, b"fresh").unwrap();
+        std::fs::write(&grant_like, b"not a staging temp").unwrap();
+        std::fs::write(&other, b"keep me").unwrap();
+
+        // A one-hour threshold leaves fresh temps alone.
+        assert_eq!(
+            store
+                .sweep_stale_staging(Duration::from_secs(3600))
+                .unwrap(),
+            0
+        );
+        assert!(tmp_a.exists());
+        assert!(tmp_b.exists());
+
+        // A zero threshold sweeps every `.tmp-*` staging file, and only
+        // those: grant-like files, other names, and blobs survive.
+        assert_eq!(store.sweep_stale_staging(Duration::ZERO).unwrap(), 2);
+        assert!(!tmp_a.exists());
+        assert!(!tmp_b.exists());
+        assert!(grant_like.exists());
+        assert!(other.exists());
+        let blob = dir.join("blobs").join(artifact_ref.hash.as_str());
+        assert!(blob.exists());
+        let auth = ReadAuthorization {
+            project_id: project,
+            run_id: None,
+        };
+        assert_eq!(
+            store.read(&artifact_ref, &auth).await.unwrap(),
+            b"sweep target"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

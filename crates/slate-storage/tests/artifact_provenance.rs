@@ -5,7 +5,7 @@
 
 use slate_domain::*;
 use slate_ports::*;
-use slate_storage::provenance::ArtifactProvenanceError;
+use slate_storage::provenance::{ArtifactProvenanceError, MAX_LINEAGE_DEPTH};
 use slate_storage::{
     sha256_hex, ArtifactProvenanceStore, LocalArtifactStore, PublishWithProvenance,
 };
@@ -516,6 +516,178 @@ async fn reopened_blob_store_reads_published_artifact() {
             .await
             .unwrap(),
         content
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn overflowing_directory_rev_fails_before_any_grant() {
+    let root = temp_root("rev-overflow");
+    let store = open_pair(&root);
+    let proj = project("proj-a");
+    let content = b"rev overflow payload";
+    let hash = hash_of(content);
+    let mut req = publish_req(
+        content,
+        &proj,
+        "run-1",
+        "script",
+        "attempt-1",
+        vec![],
+        vec![],
+        r#"{"model":"m1"}"#,
+    );
+    req.directory_rev = u64::MAX;
+    let result = store.publish_with_provenance(req).await;
+    assert!(
+        result.is_err(),
+        "directory_rev=u64::MAX must fail, got {result:?}"
+    );
+    // No stray project grant and no provenance row were left behind.
+    let artifact_ref = ArtifactRef {
+        hash: hash.clone(),
+        size_bytes: content.len() as u64,
+        media_type: "application/json".to_string(),
+        producing_stage: stage("script"),
+    };
+    assert!(matches!(
+        store.artifacts().grant(&artifact_ref, &auth(&proj)).await,
+        Err(ArtifactStoreError::Unauthorized { .. })
+    ));
+    assert!(matches!(
+        store.artifacts().read(&artifact_ref, &auth(&proj)).await,
+        Err(ArtifactStoreError::Unauthorized { .. })
+    ));
+    assert_eq!(store.trace_artifact(&proj, &hash).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn equal_number_spellings_retry_idempotently() {
+    let root = temp_root("number-retry");
+    let store = open_pair(&root);
+    let proj = project("proj-a");
+    let content = b"temperature retry payload";
+    let first = store
+        .publish_with_provenance(publish_req(
+            content,
+            &proj,
+            "run-1",
+            "script",
+            "attempt-1",
+            vec![],
+            vec![],
+            r#"{"temperature":1}"#,
+        ))
+        .await
+        .unwrap();
+    // Same run/attempt/content, settings spelled 1.0 instead of 1:
+    // identical after canonicalization, so the retry succeeds.
+    let second = store
+        .publish_with_provenance(publish_req(
+            content,
+            &proj,
+            "run-1",
+            "script",
+            "attempt-1",
+            vec![],
+            vec![],
+            r#"{"temperature":1.0}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(
+        store
+            .trace_artifacts(&proj, &first.artifact_hash)
+            .unwrap()
+            .len(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn cookie_and_bearer_settings_are_rejected_before_publish() {
+    let root = temp_root("cookie-bearer");
+    let store = open_pair(&root);
+    let proj = project("proj-a");
+    for (tag, settings) in [
+        ("cookie", r#"{"cookie":"session=secret"}"#),
+        ("bearer", r#"{"bearer":"xyz"}"#),
+    ] {
+        let content = format!("{tag} payload");
+        let result = store
+            .publish_with_provenance(publish_req(
+                content.as_bytes(),
+                &proj,
+                "run-1",
+                "script",
+                "attempt-1",
+                vec![],
+                vec![],
+                settings,
+            ))
+            .await;
+        assert!(
+            matches!(result, Err(ArtifactProvenanceError::InvalidSettings { .. })),
+            "{tag}: got {result:?}"
+        );
+        let hash = hash_of(content.as_bytes());
+        assert_eq!(store.trace_artifact(&proj, &hash).unwrap(), None, "{tag}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn lineage_at_exact_max_depth_succeeds_and_beyond_fails() {
+    let root = temp_root("lineage-depth");
+    let store = open_pair(&root);
+    let proj = project("proj-a");
+
+    // Build a chain of `edges + 1` nodes: node i has node i-1 upstream.
+    async fn build_chain(
+        store: &ArtifactProvenanceStore,
+        proj: &ProjectId,
+        edges: usize,
+        tag: &str,
+    ) -> ContentHash {
+        let mut upstream: Vec<ContentHash> = Vec::new();
+        let mut last_hash = None;
+        for i in 0..=edges {
+            let content = format!("{tag} node {i} payload");
+            let record = store
+                .publish_with_provenance(publish_req(
+                    content.as_bytes(),
+                    proj,
+                    "run-1",
+                    "stage",
+                    &format!("attempt-{tag}-{i}"),
+                    upstream,
+                    vec![],
+                    r#"{"model":"m1"}"#,
+                ))
+                .await
+                .unwrap();
+            upstream = vec![record.artifact_hash.clone()];
+            last_hash = Some(record.artifact_hash);
+        }
+        last_hash.unwrap()
+    }
+
+    // Exactly MAX_LINEAGE_DEPTH edges, terminal node at that depth.
+    let root32 = build_chain(&store, &proj, MAX_LINEAGE_DEPTH, "exact").await;
+    let lineage = store.trace_lineage(&proj, &root32).unwrap();
+    assert_eq!(lineage.records.len(), MAX_LINEAGE_DEPTH + 1);
+    assert_eq!(lineage.upstream.len(), MAX_LINEAGE_DEPTH);
+
+    // One edge beyond the maximum depth must fail.
+    let root33 = build_chain(&store, &proj, MAX_LINEAGE_DEPTH + 1, "over").await;
+    let result = store.trace_lineage(&proj, &root33);
+    assert!(
+        matches!(result, Err(ArtifactProvenanceError::StorageFailed { .. })),
+        "33-edge chain must fail, got {:#?}",
+        result.as_ref().map(|l| l.records.len())
     );
     let _ = std::fs::remove_dir_all(&root);
 }

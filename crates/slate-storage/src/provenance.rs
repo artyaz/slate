@@ -15,7 +15,7 @@ use slate_ports::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::artifact_store::LocalArtifactStore;
 use crate::sha256_hex;
@@ -178,6 +178,11 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+fn now_ms_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 fn u64_to_i64(v: u64, what: &str) -> Result<i64, ArtifactProvenanceError> {
     i64::try_from(v).map_err(|e| db_err(format!("{what} {v} overflows i64: {e}")))
@@ -423,6 +428,8 @@ fn is_credential_key(key: &str) -> bool {
     if normalized.is_empty() {
         return false;
     }
+    // Normalized forms cover `set-cookie`/`set_cookie` -> `setcookie`,
+    // `session_id` -> `sessionid`, and `private_key` -> `privatekey`.
     if matches!(
         normalized.as_str(),
         "apikey"
@@ -441,6 +448,10 @@ fn is_credential_key(key: &str) -> bool {
             | "credentials"
             | "privatekey"
             | "auth"
+            | "cookie"
+            | "setcookie"
+            | "bearer"
+            | "sessionid"
     ) {
         return true;
     }
@@ -449,7 +460,12 @@ fn is_credential_key(key: &str) -> bool {
         || normalized.contains("passwd")
         || normalized.contains("secret")
         || normalized.contains("credential")
+        || normalized.contains("credentials")
         || normalized.contains("privatekey")
+        || normalized.contains("cookie")
+        || normalized.contains("setcookie")
+        || normalized.contains("bearer")
+        || normalized.contains("sessionid")
         || normalized.ends_with("accesstoken")
         || normalized.ends_with("refreshtoken")
         || normalized.ends_with("authtoken")
@@ -479,11 +495,90 @@ fn reject_credential_keys(value: &Json) -> Result<(), ArtifactProvenanceError> {
     }
 }
 
-fn emit_canonical(value: &Json, out: &mut String) {
+/// Normalize a syntactically valid JSON number to one canonical form
+/// for its mathematical value, exactly (decimal coefficient/exponent
+/// arithmetic, no `f64` rounding): `1`, `1.0`, and `1e2`/`100` collapse
+/// to their value's plain form, `-0.0`/`-0` collapse to `0`, and
+/// trailing/leading zeros never survive. Absurd exponents render in
+/// scientific form instead of expanding to huge strings.
+fn canonical_number(raw: &str) -> Result<String, ArtifactProvenanceError> {
+    let invalid = || ArtifactProvenanceError::InvalidSettings {
+        reason: format!("invalid number: {raw}"),
+    };
+    let (negative, rest) = match raw.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, raw),
+    };
+    let (mantissa, exp_part) = match rest.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e),
+        None => (rest, "0"),
+    };
+    let exponent: i64 = exp_part.parse().map_err(|_| invalid())?;
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    if int_part.is_empty()
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    // Value = digits * 10^exponent_adj, digits read as an integer.
+    let mut digits: String = int_part.to_string();
+    digits.push_str(frac_part);
+    let mut exponent_adj: i64 = exponent
+        .checked_sub(frac_part.len() as i64)
+        .ok_or_else(invalid)?;
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Ok("0".to_string());
+    }
+    let mut coeff = digits.to_string();
+    while coeff.ends_with('0') {
+        coeff.pop();
+        exponent_adj += 1;
+    }
+    let sign = if negative { "-" } else { "" };
+    // Scientific form: d[.ddd]e<sci_exp> with value = coeff * 10^exponent_adj.
+    let scientific = |sign: &str, coeff: &str, exponent_adj: i64| -> String {
+        let sci_exp = exponent_adj + coeff.len() as i64 - 1;
+        if coeff.len() == 1 {
+            format!("{sign}{}e{sci_exp}", &coeff[0..1])
+        } else {
+            format!("{sign}{}.{}e{sci_exp}", &coeff[0..1], &coeff[1..])
+        }
+    };
+    const MAX_PLAIN: i64 = 4096;
+    if exponent_adj >= 0 {
+        if coeff.len() as i64 + exponent_adj > MAX_PLAIN {
+            return Ok(scientific(sign, &coeff, exponent_adj));
+        }
+        return Ok(format!(
+            "{sign}{coeff}{}",
+            "0".repeat(exponent_adj as usize)
+        ));
+    }
+    let point_pos = coeff.len() as i64 + exponent_adj;
+    if point_pos < -MAX_PLAIN {
+        return Ok(scientific(sign, &coeff, exponent_adj));
+    }
+    if point_pos > 0 {
+        let split = point_pos as usize;
+        Ok(format!("{sign}{}.{}", &coeff[..split], &coeff[split..]))
+    } else {
+        Ok(format!(
+            "{sign}0.{}{coeff}",
+            "0".repeat((-point_pos) as usize)
+        ))
+    }
+}
+
+fn emit_canonical(value: &Json, out: &mut String) -> Result<(), ArtifactProvenanceError> {
     match value {
         Json::Null => out.push_str("null"),
         Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Json::Number(raw) => out.push_str(raw),
+        Json::Number(raw) => out.push_str(&canonical_number(raw)?),
         Json::Str(s) => emit_string(s, out),
         Json::Array(items) => {
             out.push('[');
@@ -491,7 +586,7 @@ fn emit_canonical(value: &Json, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                emit_canonical(item, out);
+                emit_canonical(item, out)?;
             }
             out.push(']');
         }
@@ -505,11 +600,12 @@ fn emit_canonical(value: &Json, out: &mut String) {
                 }
                 emit_string(key, out);
                 out.push(':');
-                emit_canonical(child, out);
+                emit_canonical(child, out)?;
             }
             out.push('}');
         }
     }
+    Ok(())
 }
 
 fn emit_string(s: &str, out: &mut String) {
@@ -542,7 +638,7 @@ pub fn canonicalize_generator_settings(input: &str) -> Result<String, ArtifactPr
     }
     reject_credential_keys(&parsed)?;
     let mut out = String::new();
-    emit_canonical(&parsed, &mut out);
+    emit_canonical(&parsed, &mut out)?;
     Ok(out)
 }
 
@@ -863,6 +959,14 @@ impl ArtifactProvenanceStore {
         self.artifacts.staging_dir()
     }
 
+    /// Remove stale `.tmp-*` staging files older than `max_age`;
+    /// delegates to the artifact store (never touches grants/blobs).
+    pub fn sweep_stale_staging(&self, max_age: Duration) -> Result<usize, ArtifactProvenanceError> {
+        self.artifacts
+            .sweep_stale_staging(max_age)
+            .map_err(ArtifactProvenanceError::from)
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, ProvenanceInner>, ArtifactProvenanceError> {
         self.inner
             .lock()
@@ -908,6 +1012,14 @@ impl ArtifactProvenanceStore {
         }
         let expected_hash = ContentHash::new(sha256_hex(&req.content)).map_err(db_err)?;
         let size_bytes = req.content.len() as u64;
+        // Validate every fallible provenance field BEFORE any blob or
+        // grant write, so a rejected publish (e.g. a revision that
+        // overflows i64, or an overflowing publish timestamp) never
+        // leaves a stray project grant behind.
+        let directory_rev_i64 = u64_to_i64(req.directory_rev, "directory_rev")?;
+        let short_rev_i64 = u64_to_i64(req.short_rev, "short_rev")?;
+        let size_bytes_i64 = u64_to_i64(size_bytes, "size_bytes")?;
+        let published_at_ms = u64_to_i64(now_ms_u64(), "published_at_ms")?;
 
         // Stage, sync, and publish the blob without a grant. Duplicate
         // content verifies and reuses the existing immutable blob.
@@ -945,22 +1057,49 @@ impl ArtifactProvenanceStore {
             });
         }
 
-        self.artifacts
-            .ensure_project_grant(&req.project_id, &expected_hash, &req.stage)
-            .map_err(ArtifactProvenanceError::from)?;
-
-        self.insert_record(&req, &expected_hash, size_bytes, &canonical_settings)
+        // Commit provenance and grant together: the grant is published
+        // inside the SQLite transaction, after the inserts but before
+        // commit. A failed insert/conflict therefore never creates a
+        // grant, and a failed grant publication rolls the transaction
+        // back, so no provenance row is left without its grant either.
+        let artifacts = self.artifacts.clone();
+        let grant_project_id = req.project_id.clone();
+        let grant_hash = expected_hash.clone();
+        let grant_stage = req.stage.clone();
+        self.insert_record(
+            &req,
+            &expected_hash,
+            size_bytes,
+            directory_rev_i64,
+            short_rev_i64,
+            size_bytes_i64,
+            published_at_ms,
+            &canonical_settings,
+            move || {
+                artifacts
+                    .ensure_project_grant(&grant_project_id, &grant_hash, &grant_stage)
+                    .map(|_| ())
+                    .map_err(ArtifactProvenanceError::from)
+            },
+        )
     }
 
-    fn insert_record(
+    #[allow(clippy::too_many_arguments)]
+    fn insert_record<G>(
         &self,
         req: &PublishWithProvenance,
         hash: &ContentHash,
         size_bytes: u64,
+        directory_rev: i64,
+        short_rev: i64,
+        size_bytes_i64: i64,
+        published_at_ms: i64,
         canonical_settings: &str,
-    ) -> Result<ArtifactProvenanceRecord, ArtifactProvenanceError> {
-        let directory_rev = u64_to_i64(req.directory_rev, "directory_rev")?;
-        let short_rev = u64_to_i64(req.short_rev, "short_rev")?;
+        before_commit: G,
+    ) -> Result<ArtifactProvenanceRecord, ArtifactProvenanceError>
+    where
+        G: FnOnce() -> Result<(), ArtifactProvenanceError>,
+    {
         let mut guard = self.lock()?;
         let tx = guard
             .conn
@@ -983,9 +1122,15 @@ impl ArtifactProvenanceStore {
                 && existing.upstream_refs == req.upstream_refs
                 && existing.generator_settings_json == canonical_settings;
             if identical {
+                // Idempotent retry: the row is already committed, so
+                // just make sure its grant exists before reporting
+                // success. (The transaction here holds no new rows.)
+                before_commit()?;
                 tx.commit().map_err(db_err)?;
                 return Ok(existing);
             }
+            // Conflict: returning drops `tx` (rollback) and the grant
+            // closure is never invoked, so no grant is created here.
             return Err(ArtifactProvenanceError::Conflict {
                 reason: format!(
                     "provenance already recorded for {} run {} attempt {} with different inputs",
@@ -995,7 +1140,6 @@ impl ArtifactProvenanceStore {
                 ),
             });
         }
-        let published_at_ms = now_ms();
         tx.execute(
             SQL_INSERT_PROVENANCE,
             rusqlite::params![
@@ -1005,7 +1149,7 @@ impl ArtifactProvenanceStore {
                 req.attempt_id.as_str(),
                 req.short_id.as_str(),
                 req.stage.as_str(),
-                u64_to_i64(size_bytes, "size_bytes")?,
+                size_bytes_i64,
                 req.media_type.as_str(),
                 directory_rev,
                 short_rev,
@@ -1044,6 +1188,9 @@ impl ArtifactProvenanceStore {
             )
             .map_err(db_err)?;
         }
+        // Publish the project grant after the inserts, before commit:
+        // if it fails, `tx` drops and rolls back, leaving no row.
+        before_commit()?;
         tx.commit().map_err(db_err)?;
         drop(guard);
         self.load_exact(&req.project_id, hash, &req.run_id, &req.attempt_id)?
@@ -1125,7 +1272,10 @@ impl ArtifactProvenanceStore {
         visited: &mut HashSet<String>,
         out: &mut Vec<ArtifactProvenanceRecord>,
     ) -> Result<(), ArtifactProvenanceError> {
-        if depth >= MAX_LINEAGE_DEPTH {
+        // A terminal node at exactly MAX_LINEAGE_DEPTH is allowed: only
+        // having an upstream edge FROM that depth (depth exceeding the
+        // maximum) is an error, which the recursion into depth+1 trips.
+        if depth > MAX_LINEAGE_DEPTH {
             return Err(db_err(format!(
                 "artifact lineage exceeds maximum depth {MAX_LINEAGE_DEPTH}"
             )));
@@ -1144,5 +1294,71 @@ impl ArtifactProvenanceStore {
             // the parent as a reference but contributes no record here.
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canonicalize_generator_settings, ArtifactProvenanceError};
+
+    #[test]
+    fn mathematically_equal_numbers_canonicalize_identically() {
+        let one = canonicalize_generator_settings(r#"{"temperature":1}"#).unwrap();
+        let one_point_zero = canonicalize_generator_settings(r#"{"temperature":1.0}"#).unwrap();
+        assert_eq!(one, one_point_zero);
+        assert_eq!(one, r#"{"temperature":1}"#);
+
+        let hundred = canonicalize_generator_settings(r#"{"n":100}"#).unwrap();
+        let hundred_exp = canonicalize_generator_settings(r#"{"n":1e2}"#).unwrap();
+        assert_eq!(hundred, hundred_exp);
+        assert_eq!(hundred, r#"{"n":100}"#);
+
+        let zero = canonicalize_generator_settings(r#"{"n":0}"#).unwrap();
+        for spelling in [r#"{"n":-0.0}"#, r#"{"n":-0}"#, r#"{"n":0.0}"#] {
+            assert_eq!(
+                canonicalize_generator_settings(spelling).unwrap(),
+                zero,
+                "{spelling}"
+            );
+        }
+        assert_eq!(zero, r#"{"n":0}"#);
+
+        // Non-integer values keep their distinct decimal form.
+        assert_eq!(
+            canonicalize_generator_settings(r#"{"t":0.20}"#).unwrap(),
+            r#"{"t":0.2}"#
+        );
+        assert_eq!(
+            canonicalize_generator_settings(r#"{"t":1.50}"#).unwrap(),
+            r#"{"t":1.5}"#
+        );
+        assert_eq!(
+            canonicalize_generator_settings(r#"{"t":-0.5}"#).unwrap(),
+            r#"{"t":-0.5}"#
+        );
+    }
+
+    #[test]
+    fn expanded_credential_keys_are_rejected() {
+        for settings in [
+            r#"{"cookie":"session=secret"}"#,
+            r#"{"bearer":"xyz"}"#,
+            r#"{"set_cookie":"session=secret"}"#,
+            r#"{"Set-Cookie":"session=secret"}"#,
+            r#"{"session_id":"abc"}"#,
+            r#"{"session_token":"abc"}"#,
+            r#"{"private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+            r#"{"credential":"abc"}"#,
+            r#"{"credentials":{"user":"u"}}"#,
+            r#"{"nested":{"Cookie":"session=secret"}}"#,
+        ] {
+            assert!(
+                matches!(
+                    canonicalize_generator_settings(settings),
+                    Err(ArtifactProvenanceError::InvalidSettings { .. })
+                ),
+                "{settings} must be rejected"
+            );
+        }
     }
 }
