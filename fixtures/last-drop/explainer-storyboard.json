@@ -82,7 +82,7 @@
     {
       "id": "chunk:2",
       "timing": "timed",
-      "frameRange": { "start": 120, "end": 360, "endExclusive": true, "displayedFrames": "120..=239" },
+      "frameRange": { "start": 120, "end": 360, "endExclusive": true, "displayedFrames": "120..=359" },
       "durationFrames": 240,
       "shots": [
         {
