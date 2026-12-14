@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://slate.invalid/contracts/skill-package.v1.schema.json",
+  "title": "Slate Portable Creative Skill Package, Contract v1",
+  "description": "Immutable declarative skill package. Contains no executable code and grants no runtime permissions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "contract",
+    "requires",
+    "instructions",
+    "input",
+    "output",
+    "examples",
+    "evaluations"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "not": {
+        "pattern": "[\\r\\n\\u2028\\u2029]"
+      },
+      "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+    },
+    "version": {
+      "type": "string",
+      "not": {
+        "pattern": "[\\r\\n\\u2028\\u2029]"
+      },
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "contract": {
+      "const": 1
+    },
+    "requires": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "not": {
+          "pattern": "[\\r\\n\\u2028\\u2029]"
+        },
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      }
+    },
+    "instructions": {
+      "$ref": "#/$defs/nonemptyText"
+    },
+    "input": {
+      "$ref": "#/$defs/objectDescriptor"
+    },
+    "output": {
+      "$ref": "#/$defs/objectDescriptor"
+    },
+    "examples": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/example"
+      }
+    },
+    "evaluations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/evaluation"
+      }
+    },
+    "compatibility": {
+      "$ref": "#/$defs/compatibility"
+    }
+  },
+  "$defs": {
+    "nonemptyText": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "objectDescriptor": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "not": {
+          "pattern": "[\\r\\n\\u2028\\u2029]"
+        },
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/descriptor"
+      }
+    },
+    "descriptor": {
+      "oneOf": [
+        {
+          "enum": ["text", "positiveInteger", "ref", "beat", "story|explainer"]
+        },
+        {
+          "enum": ["text[]", "positiveInteger[]", "ref[]", "beat[]"]
+        },
+        {
+          "$ref": "#/$defs/objectDescriptor"
+        }
+      ]
+    },
+    "example": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "input", "output"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "input": {
+          "type": "object"
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    },
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "given", "expect"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "not": {
+            "pattern": "[\\r\\n\\u2028\\u2029]"
+          },
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "given": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "expect": {
+          "$ref": "#/$defs/nonemptyText"
+        }
+      }
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "minRuntimeContract": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxRuntimeContract": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

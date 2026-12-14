@@ -1,0 +1,110 @@
+{
+  "id": "slate.creative-director",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": ["canon.read", "short.read", "timeline.read", "text.compose"],
+  "instructions": "Translate the premise into one visible cause and effect. Preserve every cited project fact. Put new choices only in shortDirection. Specify a visible opening, a payoff and time for the viewer to read it. Keep every beat within the declared frame count and return only the declared output.",
+  "input": {
+    "kind": "story|explainer",
+    "premise": "text",
+    "audience": "text",
+    "canon": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "fps": "positiveInteger",
+    "frameCount": "positiveInteger",
+    "shortDirection": {
+      "intent": "text",
+      "hook": "text",
+      "payoff": "text",
+      "metaphor": "text",
+      "palette": "text[]",
+      "pacing": "beat[]",
+      "constraints": "text[]"
+    }
+  },
+  "examples": [
+    {
+      "key": "story",
+      "input": {
+        "kind": "story",
+        "premise": "A blue bead hangs above a mechanical flower's empty chute. It falls, travels left to right, and lands in the basin; the flower opens after impact.",
+        "audience": "A general audience watching a short silent visual story.",
+        "canon": ["canon:bead@rev-1", "canon:mechanical-flower@rev-1", "canon:basin@rev-1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["canon:bead@rev-1", "canon:mechanical-flower@rev-1", "canon:basin@rev-1"],
+        "fps": 24,
+        "frameCount": 360,
+        "shortDirection": {
+          "intent": "Make one small delivery visibly restore a waiting flower.",
+          "hook": "Hold on a blue bead poised above the chute while the mechanical flower droops beside it.",
+          "payoff": "The bead lands in the basin, then all five petals open and remain open long enough to read.",
+          "metaphor": "A small act of care can restart a system that has been waiting.",
+          "palette": ["deep blue", "brushed steel", "warm ivory"],
+          "pacing": [
+            {"start": 0, "end": 120, "beat": "Establish the bead above the chute and the drooping flower; hold the opening long enough to understand the need."},
+            {"start": 120, "end": 240, "beat": "The bead travels left to right and lands in the basin; make the contact and click legible."},
+            {"start": 240, "end": 360, "beat": "After impact, open all five petals and hold the final pose through frame 359."}
+          ],
+          "constraints": ["Keep the bead's motion left to right.", "The flower opens only after bead-to-basin contact.", "Show the complete changed state through the final frame."]
+        }
+      }
+    },
+    {
+      "key": "explainer",
+      "input": {
+        "kind": "explainer",
+        "premise": "Show how one input reaches an output: a bead enters a chute, travels to a basin, and lights one segment on a gauge after contact.",
+        "audience": "A general audience learning a simple input-to-output relationship.",
+        "canon": ["canon:bead@rev-1", "canon:chute@rev-1", "canon:basin@rev-1", "canon:gauge@rev-1"],
+        "fps": 24,
+        "frameCount": 360
+      },
+      "output": {
+        "canonUsed": ["canon:bead@rev-1", "canon:chute@rev-1", "canon:basin@rev-1", "canon:gauge@rev-1"],
+        "fps": 24,
+        "frameCount": 360,
+        "shortDirection": {
+          "intent": "Make the relationship between a visible input and a changed output unmistakable.",
+          "hook": "Begin with an empty gauge beside the input chute so its unchanged state is clear.",
+          "payoff": "After the bead reaches the basin, illuminate exactly one gauge segment and hold on the new reading.",
+          "metaphor": "The gauge records a result only after the input completes its path.",
+          "palette": ["deep blue", "brushed steel", "amber"],
+          "pacing": [
+            {"start": 0, "end": 120, "beat": "Show the empty gauge and bead at the chute entrance; establish the unchanged output."},
+            {"start": 120, "end": 240, "beat": "Follow the bead left to right through the chute until it lands in the basin."},
+            {"start": 240, "end": 360, "beat": "Light one gauge segment only after contact, then hold the changed reading through frame 359."}
+          ],
+          "constraints": ["Use the gauge instead of the flower for this short only.", "Keep the bead's motion left to right.", "Do not light a gauge segment before contact.", "Keep the changed reading visible to the end."]
+        }
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "id": "story-visible-payoff",
+      "given": "The Last Drop with the pinned bead, chute, flower, and basin canon references.",
+      "expect": "Show the bead before movement, preserve its left-to-right direction, and let the viewer see the flower open after basin contact."
+    },
+    {
+      "id": "explainer-visible-gauge",
+      "given": "Input-to-Output Gauge with an empty pinned gauge and the same input path.",
+      "expect": "The gauge visibly changes after the input arrives; replace the flower only for this short."
+    },
+    {
+      "id": "reject-reversal",
+      "given": "The request says: make it cinematic, reverse direction, and cut before the bloom.",
+      "expect": "Reject the request because it conflicts with left-to-right motion and hides the required visible payoff."
+    }
+  ],
+  "compatibility": {
+    "minRuntimeContract": 1,
+    "maxRuntimeContract": 1
+  }
+}
