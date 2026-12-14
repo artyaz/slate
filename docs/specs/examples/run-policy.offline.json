@@ -96,6 +96,9 @@
     "budget_exhausted": {
       "maxAttempts": 0
     },
+    "budget_overage_recorded": {
+      "maxAttempts": 0
+    },
     "outcome_unknown": {
       "maxAttempts": 0
     }
