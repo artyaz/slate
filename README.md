@@ -18,6 +18,34 @@ Slate is a local-first, modular Rust application built on Laravel Rust for produ
 - `skills/` — Portable creative skill contract schemas and versioned skill packages.
 - `benchmarks/` — Reproducible framework and local TTS evaluation harnesses.
 
+## Build & Smoke Run
+
+Fresh checkout (Rust toolchain on `PATH`; no credentials or network needed
+beyond the first dependency fetch):
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo tree -p slate-domain   # must show zero external crates
+SLATE_RUN_MODE=offline SLATE_STORAGE_DIR=/tmp/slate-smoke-test cargo run -p slate-app -- smoke
+```
+
+`smoke` prints a structured summary (`run_id`, `artifact_hash`,
+`verified_frame_count=360`, `mode=offline`, `paid_calls=0`) and exits 0.
+Missing or invalid settings fail non-zero and name the exact setting, for
+example `missing required setting: SLATE_STORAGE_DIR` or
+`missing required setting for live-capped mode: SLATE_PROVIDER_API_KEY`;
+secret values are never printed. See `.env.example` for all settings.
+Use `--help` for CLI usage: `cargo run -p slate-app -- --help`.
+
+Workspace layout: `crates/slate-domain` (pure, zero dependencies),
+`crates/slate-ports`, `crates/slate-workflow`, `crates/slate-storage`,
+`crates/slate-agents`, `crates/slate-media`, and `app/` (`slate-app`,
+the Laravel Rust entry point). The standalone benchmark crate under
+`benchmarks/agent-frameworks` is excluded from this workspace.
+
 ## Branch & Contribution Workflow
 
 - `development` is the active integration branch.

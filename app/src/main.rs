@@ -1,0 +1,101 @@
+//! `slate-app`: Laravel Rust entry point (CLI wiring only).
+//!
+//! Phase 1 drives `slate-workflow` in-process through a non-interactive CLI.
+//! Laravel Rust durable workflow/queue execution is adopted only after a
+//! later trial proves it. The offline application does not depend on that
+//! decision. No domain rules live here.
+
+mod config;
+mod wiring;
+
+use config::Config;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+Usage: slate-app <command>
+
+Commands:
+  smoke    Run the offline rehearsal smoke workflow (zero paid calls)
+  --help   Show this help
+
+Environment:
+  SLATE_RUN_MODE        offline (default) or live-capped
+  SLATE_STORAGE_DIR     required local storage directory
+  SLATE_DATABASE_PATH   optional SQLite path (default: <storage>/slate.db)
+  SLATE_ARTIFACTS_DIR   optional artifacts path (default: <storage>/artifacts)
+  SLATE_PROVIDER_API_KEY  required only when SLATE_RUN_MODE=live-capped
+";
+
+/// Compile-time probe that the Laravel Rust framework crate (0.3.0,
+/// `database-sqlite`) is linked into this entry point.
+#[allow(dead_code)]
+fn framework_probe() {
+    let _ = std::any::type_name::<laravel::Application>();
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    framework_probe();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(|s| s.as_str()) {
+        Some("smoke") => run_smoke().await,
+        Some("--help") | Some("-h") | Some("help") => {
+            print!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("error: unknown command: {other}\n\n{USAGE}");
+            ExitCode::from(2)
+        }
+        None => {
+            eprint!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+async fn run_smoke() -> ExitCode {
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(e) => {
+            // Config errors name the setting and never include secret values.
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let services = match wiring::wire_offline(&config).await {
+        Ok(services) => services,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let request = match wiring::smoke_request() {
+        Ok(request) => request,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match slate_workflow::run_offline_smoke(
+        &services.run_store,
+        &services.artifacts,
+        &services.roles,
+        &request,
+    )
+    .await
+    {
+        Ok(summary) => {
+            println!("run_id={}", summary.run_id.as_str());
+            println!("artifact_hash={}", summary.artifact_hash.as_str());
+            println!("verified_frame_count={}", summary.verified_frame_count);
+            println!("mode={}", summary.mode);
+            println!("paid_calls={}", summary.paid_calls);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: smoke failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

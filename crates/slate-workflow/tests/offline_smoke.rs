@@ -1,0 +1,593 @@
+//! Offline smoke tests over in-memory fakes: zero network, zero credentials.
+
+use slate_domain::*;
+use slate_ports::*;
+use slate_workflow::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+// --- deterministic fake hashing (test-only, never in slate-domain) ---
+fn fake_hash(bytes: &[u8]) -> ContentHash {
+    let mut out = String::new();
+    let mut seed: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        seed ^= u64::from(b);
+        seed = seed.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut state = seed;
+    while out.len() < 64 {
+        // xorshift64*
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        let v = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+        out.push_str(&format!("{v:016x}"));
+    }
+    ContentHash::new(out[..64].to_string()).unwrap()
+}
+
+// --- in-memory RunStore fake ---
+#[derive(Default)]
+struct FakeRunStore {
+    runs: Mutex<HashMap<String, RunRecord>>,
+    checkpoints: Mutex<HashMap<(String, String, String), Checkpoint>>,
+    claims: Mutex<HashMap<String, DispatchLease>>,
+    completed: Mutex<HashMap<String, (AttemptId, Vec<ArtifactRef>)>>,
+    attempts: Mutex<HashMap<String, AttemptRecord>>,
+    reservations: Mutex<HashMap<String, SpendReservation>>,
+}
+
+fn claim_err(key: &RequestKey, why: &str) -> RunStoreError {
+    RunStoreError::ClaimConflict {
+        request_key: key.clone(),
+        reason: why.to_string(),
+    }
+}
+
+#[allow(async_fn_in_trait)]
+impl RunStore for FakeRunStore {
+    async fn create_run(&self, run: NewRun) -> Result<RunRecord, RunStoreError> {
+        let record = RunRecord::new(
+            run.run_id.clone(),
+            run.project_id.clone(),
+            run.short_id.clone(),
+            run.short_revision,
+            run.pinned_directory_revision,
+            Revision::new(0),
+            StageStatus::Pending,
+            RunLifecycle::Active,
+        );
+        self.runs
+            .lock()
+            .unwrap()
+            .insert(run.run_id.as_str().to_string(), record.clone());
+        Ok(record)
+    }
+    async fn load_run(&self, run_id: &RunId) -> Result<RunRecord, RunStoreError> {
+        self.runs
+            .lock()
+            .unwrap()
+            .get(run_id.as_str())
+            .cloned()
+            .ok_or_else(|| RunStoreError::NotFound {
+                run_id: run_id.clone(),
+            })
+    }
+    async fn transition_run_lifecycle(
+        &self,
+        run_id: &RunId,
+        expected_rev: Revision,
+        new_lifecycle: RunLifecycle,
+    ) -> Result<RunRecord, RunStoreError> {
+        let mut runs = self.runs.lock().unwrap();
+        let cur = runs
+            .get(run_id.as_str())
+            .cloned()
+            .ok_or_else(|| RunStoreError::NotFound {
+                run_id: run_id.clone(),
+            })?;
+        if cur.revision() != expected_rev {
+            return Err(RunStoreError::Conflict {
+                expected: expected_rev,
+                actual: cur.revision(),
+            });
+        }
+        let next = RunRecord::new(
+            cur.run_id().clone(),
+            cur.project_id().clone(),
+            cur.short_id().clone(),
+            cur.short_revision(),
+            cur.pinned_directory_revision(),
+            cur.revision().next(),
+            cur.status(),
+            new_lifecycle,
+        );
+        runs.insert(run_id.as_str().to_string(), next.clone());
+        Ok(next)
+    }
+    async fn commit_checkpoint(
+        &self,
+        commit: CheckpointCommit,
+    ) -> Result<CommittedCheckpoint, RunStoreError> {
+        let mut runs = self.runs.lock().unwrap();
+        let cur =
+            runs.get(commit.run_id.as_str())
+                .cloned()
+                .ok_or_else(|| RunStoreError::NotFound {
+                    run_id: commit.run_id.clone(),
+                })?;
+        if !cur.lifecycle().is_dispatchable() {
+            return Err(RunStoreError::RunNotDispatchable {
+                run_id: commit.run_id.clone(),
+                state: cur.lifecycle(),
+            });
+        }
+        if cur.revision() != commit.expected_revision {
+            return Err(RunStoreError::Conflict {
+                expected: commit.expected_revision,
+                actual: cur.revision(),
+            });
+        }
+        let next_rev = cur.revision().next();
+        runs.insert(
+            commit.run_id.as_str().to_string(),
+            RunRecord::new(
+                cur.run_id().clone(),
+                cur.project_id().clone(),
+                cur.short_id().clone(),
+                cur.short_revision(),
+                cur.pinned_directory_revision(),
+                next_rev,
+                commit.checkpoint.status,
+                cur.lifecycle(),
+            ),
+        );
+        drop(runs);
+        let cp = commit.checkpoint.clone();
+        self.checkpoints.lock().unwrap().insert(
+            (
+                cp.run_id.as_str().to_string(),
+                cp.stage.as_str().to_string(),
+                cp.subject.as_str().to_string(),
+            ),
+            cp.clone(),
+        );
+        Ok(CommittedCheckpoint {
+            run_id: commit.run_id.clone(),
+            stage: cp.stage.clone(),
+            subject: cp.subject.clone(),
+            new_revision: next_rev,
+        })
+    }
+    async fn load_checkpoint(
+        &self,
+        run_id: &RunId,
+        stage: &StageId,
+        subject: &SubjectKey,
+    ) -> Result<Option<Checkpoint>, RunStoreError> {
+        Ok(self
+            .checkpoints
+            .lock()
+            .unwrap()
+            .get(&(
+                run_id.as_str().to_string(),
+                stage.as_str().to_string(),
+                subject.as_str().to_string(),
+            ))
+            .cloned())
+    }
+    async fn try_claim_dispatch(
+        &self,
+        ownership: &RequestOwnership,
+        key: &RequestKey,
+        attempt_id: AttemptId,
+        owner: WorkerId,
+        lease_ttl_secs: u64,
+    ) -> Result<DispatchClaim, RunStoreError> {
+        let record = self.load_run(&ownership.run_id).await?;
+        if !record.lifecycle().is_dispatchable() {
+            return Err(RunStoreError::RunNotDispatchable {
+                run_id: ownership.run_id.clone(),
+                state: record.lifecycle(),
+            });
+        }
+        if let Some((done, outs)) = self.completed.lock().unwrap().get(key.as_str()).cloned() {
+            return Ok(DispatchClaim::AlreadyCompleted {
+                attempt_id: done,
+                output_artifacts: outs,
+            });
+        }
+        let mut claims = self.claims.lock().unwrap();
+        if let Some(active) = claims.get(key.as_str()) {
+            if active.ownership != *ownership {
+                return Err(RunStoreError::KeyOwnershipMismatch {
+                    request_key: key.clone(),
+                    existing: active.ownership.clone(),
+                    presented: ownership.clone(),
+                });
+            }
+            return Ok(DispatchClaim::AlreadyInFlight {
+                active_attempt: active.attempt_id.clone(),
+                lease_expires_at: active.lease_expires_at,
+            });
+        }
+        let lease = DispatchLease {
+            request_key: key.clone(),
+            ownership: ownership.clone(),
+            attempt_id,
+            lease_token: LeaseToken::new(1),
+            owner,
+            lease_expires_at: 4_000_000_000 + lease_ttl_secs,
+            phase: ClaimPhase::Preparing,
+        };
+        claims.insert(key.as_str().to_string(), lease.clone());
+        Ok(DispatchClaim::Acquired(lease))
+    }
+    async fn record_attempt(
+        &self,
+        lease: &DispatchLease,
+        attempt: AttemptRecord,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        let claims = self.claims.lock().unwrap();
+        match claims.get(lease.request_key.as_str()) {
+            Some(a) if a.attempt_id == lease.attempt_id && a.lease_token == lease.lease_token => {}
+            _ => return Err(claim_err(&lease.request_key, "stale lease")),
+        }
+        drop(claims);
+        self.attempts
+            .lock()
+            .unwrap()
+            .insert(attempt.attempt_id.as_str().to_string(), attempt.clone());
+        Ok(attempt)
+    }
+    async fn mark_dispatched(&self, lease: &DispatchLease) -> Result<(), RunStoreError> {
+        let mut claims = self.claims.lock().unwrap();
+        let active = claims
+            .get_mut(lease.request_key.as_str())
+            .ok_or_else(|| claim_err(&lease.request_key, "no claim"))?;
+        if active.attempt_id != lease.attempt_id || active.lease_token != lease.lease_token {
+            return Err(claim_err(&lease.request_key, "stale lease"));
+        }
+        if active.phase != ClaimPhase::Preparing {
+            return Err(claim_err(&lease.request_key, "not preparing"));
+        }
+        let reserved = self.reservations.lock().unwrap().values().any(|r| {
+            r.attempt_id == lease.attempt_id && matches!(r.state, ReservationState::Reserved)
+        });
+        if !reserved {
+            return Err(claim_err(&lease.request_key, "no reserved spend"));
+        }
+        active.phase = ClaimPhase::Dispatched;
+        Ok(())
+    }
+    async fn release_undispatched_claim(&self, lease: &DispatchLease) -> Result<(), RunStoreError> {
+        let mut claims = self.claims.lock().unwrap();
+        match claims.get(lease.request_key.as_str()) {
+            Some(a) if a.phase == ClaimPhase::Preparing && a.lease_token == lease.lease_token => {}
+            _ => return Err(claim_err(&lease.request_key, "cannot release")),
+        }
+        claims.remove(lease.request_key.as_str());
+        Ok(())
+    }
+    async fn update_attempt(
+        &self,
+        lease: &DispatchLease,
+        outcome: AttemptOutcome,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        let claims = self.claims.lock().unwrap();
+        match claims.get(lease.request_key.as_str()) {
+            Some(a) if a.attempt_id == lease.attempt_id && a.lease_token == lease.lease_token => {}
+            _ => return Err(claim_err(&lease.request_key, "stale lease")),
+        }
+        drop(claims);
+        let mut attempts = self.attempts.lock().unwrap();
+        let att = attempts.get_mut(lease.attempt_id.as_str()).ok_or_else(|| {
+            RunStoreError::StorageFailed {
+                reason: "no attempt".into(),
+            }
+        })?;
+        match &outcome {
+            AttemptOutcome::Succeeded {
+                output_artifacts, ..
+            } => {
+                att.state = AttemptState::Succeeded;
+                att.output_artifacts = output_artifacts.clone();
+            }
+            AttemptOutcome::Failed { .. } => att.state = AttemptState::Failed,
+            AttemptOutcome::UnknownOutcome { .. } => att.state = AttemptState::UnknownOutcome,
+        }
+        let updated = att.clone();
+        drop(attempts);
+        if let AttemptOutcome::Succeeded {
+            output_artifacts, ..
+        } = &outcome
+        {
+            self.claims
+                .lock()
+                .unwrap()
+                .remove(lease.request_key.as_str());
+            self.completed.lock().unwrap().insert(
+                lease.request_key.as_str().to_string(),
+                (lease.attempt_id.clone(), output_artifacts.clone()),
+            );
+        }
+        Ok(updated)
+    }
+    async fn reconcile_unknown_attempt(
+        &self,
+        _key: &RequestKey,
+        _attempt_id: &AttemptId,
+        _resolution: ReconciliationResolution,
+    ) -> Result<ReconciliationRecord, RunStoreError> {
+        Err(RunStoreError::StorageFailed {
+            reason: "fake: not used in smoke".into(),
+        })
+    }
+    async fn list_attempts(
+        &self,
+        run_id: &RunId,
+        request_key: &RequestKey,
+    ) -> Result<Vec<AttemptRecord>, RunStoreError> {
+        Ok(self
+            .attempts
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|a| &a.run_id == run_id && &a.request_key == request_key)
+            .cloned()
+            .collect())
+    }
+    async fn reserve_spend(
+        &self,
+        lease: &DispatchLease,
+        reservation: NewSpendReservation,
+    ) -> Result<SpendReservation, RunStoreError> {
+        let claims = self.claims.lock().unwrap();
+        match claims.get(lease.request_key.as_str()) {
+            Some(a)
+                if a.attempt_id == lease.attempt_id
+                    && a.lease_token == lease.lease_token
+                    && a.phase == ClaimPhase::Preparing => {}
+            _ => return Err(claim_err(&lease.request_key, "stale lease")),
+        }
+        drop(claims);
+        let stored = SpendReservation {
+            reservation_id: reservation.reservation_id.clone(),
+            request_key: lease.request_key.clone(),
+            attempt_id: lease.attempt_id.clone(),
+            run_id: lease.ownership.run_id.clone(),
+            stage: lease.ownership.stage.clone(),
+            subject: lease.ownership.subject.clone(),
+            max_cost: CostEstimate {
+                amount_minor: reservation.amount_minor,
+                currency: reservation.currency,
+            },
+            state: ReservationState::Reserved,
+        };
+        self.reservations
+            .lock()
+            .unwrap()
+            .insert(reservation.reservation_id, stored.clone());
+        Ok(stored)
+    }
+    async fn settle_spend(
+        &self,
+        reservation_id: &str,
+        settlement: SpendSettlement,
+    ) -> Result<SpendReservation, RunStoreError> {
+        let mut map = self.reservations.lock().unwrap();
+        let res = map
+            .get_mut(reservation_id)
+            .ok_or_else(|| RunStoreError::StorageFailed {
+                reason: "unknown reservation".into(),
+            })?;
+        res.state = match settlement {
+            SpendSettlement::Settled { actual_minor } => ReservationState::Settled { actual_minor },
+            SpendSettlement::Released => ReservationState::Released,
+            SpendSettlement::RetainUnknownOutcome => ReservationState::UnknownOutcomeRetained,
+        };
+        Ok(res.clone())
+    }
+    async fn load_reservation(
+        &self,
+        attempt_id: &AttemptId,
+    ) -> Result<Option<SpendReservation>, RunStoreError> {
+        Ok(self
+            .reservations
+            .lock()
+            .unwrap()
+            .values()
+            .find(|r| r.attempt_id == *attempt_id)
+            .cloned())
+    }
+}
+
+// --- in-memory ArtifactStore fake ---
+#[derive(Default)]
+struct FakeArtifactStore {
+    blobs: Mutex<HashMap<String, Vec<u8>>>,
+    grants: Mutex<HashMap<(String, String), ArtifactGrant>>,
+}
+
+#[allow(async_fn_in_trait)]
+impl ArtifactStore for FakeArtifactStore {
+    async fn put(&self, put: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+        let hash = fake_hash(&put.content);
+        self.blobs
+            .lock()
+            .unwrap()
+            .insert(hash.as_str().to_string(), put.content.clone());
+        self.grants.lock().unwrap().insert(
+            (
+                put.grant.project_id.as_str().to_string(),
+                hash.as_str().to_string(),
+            ),
+            ArtifactGrant {
+                project_id: put.grant.project_id.clone(),
+                hash: hash.clone(),
+                run_id: put.grant.run_id.clone(),
+                producing_stage: put.grant.producing_stage.clone(),
+            },
+        );
+        Ok(ArtifactRef {
+            hash,
+            size_bytes: put.content.len() as u64,
+            media_type: put.media_type,
+            producing_stage: put.grant.producing_stage,
+        })
+    }
+    async fn verify(&self, artifact: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+        let blobs = self.blobs.lock().unwrap();
+        let bytes =
+            blobs
+                .get(artifact.hash.as_str())
+                .ok_or_else(|| ArtifactStoreError::NotFound {
+                    hash: artifact.hash.clone(),
+                })?;
+        if fake_hash(bytes) != artifact.hash {
+            return Err(ArtifactStoreError::HashMismatch {
+                expected: artifact.hash.clone(),
+                actual: fake_hash(bytes),
+            });
+        }
+        Ok(VerifiedArtifact {
+            artifact_ref: artifact.clone(),
+            size_bytes: bytes.len() as u64,
+        })
+    }
+    async fn read(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<Vec<u8>, ArtifactStoreError> {
+        self.grant(artifact, auth).await?;
+        self.verify(artifact).await?;
+        Ok(self.blobs.lock().unwrap()[artifact.hash.as_str()].clone())
+    }
+    async fn grant(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        self.grants
+            .lock()
+            .unwrap()
+            .get(&(
+                auth.project_id.as_str().to_string(),
+                artifact.hash.as_str().to_string(),
+            ))
+            .cloned()
+            .ok_or_else(|| ArtifactStoreError::Unauthorized {
+                hash: artifact.hash.clone(),
+            })
+    }
+}
+
+// --- recorded RoleRunner fake sharing the fake run store ---
+struct FakeRoleRunner {
+    store: Arc<FakeRunStore>,
+    calls: Arc<Mutex<Vec<RequestKey>>>,
+}
+
+#[allow(async_fn_in_trait)]
+impl RoleRunner<SmokeOutput> for FakeRoleRunner {
+    async fn run_role(
+        &self,
+        request: RoleRequest,
+    ) -> Result<RoleOutcome<SmokeOutput>, RoleRunnerError> {
+        validate_scoped_request_with_store(&*self.store, &request).await?;
+        if !request.allowed_tools.tools.is_empty() {
+            return Err(RoleRunnerError::Denied {
+                tool: request.allowed_tools.tools.first().cloned(),
+                reason: "offline fake allows no tools".into(),
+            });
+        }
+        self.calls.lock().unwrap().push(request.request_key.clone());
+        let transcript_ref = ArtifactRef {
+            hash: fake_hash(b"offline-smoke-transcript"),
+            size_bytes: 24,
+            media_type: "application/json".to_string(),
+            producing_stage: StageId::new("smoke-outline".to_string()).unwrap(),
+        };
+        Ok(RoleOutcome::Validated {
+            output: SmokeOutput {
+                title: "The Last Drop".to_string(),
+                ordered_beat_ids: vec!["beat-1".into(), "beat-2".into(), "beat-3".into()],
+                frame_count: 360,
+            },
+            usage: RoleUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+                cost: CostEstimate {
+                    amount_minor: MinorUnits::new(0),
+                    currency: "USD".into(),
+                },
+                provider_job_id: None,
+                model_used: "offline-recorded".into(),
+            },
+            transcript_ref,
+        })
+    }
+}
+
+fn smoke_request() -> (SmokeRequest, PinnedSkillRef) {
+    let skill = PinnedSkillRef {
+        skill_id: "slate.creative-director".to_string(),
+        version: "1.0.0".to_string(),
+        content_hash: fake_hash(b"creative-director-1.0.0"),
+    };
+    (
+        SmokeRequest {
+            run_id: RunId::new("run-smoke-1".to_string()).unwrap(),
+            project_id: ProjectId::new("proj-smoke".to_string()).unwrap(),
+            short_id: ShortId::new("short-smoke".to_string()).unwrap(),
+            skill: skill.clone(),
+            premise: b"The Last Drop: a blue bead lands in a basin and a flower opens.".to_vec(),
+        },
+        skill,
+    )
+}
+
+#[tokio::test]
+async fn offline_smoke_succeeds_with_fakes_and_zero_paid_calls() {
+    let store = Arc::new(FakeRunStore::default());
+    let artifacts = FakeArtifactStore::default();
+    // The fake runner needs the transcript blob to exist for verify().
+    let transcript_hash = fake_hash(b"offline-smoke-transcript");
+    artifacts.blobs.lock().unwrap().insert(
+        transcript_hash.as_str().to_string(),
+        b"offline-smoke-transcript".to_vec(),
+    );
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let roles = FakeRoleRunner {
+        store: store.clone(),
+        calls: calls.clone(),
+    };
+    let (request, _skill) = smoke_request();
+
+    let summary = run_offline_smoke(&*store, &artifacts, &roles, &request)
+        .await
+        .unwrap();
+    assert_eq!(summary.verified_frame_count, 360);
+    assert_eq!(summary.mode, "offline");
+    assert_eq!(summary.paid_calls, 0);
+    assert_eq!(summary.artifact_hash, transcript_hash);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+
+    let cp = store
+        .load_checkpoint(
+            &request.run_id,
+            &StageId::new("smoke-outline".to_string()).unwrap(),
+            &SubjectKey::new("smoke".to_string()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(cp.is_some_and(|c| c.status == StageStatus::Succeeded));
+}
+
+#[test]
+fn reference_timeline_is_360_frames_at_24fps() {
+    let beats = reference_timeline().unwrap();
+    assert_eq!(beats.iter().map(|b| b.range.len()).sum::<u32>(), 360);
+    assert_eq!(beats.len(), 3);
+}

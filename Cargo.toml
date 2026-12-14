@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/slate-domain",
+    "crates/slate-ports",
+    "crates/slate-workflow",
+    "crates/slate-storage",
+    "crates/slate-agents",
+    "crates/slate-media",
+    "app",
+]
+# The benchmark crate is standalone with its own pinned framework trial
+# dependencies; it must never join this workspace.
+exclude = ["benchmarks/agent-frameworks"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+slate-domain = { path = "crates/slate-domain" }
+slate-ports = { path = "crates/slate-ports" }
+slate-workflow = { path = "crates/slate-workflow" }
+slate-storage = { path = "crates/slate-storage" }
+slate-agents = { path = "crates/slate-agents" }
+slate-media = { path = "crates/slate-media" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+sha2 = "0.10"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]

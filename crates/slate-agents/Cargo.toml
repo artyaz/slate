@@ -1,0 +1,17 @@
+[package]
+name = "slate-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Offline recorded RoleRunner adapter and default-deny policy for Slate."
+
+[dependencies]
+slate-domain.workspace = true
+slate-ports.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true
