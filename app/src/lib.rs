@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod dev_worktree;
 pub(crate) mod json;
 pub mod production;
 pub mod wiring;
