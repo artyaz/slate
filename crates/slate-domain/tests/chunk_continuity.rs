@@ -213,6 +213,8 @@ enum Behavior {
     InjectTripleOnce,
     /// Chunk 2 always drops prop:brass-key.
     AlwaysDropKeyOnChunk2,
+    /// Chunk 1 invents an unpinned prop in its exit handoff once.
+    InventUnpinnedExitPropOnce,
 }
 
 struct FakeWriter {
@@ -248,7 +250,15 @@ impl ChunkScriptWriter for FakeWriter {
             Behavior::Clean => false,
             Behavior::InjectTripleOnce => chunk_id == chunk(2) && request.attempt == 1,
             Behavior::AlwaysDropKeyOnChunk2 => chunk_id == chunk(2),
+            Behavior::InventUnpinnedExitPropOnce => chunk_id == chunk(1) && request.attempt == 1,
         };
+        if self.behavior == Behavior::InventUnpinnedExitPropOnce && inject {
+            draft.exit_handoff.prop_states.insert(
+                "prop:ghost-key".to_string(),
+                prop_state("prop:ghost-key", "char:mara", "held", true),
+            );
+            return Ok(draft);
+        }
         if inject {
             // (a) prop:brass-key disappears at chunk 2 entry.
             draft.entry_prop_states.remove("prop:brass-key");
@@ -319,7 +329,9 @@ fn injects_all_three_contradictions_and_repairs_only_chunk2() {
     // Final chunk owes no next beat.
     assert_eq!(chunk3.exit_handoff.next_required_beat_id, None);
     // Whole draft set validates clean end to end.
-    assert!(validate_all_boundaries(&bible, &plan, &report.chunks).is_empty());
+    assert!(validate_all_boundaries(&bible, &plan, &report.chunks)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -387,7 +399,9 @@ fn zero_repair_happy_path_calls_each_chunk_once() {
     for index in 1..=3 {
         assert_eq!(report.calls_for(chunk(index)), 1);
     }
-    assert!(validate_all_boundaries(&bible, &plan, &report.chunks).is_empty());
+    assert!(validate_all_boundaries(&bible, &plan, &report.chunks)
+        .unwrap()
+        .is_empty());
     // Chunk 1 entered from the bible initial handoff.
     let chunk1 = report.chunk(chunk(1)).unwrap();
     assert_eq!(chunk1.entry_facts, bible.initial_facts);
@@ -614,5 +628,165 @@ fn repair_affected_chunk_retains_unaffected_drafts() {
     // Unaffected drafts retained exactly; set validates clean again.
     assert_eq!(drafts[0], original_chunk1);
     assert_eq!(drafts[2], original_chunk3);
-    assert!(validate_all_boundaries(&bible, &plan, &drafts).is_empty());
+    assert!(validate_all_boundaries(&bible, &plan, &drafts)
+        .unwrap()
+        .is_empty());
+}
+
+fn clean_draft_set() -> (PinnedProductionBible, ChunkPlan, Vec<ChunkDraft>) {
+    let bible = bible();
+    let plan = three_chunk_plan();
+    let mut writer = FakeWriter::new(Behavior::Clean);
+    let engine = ContinuityExecutionEngine::new(ChunkRepairPolicy::new(2));
+    let report = engine.execute(&mut writer, &bible, &plan).unwrap();
+    (bible, plan, report.chunks)
+}
+
+#[test]
+fn repair_affected_chunk_does_not_noop_on_off_plan_beat_coverage() {
+    let (bible, plan, mut drafts) = clean_draft_set();
+    let original_chunk1 = drafts[0].clone();
+    let original_chunk3 = drafts[2].clone();
+    // Off-plan coverage: chunk:2 planned beats are [beat:2a, beat:2b].
+    drafts[1].covered_beat_ids = vec!["beat:2a".to_string()];
+
+    let engine = ContinuityExecutionEngine::new(ChunkRepairPolicy::new(2));
+    let mut repair_writer = FakeWriter::new(Behavior::Clean);
+    let outcome = engine
+        .repair_affected_chunk(&mut repair_writer, &bible, &plan, &mut drafts, chunk(2))
+        .unwrap();
+    assert_eq!(
+        outcome.writer_calls, 1,
+        "off-plan beats must trigger repair, not no-op"
+    );
+    assert_eq!(repair_writer.calls_for(chunk(2)), 1);
+    assert!(outcome
+        .repair_history
+        .iter()
+        .any(|r| r.has_kind(ContradictionKind::CoveredBeatsMismatch)));
+    assert_eq!(
+        drafts[1].covered_beat_ids,
+        vec!["beat:2a".to_string(), "beat:2b".to_string()]
+    );
+    assert_eq!(drafts[0], original_chunk1);
+    assert_eq!(drafts[2], original_chunk3);
+    assert!(validate_all_boundaries(&bible, &plan, &drafts)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn invented_exit_prop_is_rejected_and_not_propagated() {
+    let bible = bible();
+    let plan = three_chunk_plan();
+    let mut writer = FakeWriter::new(Behavior::InventUnpinnedExitPropOnce);
+    let engine = ContinuityExecutionEngine::new(ChunkRepairPolicy::new(2));
+    let report = engine.execute(&mut writer, &bible, &plan).unwrap();
+    assert_eq!(report.calls_for(chunk(1)), 2);
+    assert!(report.repair_history.iter().any(|r| r
+        .contradictions
+        .iter()
+        .any(|c| c.kind == ContradictionKind::MissingProp && c.subject_id == "prop:ghost-key")));
+    let chunk1 = report.chunk(chunk(1)).unwrap();
+    let chunk2 = report.chunk(chunk(2)).unwrap();
+    assert!(!chunk1
+        .exit_handoff
+        .prop_states
+        .contains_key("prop:ghost-key"));
+    assert!(!chunk2.entry_prop_states.contains_key("prop:ghost-key"));
+    assert!(validate_all_boundaries(&bible, &plan, &report.chunks)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn validate_all_boundaries_rejects_missing_planned_chunk() {
+    let (bible, plan, drafts) = clean_draft_set();
+    let incomplete: Vec<ChunkDraft> = drafts
+        .iter()
+        .filter(|d| d.chunk_id != chunk(2))
+        .cloned()
+        .collect();
+    let err = validate_all_boundaries(&bible, &plan, &incomplete).unwrap_err();
+    assert!(
+        matches!(err, ChunkContinuityError::MissingChunk { chunk_id } if chunk_id == chunk(2)),
+        "expected MissingChunk(chunk:2), got {err:?}"
+    );
+
+    // An extra non-planned chunk is likewise a clean error.
+    let mut extra = drafts.clone();
+    let mut stray = drafts[2].clone();
+    stray.chunk_id = chunk(4);
+    extra.push(stray);
+    let err = validate_all_boundaries(&bible, &plan, &extra).unwrap_err();
+    assert!(
+        matches!(err, ChunkContinuityError::UnexpectedChunk { chunk_id } if chunk_id == chunk(4)),
+        "expected UnexpectedChunk(chunk:4), got {err:?}"
+    );
+}
+
+#[test]
+fn repair_affected_chunk_repairs_downstream_contradiction_before_noop() {
+    let (bible, plan, mut drafts) = clean_draft_set();
+    let original_chunk1 = drafts[0].clone();
+    let original_chunk2 = drafts[1].clone();
+    let original_chunk3 = drafts[2].clone();
+    // chunk:2 entry still satisfies prev -> chunk:2, but its exit
+    // fact now contradicts chunk:3's entry (door is still shut there).
+    drafts[1]
+        .exit_handoff
+        .ending_facts
+        .insert("door".to_string(), "ajar".to_string());
+
+    let engine = ContinuityExecutionEngine::new(ChunkRepairPolicy::new(2));
+    let mut repair_writer = FakeWriter::new(Behavior::Clean);
+    let outcome = engine
+        .repair_affected_chunk(&mut repair_writer, &bible, &plan, &mut drafts, chunk(2))
+        .unwrap();
+    assert_eq!(
+        outcome.writer_calls, 1,
+        "downstream break must trigger targeted repair"
+    );
+    assert_eq!(repair_writer.calls_for(chunk(2)), 1);
+    assert_eq!(repair_writer.calls_for(chunk(1)), 0);
+    assert_eq!(repair_writer.calls_for(chunk(3)), 0);
+    assert!(outcome
+        .repair_history
+        .iter()
+        .any(|r| r.has_kind(ContradictionKind::FactMismatch)));
+    assert_eq!(drafts[0], original_chunk1);
+    assert_eq!(drafts[2], original_chunk3);
+    assert_eq!(drafts[1], original_chunk2);
+    assert!(validate_all_boundaries(&bible, &plan, &drafts)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn repair_affected_chunk_repairs_line_repeated_from_retained_chunk() {
+    let (bible, plan, mut drafts) = clean_draft_set();
+    let original_chunk1 = drafts[0].clone();
+    let original_chunk3 = drafts[2].clone();
+    // chunk:2 satisfies prev -> chunk:2, but repeats chunk:3's line.
+    drafts[1].dialogue_lines[0].text = "Steam is clear.".to_string();
+
+    let engine = ContinuityExecutionEngine::new(ChunkRepairPolicy::new(2));
+    let mut repair_writer = FakeWriter::new(Behavior::Clean);
+    let outcome = engine
+        .repair_affected_chunk(&mut repair_writer, &bible, &plan, &mut drafts, chunk(2))
+        .unwrap();
+    assert_eq!(
+        outcome.writer_calls, 1,
+        "repeated line must trigger targeted repair"
+    );
+    assert!(outcome
+        .repair_history
+        .iter()
+        .any(|r| r.has_kind(ContradictionKind::RepeatedLine)));
+    assert_eq!(drafts[0], original_chunk1);
+    assert_eq!(drafts[2], original_chunk3);
+    assert_eq!(drafts[1].dialogue_lines[0].text, "Key is turning now.");
+    assert!(validate_all_boundaries(&bible, &plan, &drafts)
+        .unwrap()
+        .is_empty());
 }

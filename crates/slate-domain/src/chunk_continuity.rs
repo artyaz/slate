@@ -111,6 +111,14 @@ pub enum ChunkContinuityError {
     UnknownChunk {
         chunk_id: ChunkId,
     },
+    /// A planned timed chunk has no draft in the set.
+    MissingChunk {
+        chunk_id: ChunkId,
+    },
+    /// A draft exists for a chunk that is not in the plan.
+    UnexpectedChunk {
+        chunk_id: ChunkId,
+    },
     CoveredBeatsMismatch {
         chunk_id: ChunkId,
         expected: Vec<String>,
@@ -195,6 +203,12 @@ impl fmt::Display for ChunkContinuityError {
                 "writer returned chunk {actual} for planned chunk {expected}"
             ),
             Self::UnknownChunk { chunk_id } => write!(f, "unknown chunk: {chunk_id}"),
+            Self::MissingChunk { chunk_id } => {
+                write!(f, "missing draft for planned chunk: {chunk_id}")
+            }
+            Self::UnexpectedChunk { chunk_id } => {
+                write!(f, "unexpected draft for non-planned chunk: {chunk_id}")
+            }
             Self::CoveredBeatsMismatch { chunk_id, expected, actual } => write!(
                 f,
                 "chunk {chunk_id} covered beats {actual:?} do not match the plan {expected:?}"
@@ -769,6 +783,7 @@ pub enum ContradictionKind {
     NextBeatMismatch,
     MissingCharacter,
     UnknownCharacter,
+    CoveredBeatsMismatch,
 }
 impl ContradictionKind {
     pub fn as_str(self) -> &'static str {
@@ -782,6 +797,7 @@ impl ContradictionKind {
             Self::NextBeatMismatch => "next-beat-mismatch",
             Self::MissingCharacter => "missing-character",
             Self::UnknownCharacter => "unknown-character",
+            Self::CoveredBeatsMismatch => "covered-beats-mismatch",
         }
     }
 }
@@ -959,9 +975,19 @@ pub fn validate_chunk_boundary(
     }
 
     // Props: present props must carry over, unknown props are unpinned.
+    // A prop invented in a previous chunk's exit handoff must never
+    // become trusted state: when the bible pins props, only those
+    // pinned ids are known. The previous-handoff fallback applies
+    // only to a bible that pins no props at all (mirroring
+    // `PinnedProductionBible::validate`).
     let bible_props = bible.prop_ids();
+    let bible_pins_props = !bible_props.is_empty();
     let known_prop = |prop_id: &str| -> bool {
-        bible_props.contains(prop_id) || previous_handoff.prop_states.contains_key(prop_id)
+        if bible_pins_props {
+            bible_props.contains(prop_id)
+        } else {
+            previous_handoff.prop_states.contains_key(prop_id)
+        }
     };
     for (prop_id, prev_state) in &previous_handoff.prop_states {
         match draft.entry_prop_states.get(prop_id) {
@@ -1027,7 +1053,7 @@ pub fn validate_chunk_boundary(
             push(
                 ContradictionKind::MissingProp,
                 prop_id,
-                "entry prop is unknown to the bible and the previous handoff",
+                "entry prop is not a pinned bible prop (unpinned prop)",
                 None,
                 Some(prop_id.clone()),
             );
@@ -1038,7 +1064,7 @@ pub fn validate_chunk_boundary(
             push(
                 ContradictionKind::MissingProp,
                 prop_id,
-                "referenced prop is unknown to the bible and the previous handoff",
+                "referenced prop is not a pinned bible prop (unpinned prop)",
                 None,
                 Some(prop_id.clone()),
             );
@@ -1057,6 +1083,26 @@ pub fn validate_chunk_boundary(
                 "referenced prop was present at the previous exit but missing at this entry",
                 Some(prop_id.clone()),
                 None,
+            );
+        }
+    }
+    // Exit props must also be pinned: an unpinned prop invented in
+    // this chunk's exit handoff must be rejected here, never trusted
+    // as the next chunk's entry state.
+    for prop_id in draft.exit_handoff.prop_states.keys() {
+        let pinned = if bible_pins_props {
+            bible_props.contains(prop_id)
+        } else {
+            previous_handoff.prop_states.contains_key(prop_id)
+                || draft.entry_prop_states.contains_key(prop_id)
+        };
+        if !pinned {
+            push(
+                ContradictionKind::MissingProp,
+                prop_id,
+                "exit prop is not a pinned bible prop (unpinned prop invented in exit_handoff)",
+                None,
+                Some(prop_id.clone()),
             );
         }
     }
@@ -1174,11 +1220,40 @@ pub fn validate_chunk_boundary(
 /// Validate every adjacent boundary of a complete draft set against
 /// the bible and plan order. Drafts may arrive in any order; they
 /// are sorted by chunk index first. Returns all contradictions.
+///
+/// The draft set must be complete: every planned timed chunk
+/// (`chunk:1..=N`) must have exactly one draft, and no draft may
+/// belong to a chunk outside the plan. A missing planned chunk, an
+/// unexpected extra chunk, or a duplicate draft is a clean
+/// [`ChunkContinuityError`] instead of a silently skipped boundary.
 pub fn validate_all_boundaries(
     bible: &PinnedProductionBible,
     plan: &ChunkPlan,
     drafts: &[ChunkDraft],
-) -> Vec<BoundaryContradiction> {
+) -> Result<Vec<BoundaryContradiction>, ChunkContinuityError> {
+    let planned_ids: BTreeSet<ChunkId> = plan.chunks.iter().map(|c| c.chunk_id).collect();
+    let mut seen_ids: BTreeSet<ChunkId> = BTreeSet::new();
+    for draft in drafts {
+        if !seen_ids.insert(draft.chunk_id) {
+            return Err(ChunkContinuityError::DuplicateChunkId {
+                chunk_id: draft.chunk_id.to_string(),
+            });
+        }
+    }
+    for planned in &plan.chunks {
+        if !seen_ids.contains(&planned.chunk_id) {
+            return Err(ChunkContinuityError::MissingChunk {
+                chunk_id: planned.chunk_id,
+            });
+        }
+    }
+    for draft in drafts {
+        if !planned_ids.contains(&draft.chunk_id) {
+            return Err(ChunkContinuityError::UnexpectedChunk {
+                chunk_id: draft.chunk_id,
+            });
+        }
+    }
     let mut sorted: Vec<&ChunkDraft> = drafts.iter().collect();
     sorted.sort_by_key(|d| d.chunk_id.index());
     let mut out = Vec::new();
@@ -1186,7 +1261,9 @@ pub fn validate_all_boundaries(
     let mut previous = bible.initial_handoff();
     for (position, planned) in plan.chunks.iter().enumerate() {
         let Some(draft) = sorted.iter().find(|d| d.chunk_id == planned.chunk_id) else {
-            continue;
+            return Err(ChunkContinuityError::MissingChunk {
+                chunk_id: planned.chunk_id,
+            });
         };
         let expected_next = plan
             .chunks
@@ -1204,7 +1281,7 @@ pub fn validate_all_boundaries(
         previous = draft.exit_handoff.clone();
         prior_lines.extend(draft.dialogue_lines.iter().cloned());
     }
-    out
+    Ok(out)
 }
 
 /// One writer invocation for one planned timed chunk.
@@ -1439,7 +1516,7 @@ impl ContinuityExecutionEngine {
             .cloned();
         let current = drafts[draft_index].clone();
         current.validate()?;
-        let initial = validate_chunk_boundary(
+        let mut initial = validate_chunk_boundary(
             bible,
             &previous,
             &current,
@@ -1447,6 +1524,99 @@ impl ContinuityExecutionEngine {
             position == 0,
             expected_next.as_deref(),
         );
+        // (1) Off-plan beat coverage is never a valid no-op: the
+        // existing draft must cover exactly the planned beat
+        // sequence for this chunk before it can be accepted.
+        if current.covered_beat_ids != planned.beat_ids {
+            initial.push(BoundaryContradiction {
+                kind: ContradictionKind::CoveredBeatsMismatch,
+                chunk_id: target_chunk_id,
+                subject_id: target_chunk_id.to_string(),
+                detail: "covered_beat_ids must equal the planned beat sequence for this chunk"
+                    .to_string(),
+                expected: Some(format!("{:?}", planned.beat_ids)),
+                actual: Some(format!("{:?}", current.covered_beat_ids)),
+            });
+        }
+        // (4) A draft that satisfies `prev -> target` can still
+        // contradict `target -> next`. Validate the downstream
+        // boundary against the retained next chunk before any no-op.
+        if let Some(next_planned) = plan.chunks.get(position + 1) {
+            if let Some(next_draft) = drafts.iter().find(|d| d.chunk_id == next_planned.chunk_id) {
+                let mut next_prior: Vec<ChunkDialogueLine> = Vec::new();
+                for earlier in plan.chunks[..=position].iter() {
+                    let source = if earlier.chunk_id == target_chunk_id {
+                        Some(&current)
+                    } else {
+                        drafts.iter().find(|d| d.chunk_id == earlier.chunk_id)
+                    };
+                    if let Some(source) = source {
+                        next_prior.extend(source.dialogue_lines.iter().cloned());
+                    }
+                }
+                let next_expected = plan
+                    .chunks
+                    .get(position + 2)
+                    .and_then(|n| n.beat_ids.first())
+                    .map(String::as_str);
+                let downstream = validate_chunk_boundary(
+                    bible,
+                    &current.exit_handoff,
+                    next_draft,
+                    &next_prior,
+                    false,
+                    next_expected,
+                );
+                for mut contradiction in downstream {
+                    contradiction.chunk_id = target_chunk_id;
+                    if !initial.iter().any(|e| {
+                        e.kind == contradiction.kind
+                            && e.subject_id == contradiction.subject_id
+                            && e.chunk_id == contradiction.chunk_id
+                    }) {
+                        initial.push(contradiction);
+                    }
+                }
+            }
+        }
+        // Cross-chunk repeated lines against ALL retained chunks,
+        // including chunks after the target that the incoming and
+        // downstream checks alone would attribute to the later chunk.
+        for line in &current.dialogue_lines {
+            for other in drafts.iter().filter(|d| d.chunk_id != target_chunk_id) {
+                let other_position = plan
+                    .chunks
+                    .iter()
+                    .position(|c| c.chunk_id == other.chunk_id)
+                    .unwrap_or(usize::MAX);
+                for other_line in &other.dialogue_lines {
+                    let id_repeated = line.line_id == other_line.line_id;
+                    let later_is_callback = if other_position > position {
+                        other_line.is_intentional_callback
+                    } else {
+                        line.is_intentional_callback
+                    };
+                    let text_repeated = !later_is_callback
+                        && line.normalized_text() == other_line.normalized_text();
+                    if (id_repeated || text_repeated)
+                        && !initial.iter().any(|e| {
+                            e.kind == ContradictionKind::RepeatedLine
+                                && e.subject_id == line.line_id
+                        })
+                    {
+                        initial.push(BoundaryContradiction {
+                            kind: ContradictionKind::RepeatedLine,
+                            chunk_id: target_chunk_id,
+                            subject_id: line.line_id.clone(),
+                            detail: "dialogue line repeats a line in another retained chunk"
+                                .to_string(),
+                            expected: None,
+                            actual: Some(line.normalized_text()),
+                        });
+                    }
+                }
+            }
+        }
         if initial.is_empty() {
             return Ok(AffectedChunkRepairReport {
                 target_chunk_id,
