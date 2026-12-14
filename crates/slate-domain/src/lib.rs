@@ -8,12 +8,14 @@
 #![forbid(unsafe_code)]
 
 mod chunk_planner;
+mod edit_timeline;
 mod identity;
 mod shot;
 mod time;
 mod timeline;
 
 pub use chunk_planner::*;
+pub use edit_timeline::*;
 pub use identity::*;
 pub use shot::*;
 pub use time::*;
