@@ -67,9 +67,25 @@ fn verify_skill_hash(
 /// Supported skill contract versions for this runtime.
 pub const SUPPORTED_CONTRACTS: [u32; 1] = [1];
 
+/// Runtime-supported skill capabilities (Contract 1 allowlist, see
+/// `skills/contract/README.md`). Anything outside this set — including
+/// `publish`, writes, shell access, and arbitrary tools — is unsupported
+/// for every caller and can never be granted by run policy.
+pub const SUPPORTED_CAPABILITIES: [&str; 6] = [
+    "project.read",
+    "canon.read",
+    "assets.read",
+    "short.read",
+    "timeline.read",
+    "text.compose",
+];
+
 /// Validate a package against contract version and run-policy capabilities.
-/// Unsupported capabilities (for example `publish` when not allowed) are
-/// denied; there is no fallback to unvalidated instructions.
+/// Unsupported capabilities are denied unconditionally, before the
+/// caller-supplied `allowed_capabilities` are consulted: a run policy that
+/// lists `publish` (or any other unsupported capability) still cannot make
+/// a creative skill package that requires it valid. There is no fallback
+/// to unvalidated instructions.
 pub fn validate_skill_package(
     package: &SkillPackage,
     allowed_capabilities: &[String],
@@ -79,6 +95,16 @@ pub fn validate_skill_package(
             found: package.contract,
             supported: SUPPORTED_CONTRACTS.to_vec(),
         });
+    }
+    // Unsupported-capability check first, independent of run policy:
+    // `publish` and every other capability outside the runtime-supported
+    // set are rejected even if the caller listed them as allowed.
+    for capability in &package.requires_capabilities {
+        if !SUPPORTED_CAPABILITIES.contains(&capability.as_str()) {
+            return Err(SkillRegistryError::CapabilityDenied {
+                capability: capability.clone(),
+            });
+        }
     }
     if package.instructions.trim().is_empty() || package.evaluations.is_empty() {
         return Err(SkillRegistryError::InvalidPackage {
@@ -215,13 +241,40 @@ mod tests {
     }
 
     #[test]
-    fn publish_capability_is_denied_unless_allowed() {
+    fn publish_capability_is_denied_even_when_allowed() {
+        // `publish` is never a supported capability for creative skills:
+        // it is rejected before caller-supplied allowed capabilities are
+        // consulted, so listing it in the run policy cannot grant it.
         let pkg = package(vec!["publish".to_string()]);
+        for allowed in [&[][..], &["publish".to_string()][..]] {
+            assert!(
+                matches!(
+                    validate_skill_package(&pkg, allowed),
+                    Err(SkillRegistryError::CapabilityDenied { .. })
+                ),
+                "publish must be denied even when allowed: {allowed:?}"
+            );
+        }
+        let err = validate_skill_package(&pkg, &["publish".to_string()]).unwrap_err();
+        assert!(
+            matches!(&err, SkillRegistryError::CapabilityDenied { capability } if capability == "publish"),
+            "got: {err:?}"
+        );
+        // Any other unsupported capability is likewise denied even when
+        // the caller supplied it as allowed.
+        let shell = package(vec!["shell".to_string()]);
         assert!(matches!(
-            validate_skill_package(&pkg, &[]),
+            validate_skill_package(&shell, &["shell".to_string()]),
             Err(SkillRegistryError::CapabilityDenied { .. })
         ));
-        assert!(validate_skill_package(&pkg, &["publish".to_string()]).is_ok());
+        // A supported capability still requires run-policy authorization:
+        // denied when not allowed, accepted when allowed.
+        let read = package(vec!["project.read".to_string()]);
+        assert!(matches!(
+            validate_skill_package(&read, &[]),
+            Err(SkillRegistryError::CapabilityDenied { .. })
+        ));
+        assert!(validate_skill_package(&read, &["project.read".to_string()]).is_ok());
     }
 
     #[tokio::test]

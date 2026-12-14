@@ -140,6 +140,63 @@ fn read_blob_bounded(path: &Path, artifact: &ArtifactRef) -> Result<Vec<u8>, Art
     Ok(bytes)
 }
 
+/// Per-grant lock file guard for the no-hard-link grant publish fallback.
+/// Acquired with `create_new` (exclusive) and removed on drop, so every
+/// exit path this process controls cleans the lock up. A crash can leave
+/// the lock file behind; the holder only needs a single rename under it,
+/// so a lock untouched for 30 seconds is reclaimed as stale. Leftover
+/// lock files are ignored on open (they do not end in `.grant`).
+struct GrantPublishLock {
+    path: PathBuf,
+}
+
+impl GrantPublishLock {
+    fn acquire(lock_path: &Path) -> Result<Self, ArtifactStoreError> {
+        for _ in 0..200 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(lock_path)
+            {
+                Ok(file) => {
+                    let _ = file.sync_all();
+                    return Ok(Self {
+                        path: lock_path.to_path_buf(),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(metadata) = std::fs::metadata(lock_path) {
+                        let stale = metadata
+                            .modified()
+                            .map(|modified| {
+                                modified
+                                    .elapsed()
+                                    .map(|age| age.as_secs() >= 30)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        if stale {
+                            let _ = std::fs::remove_file(lock_path);
+                            continue;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(storage_err(e)),
+            }
+        }
+        Err(storage_err(
+            "timed out acquiring grant publish lock (fail closed)",
+        ))
+    }
+}
+
+impl Drop for GrantPublishLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 impl LocalArtifactStore {
     /// Open (creating if needed) the store at `root`. Creates `blobs/` and
     /// loads any existing grant records.
@@ -356,36 +413,47 @@ impl LocalArtifactStore {
                 return reconcile(&mut map, &existing);
             }
             Err(e) => {
-                // Filesystem without hard links: create_new directly at
-                // dest (still no-replace), writing the same line.
-                let _ = std::fs::remove_file(&tmp_path);
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&dest)
-                {
-                    Ok(mut dest_file) => {
-                        if let Err(e2) = dest_file
-                            .write_all(line.as_bytes())
-                            .and_then(|()| dest_file.sync_all())
-                        {
-                            drop(dest_file);
-                            let _ = std::fs::remove_file(&dest);
-                            return Err(storage_err(e2));
-                        }
-                        drop(dest_file);
+                // Filesystem without hard links: never open/write directly
+                // into dest — a crash or power loss mid-write would leave
+                // a torn/partial authoritative `.grant` file that bricks
+                // the store on reopen. `tmp_path` already holds the
+                // complete line, written and fsynced above before the
+                // hard-link attempt. Publish that synced temp file by
+                // rename under a per-grant lock file, verifying dest is
+                // still absent inside the lock (rename alone would
+                // replace a concurrent publisher's grant). The lock guard
+                // removes the lock file on every exit path here; a crash
+                // can leave only ignored temp/lock leftovers, never a
+                // torn dest.
+                let lock_path = dir.join(format!(".{}.grant.lock", grant.hash.as_str()));
+                let _lock = match GrantPublishLock::acquire(&lock_path) {
+                    Ok(lock) => lock,
+                    Err(lock_err) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        return Err(lock_err);
+                    }
+                };
+                if dest.exists() {
+                    // A concurrent publisher won under the lock: the
+                    // durable grant wins, reconciled like the hard-link
+                    // AlreadyExists path above.
+                    let _ = std::fs::remove_file(&tmp_path);
+                    let existing = Self::load_grant_file(&dest)?;
+                    return reconcile(&mut map, &existing);
+                }
+                match std::fs::rename(&tmp_path, &dest) {
+                    Ok(()) => {
                         if let Ok(d) = std::fs::File::open(&dir) {
                             let _ = d.sync_all();
                         }
                     }
-                    Err(e2) if e2.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let existing = Self::load_grant_file(&dest)?;
-                        return reconcile(&mut map, &existing);
-                    }
                     Err(e2) => {
+                        let _ = std::fs::remove_file(&tmp_path);
                         return Err(storage_err(format!("publishing grant failed: {e2}: {e}")));
                     }
                 }
+                // `_lock` drops at the end of this arm, removing the
+                // lock file after the rename is durable.
             }
         }
         map.insert(key, grant.clone());
@@ -504,7 +572,14 @@ impl ArtifactStore for LocalArtifactStore {
                 Err(e) => {
                     // Filesystems without hard links: rename only if dest absent.
                     if dest.exists() {
+                        // Dest appeared (or was already there) despite the
+                        // failed hard link: never assume it matches. Verify
+                        // it with the bounded hash+size verifier and
+                        // propagate any mismatch before recording a grant.
+                        let verify_result =
+                            verify_existing_blob(&dest, &hash, put.content.len() as u64);
                         let _ = std::fs::remove_file(&tmp);
+                        verify_result?;
                     } else if let Err(e2) = std::fs::rename(&tmp, &dest) {
                         let _ = std::fs::remove_file(&tmp);
                         return Err(storage_err(format!("publishing blob failed: {e2}: {e}")));

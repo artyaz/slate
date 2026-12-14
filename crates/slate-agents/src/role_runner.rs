@@ -110,11 +110,12 @@ where
             Ok(grant)
                 if grant.hash == transcript_ref.hash
                     && grant.project_id == request.context.project_id
+                    && grant.producing_stage == transcript_ref.producing_stage
                     && (grant.run_id.is_none()
                         || grant.run_id.as_ref() == Some(&request.run_id)) => {}
             Ok(_) => {
                 return Err(RoleRunnerError::UnauthorizedContext {
-                    reason: "scripted transcript grant does not match requesting project/run"
+                    reason: "scripted transcript grant does not match requesting project/run/stage"
                         .to_string(),
                 });
             }
@@ -122,6 +123,27 @@ where
                 return Err(RoleRunnerError::UnauthorizedContext {
                     reason: "scripted transcript is not granted to the requesting project/run"
                         .to_string(),
+                });
+            }
+        }
+        // The granted hash alone is not enough: the transcript blob must
+        // also verify against the scripted ref (hash, size, and stage),
+        // so a ref reusing a legitimately granted hash with forged
+        // metadata, or pointing at corrupt/missing bytes, is rejected
+        // before any Validated outcome is returned.
+        match self.artifacts.verify(&transcript_ref).await {
+            Ok(verified)
+                if verified.artifact_ref == transcript_ref
+                    && verified.size_bytes == transcript_ref.size_bytes => {}
+            Ok(_) => {
+                return Err(RoleRunnerError::UnauthorizedContext {
+                    reason: "scripted transcript verification does not match the scripted ref"
+                        .to_string(),
+                });
+            }
+            Err(_) => {
+                return Err(RoleRunnerError::UnauthorizedContext {
+                    reason: "scripted transcript failed artifact verification".to_string(),
                 });
             }
         }
@@ -609,6 +631,59 @@ mod tests {
                 producing_stage: stage,
             },
         );
+        let runner =
+            OfflineRecordedRoleRunner::<FakeStore, ScopedArtifacts, String>::new(store, artifacts)
+                .with_scripted(&request.request_key, "out".to_string(), transcript_ref);
+        let outcome = runner.run_role(request).await.unwrap();
+        assert!(matches!(outcome, RoleOutcome::Validated { .. }));
+    }
+
+    #[tokio::test]
+    async fn scripted_transcript_with_forged_producing_stage_is_rejected() {
+        let (store, request, premise_ref, transcript_ref) = scenario();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifacts = ScopedArtifacts::default();
+        artifacts.grants.lock().unwrap().insert(
+            premise_ref.hash.as_str().to_string(),
+            ArtifactGrant {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                hash: premise_ref.hash.clone(),
+                run_id: Some(RunId::new("run-1".to_string()).unwrap()),
+                producing_stage: stage.clone(),
+            },
+        );
+        // A legitimate grant exists for the transcript hash, bound to
+        // this project/run and the real producing stage.
+        artifacts.grants.lock().unwrap().insert(
+            transcript_ref.hash.as_str().to_string(),
+            ArtifactGrant {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                hash: transcript_ref.hash.clone(),
+                run_id: Some(RunId::new("run-1".to_string()).unwrap()),
+                producing_stage: stage,
+            },
+        );
+        // The attack: reuse that legitimately granted hash, but forge
+        // the scripted ref's producing_stage. Hash/project/run all
+        // match the grant; only the stage is forged.
+        let mut forged_ref = transcript_ref.clone();
+        forged_ref.producing_stage = StageId::new("forged-stage".to_string()).unwrap();
+        let runner = OfflineRecordedRoleRunner::<FakeStore, ScopedArtifacts, String>::new(
+            store.clone(),
+            artifacts.clone(),
+        )
+        .with_scripted(&request.request_key, "out".to_string(), forged_ref);
+        let err = runner.run_role(request.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+            "expected UnauthorizedContext for forged producing_stage, got {err:?}"
+        );
+        assert!(
+            runner.accepted_request_keys().is_empty(),
+            "forged-stage transcript must not be recorded as accepted"
+        );
+
+        // Positive control: the same hash with the granted stage passes.
         let runner =
             OfflineRecordedRoleRunner::<FakeStore, ScopedArtifacts, String>::new(store, artifacts)
                 .with_scripted(&request.request_key, "out".to_string(), transcript_ref);
