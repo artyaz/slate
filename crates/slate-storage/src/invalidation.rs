@@ -524,21 +524,57 @@ pub struct PinnedAssetSkip {
 
 /// Pure read-only result of [`InvalidationGraph::preview_invalidation`].
 /// A preview mutates nothing; applying it is a separate, explicit step.
+///
+/// The fields are private and read-only via getters: the only way to
+/// obtain a preview is [`InvalidationGraph::preview_invalidation`],
+/// which also stores the exact `Vec<InputChange>` that produced it.
+/// [`InvalidationGraph::apply_rebuilds`] re-runs the preview from
+/// those stored changes against the current graph and requires exact
+/// equality, so no caller can strip a dependent from
+/// `affected_in_order`, mutate a `new_content_hash`, or forge a
+/// `new_pinned_asset`, and a preview taken before a graph mutation
+/// is rejected fail-closed as stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidationPreview {
-    pub project_id: ProjectId,
+    project_id: ProjectId,
+    /// The exact changes this preview was computed from, retained so
+    /// `apply_rebuilds` can re-derive and verify the preview.
+    changes: Vec<InputChange>,
     /// Nodes to rebuild, in exact topological order (upstream first,
     /// deterministic ties broken by `node_id`).
-    pub affected_in_order: Vec<RebuildStep>,
+    affected_in_order: Vec<RebuildStep>,
     /// The same affected set as a set, for membership checks.
-    pub affected_nodes: BTreeSet<DependencyNodeId>,
+    affected_nodes: BTreeSet<DependencyNodeId>,
     /// Every other node in the project, explicitly listed as valid.
-    pub unaffected_nodes: BTreeSet<DependencyNodeId>,
+    unaffected_nodes: BTreeSet<DependencyNodeId>,
     /// Unaffected nodes kept valid by a respected shared pin.
-    pub skipped_due_to_pinned_revision: Vec<PinnedAssetSkip>,
+    skipped_due_to_pinned_revision: Vec<PinnedAssetSkip>,
 }
 
 impl InvalidationPreview {
+    pub fn project_id(&self) -> &ProjectId {
+        &self.project_id
+    }
+    /// The exact changes this preview was computed from.
+    pub fn changes(&self) -> &[InputChange] {
+        &self.changes
+    }
+    /// Nodes to rebuild, in exact topological order.
+    pub fn affected_in_order(&self) -> &[RebuildStep] {
+        &self.affected_in_order
+    }
+    /// The affected set.
+    pub fn affected_nodes(&self) -> &BTreeSet<DependencyNodeId> {
+        &self.affected_nodes
+    }
+    /// Every other node in the project, explicitly listed as valid.
+    pub fn unaffected_nodes(&self) -> &BTreeSet<DependencyNodeId> {
+        &self.unaffected_nodes
+    }
+    /// Unaffected nodes kept valid by a respected shared pin.
+    pub fn skipped_due_to_pinned_revision(&self) -> &[PinnedAssetSkip] {
+        &self.skipped_due_to_pinned_revision
+    }
     pub fn is_empty(&self) -> bool {
         self.affected_in_order.is_empty()
     }
@@ -771,6 +807,12 @@ impl InvalidationGraph {
     }
 
     /// Add one dependency edge to an existing node, cycle-checked.
+    ///
+    /// Edge insertion is a construction-only operation: it is rejected
+    /// when `node_id` already has any downstream dependents, because
+    /// mutating its dependency set would leave every dependent's
+    /// recorded `dependency_versions` stale. Build such a graph with
+    /// [`InvalidationGraph::from_nodes`] instead.
     pub fn add_dependency(
         &mut self,
         project_id: &ProjectId,
@@ -804,6 +846,27 @@ impl InvalidationGraph {
             .get(&key)
             .cloned()
             .ok_or_else(|| not_found(project_id, node_id))?;
+        if updated.dependencies.contains(dependency) {
+            return Ok(updated);
+        }
+        // Construction-only: never mutate the dependencies of a node
+        // that already has downstream dependents, or those dependents
+        // keep stale `dependency_versions`.
+        let dependents: Vec<DependencyNodeId> = nodes
+            .values()
+            .filter(|node| node.dependencies.contains(node_id))
+            .map(|node| node.node_id.clone())
+            .collect();
+        if !dependents.is_empty() {
+            return Err(conflict(format!(
+                "cannot add dependency {dependency} to node {node_id}: it already has downstream dependents {} and mutating its dependencies would leave their dependency_versions stale; declare the edge at construction instead",
+                dependents
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
         if !updated.dependencies.insert(dependency.clone()) {
             return Ok(updated);
         }
@@ -933,6 +996,19 @@ impl InvalidationGraph {
                     let node = nodes
                         .get(node_id)
                         .ok_or_else(|| not_found(project_id, node_id))?;
+                    // A shared-pinned node must never change its hash
+                    // through a local update: that would desync its
+                    // content from the exact pinned directory revision.
+                    // Shared pins move only via SharedAssetUpdated /
+                    // PinAdvanced.
+                    if node.pinned_directory_asset.is_some()
+                        || node.kind == ArtifactKind::SharedAsset
+                    {
+                        return Err(invalid(format!(
+                            "node {node_id} is a shared-pinned node (kind {}) and must not be updated via LocalInputUpdated; use SharedAssetUpdated or PinAdvanced to advance its shared pin",
+                            node.kind
+                        )));
+                    }
                     if node.content_hash != *new_content_hash {
                         roots.insert(
                             node_id.clone(),
@@ -963,14 +1039,22 @@ impl InvalidationGraph {
                         if &pinned.asset_id != asset_id {
                             continue;
                         }
+                        // An immutable revision can never carry two
+                        // different content hashes, under any policy:
+                        // reject before RespectPinned / AdvanceAllPins
+                        // branching.
+                        if pinned.revision == *new_revision
+                            && &pinned.content_hash != new_content_hash
+                        {
+                            return Err(conflict(format!(
+                                "shared asset {asset_id} revision {} already pinned with a different content hash (pinned {}, supplied {}): an immutable revision cannot have conflicting content",
+                                new_revision.value(),
+                                pinned.content_hash.as_str(),
+                                new_content_hash.as_str()
+                            )));
+                        }
                         if unpin_policy.respects_pins() {
                             if pinned.revision == *new_revision {
-                                if &pinned.content_hash != new_content_hash {
-                                    return Err(invalid(format!(
-                                        "shared asset {asset_id} revision {} already pinned with a different content hash",
-                                        new_revision.value()
-                                    )));
-                                }
                                 continue;
                             }
                             skips.push(PinnedAssetSkip {
@@ -1221,6 +1305,7 @@ impl InvalidationGraph {
 
         Ok(InvalidationPreview {
             project_id: project_id.clone(),
+            changes: changes.to_vec(),
             affected_in_order: steps,
             affected_nodes: affected,
             unaffected_nodes: unaffected,
@@ -1236,6 +1321,18 @@ impl InvalidationGraph {
         &mut self,
         preview: &InvalidationPreview,
     ) -> Result<Vec<DependencyNode>, InvalidationError> {
+        // Integrity gate: re-derive the preview from the exact changes
+        // stored inside it, against the current graph, and require
+        // exact equality (affected order, sets, skips, and every
+        // step's new hash / new pin). A forged, tampered or stale
+        // preview (graph mutated since previewing) fails closed
+        // before anything is written.
+        let recomputed = self.preview_invalidation(&preview.project_id, &preview.changes)?;
+        if recomputed != *preview {
+            return Err(InvalidationError::StalePreview {
+                reason: "preview does not match the preview recomputed from its stored changes against the current graph; re-preview before applying".to_string(),
+            });
+        }
         let project_id = &preview.project_id;
         let nodes = self.project_nodes(project_id);
         let mut rebuilt: BTreeSet<DependencyNodeId> = BTreeSet::new();

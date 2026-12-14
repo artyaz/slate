@@ -6,7 +6,7 @@
 use slate_domain::{ContentHash, ProjectId, Revision, RunId, ShortId};
 use slate_storage::invalidation::{
     ArtifactKind, DependencyNode, DependencyNodeId, InputChange, InvalidationError,
-    InvalidationGraph, UnpinPolicy,
+    InvalidationGraph, PinnedAssetRef, UnpinPolicy,
 };
 use slate_storage::project_directory::{AssetSource, DirectoryAssetKind, UsagePermissions};
 use slate_storage::run_manifest::SharedAssetRequest;
@@ -171,8 +171,8 @@ fn background_edit_invalidates_only_dependent_shots_and_composite() {
         vec!["bg:courtyard", "shot:01", "shot:02", "composite:final"]
     );
     assert_eq!(
-        preview.affected_nodes,
-        set_of(&["bg:courtyard", "shot:01", "shot:02", "composite:final"])
+        preview.affected_nodes(),
+        &set_of(&["bg:courtyard", "shot:01", "shot:02", "composite:final"])
     );
     for unaffected in [
         "bg:rooftop",
@@ -183,13 +183,13 @@ fn background_edit_invalidates_only_dependent_shots_and_composite() {
         "audio:mix",
     ] {
         assert!(
-            preview.unaffected_nodes.contains(&nid(unaffected)),
+            preview.unaffected_nodes().contains(&nid(unaffected)),
             "{unaffected} must be unaffected"
         );
     }
-    assert!(preview.skipped_due_to_pinned_revision.is_empty());
+    assert!(preview.skipped_due_to_pinned_revision().is_empty());
     let composite_step = preview
-        .affected_in_order
+        .affected_in_order()
         .iter()
         .find(|step| step.node_id == nid("composite:final"))
         .unwrap();
@@ -425,11 +425,11 @@ fn shared_asset_update_respects_pinned_revision_until_pin_advances() {
             }],
         )
         .unwrap();
-    assert!(preview.affected_in_order.is_empty());
-    assert!(preview.affected_nodes.is_empty());
-    assert_eq!(preview.unaffected_nodes.len(), 6);
-    assert_eq!(preview.skipped_due_to_pinned_revision.len(), 1);
-    let skip = &preview.skipped_due_to_pinned_revision[0];
+    assert!(preview.affected_in_order().is_empty());
+    assert!(preview.affected_nodes().is_empty());
+    assert_eq!(preview.unaffected_nodes().len(), 6);
+    assert_eq!(preview.skipped_due_to_pinned_revision().len(), 1);
+    let skip = &preview.skipped_due_to_pinned_revision()[0];
     assert_eq!(skip.node_id, nid("char:hero"));
     assert_eq!(skip.asset_id, "char:hero");
     assert_eq!(skip.pinned_revision, Revision::new(1));
@@ -458,7 +458,7 @@ fn shared_asset_update_respects_pinned_revision_until_pin_advances() {
     );
     assert_eq!(applied.len(), 3);
     for unaffected in ["script:narration", "narration:track", "audio:mix"] {
-        assert!(preview2.unaffected_nodes.contains(&nid(unaffected)));
+        assert!(preview2.unaffected_nodes().contains(&nid(unaffected)));
         assert_eq!(graph.current_version(&proj, &nid(unaffected)).unwrap(), 1);
     }
     let hero_v2_node = graph.get_node(&proj, &nid("char:hero")).unwrap();
@@ -501,24 +501,16 @@ fn rejects_self_loop_and_multihop_cycles() {
         "{err:?}"
     );
 
-    // Multi-hop cycle A -> B -> C -> A through add_dependency.
-    let mut graph = InvalidationGraph::new();
-    for id in ["node:a", "node:b", "node:c"] {
-        graph
-            .add_node(DependencyNode::new(
-                id,
-                proj.clone(),
-                ArtifactKind::Shot,
-                hash_of(id),
-            ))
-            .unwrap();
-    }
-    graph
-        .add_dependency(&proj, &nid("node:a"), &nid("node:b"))
-        .unwrap();
-    graph
-        .add_dependency(&proj, &nid("node:b"), &nid("node:c"))
-        .unwrap();
+    // Multi-hop cycle A -> B -> C -> A through add_dependency. The
+    // chain is built at construction (from_nodes); add_dependency is
+    // then only attempted on node:c, which has no downstream
+    // dependents, so the cycle check is what rejects it.
+    let mut graph = InvalidationGraph::from_nodes(vec![
+        node("node:a", &proj, ArtifactKind::Shot, "a", &["node:b"]),
+        node("node:b", &proj, ArtifactKind::Shot, "b", &["node:c"]),
+        node("node:c", &proj, ArtifactKind::Shot, "c", &[]),
+    ])
+    .unwrap();
     let err = graph
         .add_dependency(&proj, &nid("node:c"), &nid("node:a"))
         .unwrap_err();
@@ -652,9 +644,9 @@ fn cross_project_queries_fail_closed_and_never_leak() {
 }
 
 #[test]
-fn no_op_edit_and_out_of_order_preview() {
+fn no_op_edit_preview_is_empty() {
     let proj = project("project-a");
-    let mut graph = short_graph(&proj);
+    let graph = short_graph(&proj);
 
     // Identical hash: zero affected nodes, everything unaffected.
     let preview = graph
@@ -666,15 +658,127 @@ fn no_op_edit_and_out_of_order_preview() {
             )],
         )
         .unwrap();
-    assert!(preview.affected_in_order.is_empty());
-    assert_eq!(preview.unaffected_nodes.len(), 10);
+    assert!(preview.affected_in_order().is_empty());
+    assert_eq!(preview.unaffected_nodes().len(), 10);
 
     // Empty change list is also a no-op preview.
     let preview = graph.preview_invalidation(&proj, &[]).unwrap();
     assert!(preview.is_empty());
+}
 
-    // An out-of-order (tampered) preview is rejected atomically.
-    let mut preview = graph
+fn pinned_graph(proj: &ProjectId) -> InvalidationGraph {
+    InvalidationGraph::from_nodes(vec![
+        DependencyNode::new(
+            "char:hero",
+            proj.clone(),
+            ArtifactKind::SharedAsset,
+            hash_of("char-hero-v1"),
+        )
+        .with_pinned_asset(PinnedAssetRef::new(
+            "char:hero",
+            Revision::new(1),
+            hash_of("char-hero-v1"),
+        )),
+        node(
+            "shot:hero",
+            proj,
+            ArtifactKind::Shot,
+            "shot-hero-v1",
+            &["char:hero"],
+        ),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn local_input_updated_on_shared_pinned_node_is_rejected() {
+    let proj = project("project-a");
+    let graph = pinned_graph(&proj);
+
+    // Kind SharedAsset + pinned: a local hash change would desync the
+    // node from its exact pinned directory revision.
+    let err = graph
+        .preview_invalidation(
+            &proj,
+            &[InputChange::local_input_updated(
+                "char:hero",
+                hash_of("char-hero-forged"),
+            )],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, InvalidationError::InvalidInput { .. }),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("PinAdvanced"), "{err}");
+
+    // Any node carrying a pin is rejected too, whatever its kind.
+    let graph2 = InvalidationGraph::from_nodes(vec![DependencyNode::new(
+        "bg:pinned-local",
+        proj.clone(),
+        ArtifactKind::LocalInput,
+        hash_of("bg-pinned-v1"),
+    )
+    .with_pinned_asset(PinnedAssetRef::new(
+        "char:hero",
+        Revision::new(1),
+        hash_of("char-hero-v1"),
+    ))])
+    .unwrap();
+    let err = graph2
+        .preview_invalidation(
+            &proj,
+            &[InputChange::local_input_updated(
+                "bg:pinned-local",
+                hash_of("bg-pinned-forged"),
+            )],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, InvalidationError::InvalidInput { .. }),
+        "{err:?}"
+    );
+    assert_eq!(
+        graph2
+            .current_version(&proj, &nid("bg:pinned-local"))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn shared_asset_updated_same_revision_different_hash_rejected_under_advance_all_pins() {
+    let proj = project("project-a");
+    let graph = pinned_graph(&proj);
+
+    // Immutable revision 1 already pinned with a different hash: no
+    // policy, including AdvanceAllPins, may accept conflicting content.
+    for policy in [UnpinPolicy::AdvanceAllPins, UnpinPolicy::RespectPinned] {
+        let err = graph
+            .preview_invalidation(
+                &proj,
+                &[InputChange::SharedAssetUpdated {
+                    asset_id: "char:hero".to_string(),
+                    new_revision: Revision::new(1),
+                    new_content_hash: hash_of("char-hero-conflicting"),
+                    unpin_policy: policy,
+                }],
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, InvalidationError::Conflict { .. }),
+            "{policy:?} {err:?}"
+        );
+    }
+    assert_eq!(graph.current_version(&proj, &nid("char:hero")).unwrap(), 1);
+}
+
+#[test]
+fn stale_preview_after_graph_mutation_is_rejected() {
+    let proj = project("project-a");
+    let mut graph = short_graph(&proj);
+
+    let preview = graph
         .preview_invalidation(
             &proj,
             &[InputChange::local_input_updated(
@@ -683,13 +787,63 @@ fn no_op_edit_and_out_of_order_preview() {
             )],
         )
         .unwrap();
-    preview.affected_in_order.reverse();
+
+    // Mutating the graph after previewing makes the preview stale:
+    // apply re-derives it from its stored changes and fails closed.
+    graph
+        .add_node(node(
+            "visual:extra",
+            &proj,
+            ArtifactKind::Visual,
+            "extra-v1",
+            &[],
+        ))
+        .unwrap();
     let err = graph.apply_rebuilds(&preview).unwrap_err();
     assert!(
-        matches!(err, InvalidationError::DependencyNotRebuilt { .. }),
+        matches!(err, InvalidationError::StalePreview { .. }),
         "{err:?}"
     );
     for id in graph.node_ids(&proj) {
         assert_eq!(graph.current_version(&proj, &id).unwrap(), 1, "{id}");
     }
+}
+
+#[test]
+fn add_dependency_on_node_with_downstream_dependents_is_rejected() {
+    let proj = project("project-a");
+    let mut graph = InvalidationGraph::from_nodes(vec![
+        node("bg:a", &proj, ArtifactKind::LocalInput, "a-v1", &[]),
+        node("bg:b", &proj, ArtifactKind::LocalInput, "b-v1", &[]),
+        node("shot:01", &proj, ArtifactKind::Shot, "s1-v1", &["bg:a"]),
+        node(
+            "composite:final",
+            &proj,
+            ArtifactKind::Composite,
+            "c-v1",
+            &["shot:01"],
+        ),
+    ])
+    .unwrap();
+
+    // bg:a already has downstream dependents (shot:01, and transitively
+    // composite:final): mutating its dependencies would leave their
+    // dependency_versions stale, so insertion is rejected.
+    let err = graph
+        .add_dependency(&proj, &nid("bg:a"), &nid("bg:b"))
+        .unwrap_err();
+    assert!(matches!(err, InvalidationError::Conflict { .. }), "{err:?}");
+    assert!(err.to_string().contains("downstream dependents"), "{err}");
+    let bg_a = graph.get_node(&proj, &nid("bg:a")).unwrap();
+    assert_eq!(bg_a.version, 1);
+    assert!(bg_a.dependencies.is_empty());
+
+    // A leaf with no downstream dependents still accepts a new edge.
+    graph
+        .add_node(node("bg:c", &proj, ArtifactKind::LocalInput, "c-v1", &[]))
+        .unwrap();
+    let updated = graph
+        .add_dependency(&proj, &nid("bg:b"), &nid("bg:c"))
+        .unwrap();
+    assert!(updated.dependencies.contains(&nid("bg:c")));
 }
