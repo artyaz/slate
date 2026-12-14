@@ -15,7 +15,10 @@
 //! - Skills: a diff touching `skills/<name>/...`, or a skill-authoring
 //!   packet (`DevRole::SkillAuthor`), needs a passing evaluation
 //!   artifact for every touched skill root, evaluated at the reviewed
-//!   head. The artifact's `skill_id` must name the package at its
+//!   head. A skill-authoring packet touching no `skills/...` path must
+//!   instead bind its passing evaluation to a `skills/<root>` scope
+//!   declared in `allowed_paths`, failing closed when none is declared.
+//!   The artifact's `skill_id` must name the package at its
 //!   `package_path` (normalized against the `skills/<name>` directory
 //!   or a canonical sub-skill manifest such as
 //!   `skills/writers-room/narrative-pitch/skill.json`), so one
@@ -234,13 +237,17 @@ fn validate_repo_dir_or_file(raw: &str) -> Result<String, String> {
 struct AllowedPattern {
     segments: Vec<String>,
     is_glob: bool,
+    is_directory: bool,
 }
 
-/// Normalize one `allowed_paths` entry for review. Literal entries
-/// behave exactly as in `dev_worktree` (the segments are a prefix
-/// scope); entries containing `*`/`?` are segment globs (`*` matches
-/// one segment, `**` matches any number of segments), accepted here
-/// as a reviewed superset of the dispatcher's literal-only contract.
+/// Normalize one `allowed_paths` entry for review, preserving the
+/// `docs/specs/work-packet.md` path semantics for literal entries: a
+/// trailing `/` names a directory and permits descendants, while any
+/// other literal entry names one exact file and requires exact path
+/// equality. Entries containing `*`/`?` are segment globs (`*`
+/// matches one segment, `**` matches any number of segments),
+/// accepted here as a reviewed superset of the dispatcher's
+/// literal-only contract and matched by the glob rules.
 fn normalize_allowed_pattern(raw: &str) -> Result<AllowedPattern, String> {
     if raw.is_empty() {
         return Err("allowed path must not be empty".to_string());
@@ -264,6 +271,7 @@ fn normalize_allowed_pattern(raw: &str) -> Result<AllowedPattern, String> {
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return Err("allowed path must not carry a drive prefix".to_string());
     }
+    let is_directory = raw.ends_with('/');
     let normalized = raw.trim_end_matches('/');
     if normalized.is_empty() {
         return Err("allowed path must not be empty".to_string());
@@ -282,7 +290,11 @@ fn normalize_allowed_pattern(raw: &str) -> Result<AllowedPattern, String> {
         }
         segments.push(segment.to_string());
     }
-    Ok(AllowedPattern { segments, is_glob })
+    Ok(AllowedPattern {
+        segments,
+        is_glob,
+        is_directory,
+    })
 }
 
 fn wildcard_segment_match(pattern: &[char], text: &[char]) -> bool {
@@ -350,13 +362,20 @@ fn path_matches_allowed(path: &str, patterns: &[AllowedPattern]) -> bool {
     patterns.iter().any(|pattern| {
         if pattern.is_glob {
             glob_matches(&pattern.segments, &path_segments)
-        } else {
+        } else if pattern.is_directory {
+            // Directory entries (trailing `/`) permit descendants
+            // under that directory.
             pattern.segments.len() <= path_segments.len()
                 && pattern
                     .segments
                     .iter()
                     .zip(&path_segments)
                     .all(|(a, b)| a == b)
+        } else {
+            // Exact-file entries require exact path equality; they
+            // must not expand to descendants (e.g. `app/config.toml`
+            // must not match `app/config.toml/extra`).
+            pattern.segments == path_segments
         }
     })
 }
@@ -486,6 +505,75 @@ fn artifact_covers_touched_path(artifact: &SkillEvaluationArtifact, touched_path
     }
     let touched_root = touched_key.split('/').next().unwrap_or("");
     artifact_key == touched_root
+}
+
+/// Allowed `skills/<root>` roots declared by an `allowed_paths` list,
+/// plus whether a generic `skills/` (or `skills/*` / `skills/**`)
+/// scope is declared. A literal root is declared by a directory entry
+/// at the root (`skills/<root>/`) or by any entry naming a path under
+/// the root (`skills/<root>/skill.json`); a bare exact-file entry at
+/// `skills/<root>` declares no root scope. Globbed root names are not
+/// enumerated here and are handled by glob matching in
+/// [`artifact_matches_allowed_skill_scope`].
+fn allowed_skill_scope(patterns: &[AllowedPattern]) -> (BTreeSet<String>, bool) {
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+    let mut generic_skills_scope = false;
+    for pattern in patterns {
+        if pattern.segments.first().map(String::as_str) != Some("skills") {
+            continue;
+        }
+        match pattern.segments.get(1) {
+            None => {
+                if pattern.is_directory {
+                    generic_skills_scope = true;
+                }
+            }
+            Some(second) => {
+                if second == "*" || second == "**" {
+                    generic_skills_scope = true;
+                } else if !second.contains('*')
+                    && !second.contains('?')
+                    && (pattern.is_directory || pattern.segments.len() > 2)
+                {
+                    roots.insert(format!("skills/{second}"));
+                }
+            }
+        }
+    }
+    (roots, generic_skills_scope)
+}
+
+/// Whether an evaluation artifact binds to the `skills/` scope
+/// declared in the packet: its `skills/<root>` (from its bound
+/// `package_path`) is an allowed root, a generic `skills/` scope is
+/// declared, or a glob allowed pattern matches its root or package
+/// path. An artifact for an unrelated skill, or any artifact when the
+/// packet declares no `skills/` scope at all, does not bind.
+fn artifact_matches_allowed_skill_scope(
+    artifact: &SkillEvaluationArtifact,
+    patterns: &[AllowedPattern],
+    allowed_roots: &BTreeSet<String>,
+    generic_skills_scope: bool,
+) -> bool {
+    let Some(root) = artifact.skill_root() else {
+        return false;
+    };
+    if generic_skills_scope || allowed_roots.contains(&root) {
+        return true;
+    }
+    let root_segments: Vec<String> = root.split('/').map(ToString::to_string).collect();
+    let package_segments: Option<Vec<String>> = validate_repo_dir_or_file(&artifact.package_path)
+        .ok()
+        .map(|package| package.split('/').map(ToString::to_string).collect());
+    patterns
+        .iter()
+        .filter(|pattern| pattern.is_glob)
+        .any(|pattern| {
+            glob_matches(&pattern.segments, &root_segments)
+                || package_segments
+                    .as_ref()
+                    .is_some_and(|segments| glob_matches(&pattern.segments, segments))
+        })
 }
 
 /// The implementing worker's identity, session, and exact model route.
@@ -1618,24 +1706,63 @@ pub fn evaluate_review(
         && (!touched_roots.is_empty() || request.packet.role == DevRole::SkillAuthor)
     {
         if touched_roots.is_empty() {
-            let any_passing = request
+            // A SkillAuthor packet that touches no `skills/...` path:
+            // the authored skill can only be verified against the
+            // `skills/<root>` scope declared in `allowed_paths`. An
+            // unrelated passing evaluation must not approve it, and
+            // when the packet declares no `skills/` scope at all the
+            // packet fails closed.
+            let (allowed_roots, generic_skills_scope) = allowed_skill_scope(&prepared.allowed);
+            let declares_no_skills_scope = allowed_roots.is_empty()
+                && !generic_skills_scope
+                && !prepared.allowed.iter().any(|p| p.is_glob);
+            let allowed_scope_phrase = if generic_skills_scope {
+                "a generic skills/ allowed path".to_string()
+            } else if !allowed_roots.is_empty() {
+                format!(
+                    "allowed skill root(s) [{}]",
+                    allowed_roots.iter().cloned().collect::<Vec<_>>().join(", ")
+                )
+            } else if declares_no_skills_scope {
+                "no skills/<root> allowed path".to_string()
+            } else {
+                "a glob allowed path that may bind a skills/<root>".to_string()
+            };
+            let scope_candidates: Vec<&SkillEvaluationArtifact> = request
                 .skill_evaluations
                 .iter()
+                .filter(|a| {
+                    artifact_matches_allowed_skill_scope(
+                        a,
+                        &prepared.allowed,
+                        &allowed_roots,
+                        generic_skills_scope,
+                    )
+                })
+                .collect();
+            let has_passing_candidate = scope_candidates
+                .iter()
                 .any(|a| artifact_is_passing(a, &head_sha));
-            if !any_passing {
+            if !has_passing_candidate {
                 if request.skill_evaluations.is_empty() {
                     directives.push(directive(
                         RevisionCategory::MissingSkillEvaluation,
                         "skills",
-                        "skill-authoring packet was submitted without any skill \
-                         evaluation artifact"
-                            .to_string(),
+                        format!(
+                            "skill-authoring packet was submitted without any skill \
+                             evaluation artifact; it touches no skills/... path and \
+                             declares {allowed_scope_phrase}"
+                        ),
                         format!(
                             "attach a passing skill evaluation artifact evaluated at \
-                             head {head_sha} for the authored skill"
+                             head {head_sha} for the authored skill bound to \
+                             {allowed_scope_phrase} in allowedPaths; declare the \
+                             authored skills/<root>/ scope in allowedPaths if the \
+                             packet declares none"
                         ),
                     ));
-                } else if let Some(first) = request.skill_evaluations.first() {
+                } else if !scope_candidates.is_empty() {
+                    let first = scope_candidates[0];
                     let reasons = artifact_failure_reasons(first, &head_sha);
                     let category = if reasons
                         .iter()
@@ -1649,12 +1776,50 @@ pub fn evaluate_review(
                         category,
                         "skills",
                         format!(
-                            "no artifact is a passing evaluation at head {head_sha}: {}",
+                            "no artifact is a passing evaluation at head {head_sha} \
+                             for the allowed skill scope [{allowed_scope_phrase}]: {}",
                             reasons.join("; ")
                         ),
                         format!(
                             "attach a passing skill evaluation artifact evaluated at \
                              head {head_sha} for the authored skill"
+                        ),
+                    ));
+                } else {
+                    let available: Vec<String> = request
+                        .skill_evaluations
+                        .iter()
+                        .map(|a| a.package_path.clone())
+                        .collect();
+                    let rationale = if declares_no_skills_scope {
+                        format!(
+                            "skill-authoring packet touches no skills/... path and \
+                             declares no skills/<root> allowed path, so the authored \
+                             skill identity cannot be verified against the packet or \
+                             the diff; the supplied evaluation artifact(s) [{}] do \
+                             not bind to any allowed skills/<root> in the packet and \
+                             cannot approve this packet",
+                            available.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "skill-authoring packet touches no skills/... path and \
+                             the supplied evaluation artifact(s) [{}] do not bind to \
+                             {allowed_scope_phrase}; an unrelated skill evaluation \
+                             cannot approve this packet",
+                            available.join(", ")
+                        )
+                    };
+                    directives.push(directive(
+                        RevisionCategory::SkillEvaluationMismatch,
+                        "skills",
+                        rationale,
+                        format!(
+                            "attach the passing evaluation artifact for an allowed \
+                             skills/<root> root in allowedPaths evaluated at head \
+                             {head_sha}, declaring the authored skill's \
+                             skills/<root>/ scope in allowedPaths if the packet \
+                             declares none"
                         ),
                     ));
                 }

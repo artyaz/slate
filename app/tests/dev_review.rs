@@ -153,11 +153,46 @@ fn out_of_scope_change_is_rejected_with_actionable_revision_naming_path() {
 #[test]
 fn sibling_prefix_is_not_inside_allowed_directory() {
     let mut request = clean_request();
-    request.packet = packet_with(&["app/src"], DevRole::Implementation);
+    request.packet = packet_with(&["app/src/"], DevRole::Implementation);
     request.changed_files = vec![ChangedFile::modified("app/src-extra/evil.rs")];
     let outcome = evaluate(&request);
     assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
     assert_eq!(outcome.violating_paths, vec!["app/src-extra/evil.rs"]);
+}
+
+#[test]
+fn exact_file_allowed_path_does_not_match_descendants() {
+    let mut request = clean_request();
+    request.packet = packet_with(&["app/config.toml"], DevRole::Implementation);
+
+    request.changed_files = vec![ChangedFile::modified("app/config.toml")];
+    let outcome = evaluate(&request);
+    assert_eq!(
+        outcome.verdict,
+        ReviewVerdict::ApprovedPendingIntegration,
+        "{:?}",
+        outcome.directives
+    );
+
+    request.changed_files = vec![ChangedFile::modified("app/config.toml/extra")];
+    let outcome = evaluate(&request);
+    assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
+    assert_eq!(outcome.violating_paths, vec!["app/config.toml/extra"]);
+    assert!(has_directive(
+        &outcome,
+        RevisionCategory::OutOfScopePath,
+        "app/config.toml/extra"
+    ));
+
+    // A directory entry (trailing `/`) still permits descendants.
+    request.packet = packet_with(&["app/"], DevRole::Implementation);
+    let outcome = evaluate(&request);
+    assert_eq!(
+        outcome.verdict,
+        ReviewVerdict::ApprovedPendingIntegration,
+        "{:?}",
+        outcome.directives
+    );
 }
 
 #[test]
@@ -292,6 +327,111 @@ fn skill_author_packet_without_evaluation_is_rejected() {
         RevisionCategory::MissingSkillEvaluation,
         "skills/creative-director"
     ));
+}
+
+fn passing_pitch_critic_artifact() -> SkillEvaluationArtifact {
+    SkillEvaluationArtifact::passed(
+        "slate.pitch-critic",
+        "skills/pitch-critic/skill.json",
+        HEAD_SHA,
+        "evidence/skill-eval-pitch-critic",
+        3,
+    )
+}
+
+fn passing_other_skill_artifact() -> SkillEvaluationArtifact {
+    SkillEvaluationArtifact::passed(
+        "slate.other-skill",
+        "skills/other-skill/skill.json",
+        HEAD_SHA,
+        "evidence/skill-eval-other-skill",
+        3,
+    )
+}
+
+#[test]
+fn skill_author_no_skills_path_and_no_skills_scope_fails_closed() {
+    let mut request = clean_request();
+    request.packet = packet_with(&["docs/"], DevRole::SkillAuthor);
+    request.changed_files = vec![ChangedFile::modified("docs/guide.md")];
+    request.patch_summary = "update the skill authoring guide".to_string();
+    request.skill_evaluations = vec![passing_pitch_critic_artifact()];
+    let outcome = evaluate(&request);
+    assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
+    assert!(outcome.touched_skill_roots.is_empty());
+    assert!(outcome.violating_paths.is_empty());
+    assert!(has_directive(
+        &outcome,
+        RevisionCategory::SkillEvaluationMismatch,
+        "skills"
+    ));
+    let directive = outcome
+        .directives
+        .iter()
+        .find(|d| d.category == RevisionCategory::SkillEvaluationMismatch)
+        .expect("mismatch directive names the unbound evaluation");
+    assert!(
+        directive
+            .rationale
+            .contains("declares no skills/<root> allowed path"),
+        "rationale must fail closed on the missing skills scope: {}",
+        directive.rationale
+    );
+    assert!(
+        directive.rationale.contains("cannot be verified"),
+        "rationale must explain the unverifiable authored skill: {}",
+        directive.rationale
+    );
+
+    request.skill_evaluations = Vec::new();
+    let outcome = evaluate(&request);
+    assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
+    assert!(has_directive(
+        &outcome,
+        RevisionCategory::MissingSkillEvaluation,
+        "skills"
+    ));
+}
+
+#[test]
+fn skill_author_no_skills_path_requires_evaluation_for_allowed_root() {
+    let mut request = clean_request();
+    request.packet = packet_with(&["skills/pitch-critic/", "docs/"], DevRole::SkillAuthor);
+    request.changed_files = vec![ChangedFile::modified("docs/guide.md")];
+    request.patch_summary = "update the skill authoring guide".to_string();
+
+    request.skill_evaluations = vec![passing_other_skill_artifact()];
+    let outcome = evaluate(&request);
+    assert_eq!(outcome.verdict, ReviewVerdict::RevisionRequired);
+    assert!(has_directive(
+        &outcome,
+        RevisionCategory::SkillEvaluationMismatch,
+        "skills"
+    ));
+    let directive = outcome
+        .directives
+        .iter()
+        .find(|d| d.category == RevisionCategory::SkillEvaluationMismatch)
+        .expect("mismatch directive names the unbound evaluation");
+    assert!(
+        directive.rationale.contains("do not bind"),
+        "rationale must name the unbound evaluation: {}",
+        directive.rationale
+    );
+    assert!(
+        directive.rationale.contains("skills/pitch-critic"),
+        "rationale must name the allowed skill root: {}",
+        directive.rationale
+    );
+
+    request.skill_evaluations = vec![passing_pitch_critic_artifact()];
+    let outcome = evaluate(&request);
+    assert_eq!(
+        outcome.verdict,
+        ReviewVerdict::ApprovedPendingIntegration,
+        "{:?}",
+        outcome.directives
+    );
 }
 
 #[test]
