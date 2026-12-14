@@ -7,6 +7,7 @@
 #![deny(warnings)]
 
 pub mod policy_guard;
+pub mod recovery;
 pub mod shot_gate;
 pub mod stage_executor;
 
@@ -14,6 +15,7 @@ use slate_domain::*;
 use slate_ports::*;
 
 pub use policy_guard::*;
+pub use recovery::*;
 pub use shot_gate::*;
 pub use stage_executor::*;
 
