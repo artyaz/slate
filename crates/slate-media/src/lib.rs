@@ -5,6 +5,7 @@
 #![deny(warnings)]
 
 pub mod audio_mixer;
+pub mod dialogue_timing;
 pub mod export_verifier;
 pub mod ffmpeg_encoder;
 pub mod process_config;
@@ -22,6 +23,14 @@ pub use audio_mixer::{
     DEFAULT_MAX_RESAMPLED_SAMPLES, DEFAULT_MUSIC_DUCK_DB, DEFAULT_OUTPUT_CHANNELS,
     DEFAULT_RELEASE_MS, DEFAULT_SAMPLE_RATE_HZ, DEFAULT_SFX_DUCK_DB, MAX_RESAMPLED_SECONDS,
     MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ, MIX_STAGE,
+};
+pub use dialogue_timing::{
+    edit_duration_ms_from_frames, fit_dialogue_and_subtitles, frame_to_ms,
+    measured_audio_ms_from_wav, render_srt, render_webvtt, sanitize_caption_text,
+    ApprovedDialoguePlan, BeatTimingSlot, CaptionCue, DialogueAudioCue, DialogueClip,
+    DialogueTimingError, DialogueTimingOutcome, DialogueTimingRequest, LineRewriteRequest,
+    MeasuredDialogueLine, RetimingPolicy, DEFAULT_MAX_SPEEDUP_RATIO,
+    DEFAULT_MIN_GAP_BETWEEN_LINES_MS, MAX_EDIT_SECONDS, MAX_SPEEDUP_RATIO_LIMIT,
 };
 pub use export_verifier::{
     build_decode_args, probe_and_verify_file, verify_probed_export, ExpectedExportSpec,
