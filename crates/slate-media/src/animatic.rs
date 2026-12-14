@@ -33,8 +33,8 @@
 use sha2::{Digest, Sha256};
 use slate_domain::{
     camera_forward_axis, camera_right_axis, evaluate_shot_pose, ArtifactRef, CameraDef,
-    ContentHash, EvaluatedFramePose, EvaluatedNodePose, GeometryDef, PoseEvalError, SceneNode,
-    ScreenDirection, ShotDocument, StageId,
+    ContentHash, EvaluatedFramePose, EvaluatedNodePose, GeometryDef, SceneNode, ScreenDirection,
+    ShotDocument, StageId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -76,7 +76,7 @@ fn artifact_for(seed: &str) -> ArtifactRef {
     ArtifactRef {
         hash: ContentHash::new(sha256_hex(bytes)).expect("sha256 hex is a valid hash"),
         size_bytes: bytes.len() as u64,
-        media_type: "image/png".to_string(),
+        media_type: "application/octet-stream".to_string(),
         producing_stage: StageId::new(ANIMATIC_STAGE.to_string()).expect("non-empty stage"),
     }
 }
@@ -884,14 +884,47 @@ struct CameraProjection {
     clip_end: f64,
 }
 
-fn camera_projection(doc: &ShotDocument) -> Result<CameraProjection, PoseEvalError> {
+fn camera_projection(doc: &ShotDocument) -> Result<CameraProjection, String> {
     let camera: &CameraDef = &doc.camera;
-    let forward = camera_forward_axis(camera)?;
-    let right = camera_right_axis(camera)?;
+    if doc.resolution.width_px == 0 || doc.resolution.height_px == 0 {
+        return Err("resolution dimensions must be non-zero".to_string());
+    }
+    if !camera.location.iter().all(|v| v.is_finite()) {
+        return Err("camera location must be finite".to_string());
+    }
+    if !camera.lens_mm.is_finite() || camera.lens_mm <= 0.0 {
+        return Err(format!(
+            "camera lens_mm must be finite and > 0 (got {})",
+            camera.lens_mm
+        ));
+    }
+    if !camera.sensor_width_mm.is_finite() || camera.sensor_width_mm <= 0.0 {
+        return Err(format!(
+            "camera sensor_width_mm must be finite and > 0 (got {})",
+            camera.sensor_width_mm
+        ));
+    }
+    if !camera.clip_start.is_finite() || camera.clip_start <= 0.0 {
+        return Err(format!(
+            "camera clip_start must be finite and > 0 (got {})",
+            camera.clip_start
+        ));
+    }
+    if !camera.clip_end.is_finite() || camera.clip_end <= camera.clip_start {
+        return Err(format!(
+            "camera clip_end ({}) must be finite and > clip_start ({})",
+            camera.clip_end, camera.clip_start
+        ));
+    }
+    let forward = camera_forward_axis(camera).map_err(|e| e.to_string())?;
+    let right = camera_right_axis(camera).map_err(|e| e.to_string())?;
     let up = cross(right, forward);
     let aspect = doc.resolution.width_px as f64 / doc.resolution.height_px as f64;
     let tan_h = camera.sensor_width_mm / (2.0 * camera.lens_mm);
     let tan_v = tan_h / aspect;
+    if !tan_h.is_finite() || tan_h <= 0.0 || !tan_v.is_finite() || tan_v <= 0.0 {
+        return Err("camera projection half-angles must be finite and > 0".to_string());
+    }
     Ok(CameraProjection {
         location: camera.location,
         forward,

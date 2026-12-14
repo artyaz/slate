@@ -1340,3 +1340,60 @@ fn mixed_fps_shots_are_rejected() {
     let manifest = generate_animatic(&docs, &plan, &config()).unwrap();
     assert_eq!(manifest.fps, 60);
 }
+
+#[test]
+fn zero_lens_and_invalid_camera_parameters_fail_preview_check() {
+    // lens_mm = 0.0 previously produced tan_h = +inf so offscreen subjects
+    // projected to NDC (0, 0) and falsely auto-advanced.
+    let mut docs = cropped_docs();
+    docs[1].camera.lens_mm = 0.0;
+    let diags = check_animatic_preview(&docs, &clean_plan(), &config()).unwrap();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.kind == PreviewCheckKind::PoseEvaluationFailed && d.shot_id == "shot:2"),
+        "zero lens must produce PoseEvaluationFailed on shot:2, got {diags:?}"
+    );
+    let outcome = run_animatic_preview(
+        &docs,
+        &clean_plan(),
+        &config(),
+        &PreviewPolicy::new(0).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(outcome.decision, PreviewDecision::AutoAdvance);
+
+    // Zero sensor width and inverted clip planes must also fail projection.
+    let mut bad_sensor = clean_docs();
+    bad_sensor[0].camera.sensor_width_mm = 0.0;
+    let diags = check_animatic_preview(&bad_sensor, &clean_plan(), &config()).unwrap();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.kind == PreviewCheckKind::PoseEvaluationFailed && d.shot_id == "shot:1"),
+        "{diags:?}"
+    );
+
+    let mut bad_clip = clean_docs();
+    bad_clip[2].camera.clip_end = bad_clip[2].camera.clip_start;
+    let diags = check_animatic_preview(&bad_clip, &clean_plan(), &config()).unwrap();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.kind == PreviewCheckKind::PoseEvaluationFailed && d.shot_id == "shot:3"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn offline_animatic_placeholder_artifacts_use_opaque_media_type() {
+    let manifest = generate_animatic(&clean_docs(), &clean_plan(), &config()).unwrap();
+    assert_eq!(
+        manifest.timing_preview.media_type,
+        "application/octet-stream"
+    );
+    assert!(!manifest.keyframes.is_empty());
+    for kf in &manifest.keyframes {
+        assert_eq!(kf.artifact.media_type, "application/octet-stream");
+    }
+}
