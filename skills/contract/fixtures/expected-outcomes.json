@@ -1,9 +1,9 @@
 {
   "fixtures": [
     {
-      "path": "valid/creative-director.v1.json",
-      "result": "pass",
-      "errorCode": null
+      "path": "invalid/incompatible-contract-version.json",
+      "result": "fail",
+      "errorCode": "CONTRACT_UNSUPPORTED_VERSION"
     },
     {
       "path": "invalid/invalid-schema-fps.json",
@@ -21,9 +21,9 @@
       "errorCode": "CAPABILITY_UNSUPPORTED"
     },
     {
-      "path": "invalid/incompatible-contract-version.json",
-      "result": "fail",
-      "errorCode": "CONTRACT_UNSUPPORTED_VERSION"
+      "path": "valid/creative-director.v1.json",
+      "result": "pass",
+      "errorCode": null
     }
   ]
 }
