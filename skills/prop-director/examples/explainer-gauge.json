@@ -41,7 +41,7 @@
         "{\"propId\":\"bead@3\",\"triggerFrame\":120,\"triggerBeat\":\"Gravity starts the transfer -> bead rolls left-to-right down the chute.\",\"cause\":\"Gravity starts the transfer\",\"start\":120,\"end\":228,\"before\":\"Balanced above the chute.\",\"after\":\"Rolling left-to-right down the chute.\"}",
         "{\"propId\":\"bead@3\",\"triggerFrame\":228,\"triggerBeat\":\"Basin contact -> bead rests at [0.62,-0.56,0].\",\"cause\":\"Basin contact\",\"start\":228,\"end\":229,\"before\":\"Rolling left-to-right down the chute.\",\"after\":\"Resting in the basin.\"}",
         "{\"propId\":\"basin@1\",\"triggerFrame\":228,\"triggerBeat\":\"Bead arrives in basin -> basin changes from empty to holding-bead at frame 228, then holds through frame 359.\",\"cause\":\"Bead arrives in basin\",\"start\":228,\"end\":360,\"before\":\"Empty and stationary.\",\"after\":\"Holding bead; stationary.\"}",
-        "{\"propId\":\"local:gauge@1\",\"triggerFrame\":228,\"triggerBeat\":\"Bead contacts basin at frame 228 -> gauge segment changes from off matte gray to lit amber at frame 240; hold unchanged on [336,360).\",\"cause\":\"Bead contacts basin at frame 228\",\"start\":228,\"end\":241,\"before\":\"Single segment off, matte gray.\",\"after\":\"Single segment lit amber.\"}"
+        "{\"propId\":\"local:gauge@1\",\"triggerFrame\":228,\"triggerBeat\":\"Bead contacts basin at frame 228 -> gauge segment changes from off matte gray to lit amber at frame 240; hold unchanged on [336,360).\",\"cause\":\"Bead contacts basin at frame 228\",\"start\":240,\"end\":360,\"before\":\"Single segment off, matte gray.\",\"after\":\"Single segment lit amber.\"}"
       ],
       "continuityRules": [
         "A prop must not appear before its recorded firstAppearance frame.",

@@ -2,21 +2,103 @@
   "rubricVersion": "1.0.0",
   "package": "slate.prop-director@1.0.0",
   "hardFailChecks": [
-    {"id": "premature-appearance", "condition": "A prop is visible in any timed beat before its recorded firstAppearance frame.", "result": "reject"},
-    {"id": "causeless-motion", "condition": "A prop changes position or state without an explicit recorded cause linked to that change.", "result": "reject"},
-    {"id": "missing-classification", "condition": "Any tracked prop entry in storyCriticalProps or backgroundDetails lacks an explicit classification exactly equal to story-critical or background, respectively.", "result": "reject"},
-    {"id": "canon-conflict", "condition": "A prop description or transition contradicts or reinterprets a pinned canon fact as authoritative.", "result": "reject"},
-    {"id": "canon-mutation", "condition": "A short-local override is represented as a project canon edit, or the direction claims to mutate or publish canon.", "result": "reject"},
-    {"id": "unknown-canon-ref", "condition": "An input canon or canonUsed reference is unresolved, or canonUsed is not a subset of the input canon.", "result": "reject"},
-    {"id": "timeline-range", "condition": "A firstAppearance frame, transition interval, or pacing interval falls outside [0,frameCount), a point event is outside [0,frameCount - 1], pacing has a gap or overlap, or an effect precedes its recorded cause.", "result": "reject"},
-    {"id": "insufficient-causal-timeline", "condition": "A multi-step opening/cause/payoff transition is requested with frameCount < 3, or the opening, contact, and payoff causal milestones cannot be assigned distinct ordered frames in [0,frameCount - 1]. Secondary point events may share frames with one another or with a causal milestone.", "result": "reject"},
-    {"id": "missing-prop-purpose", "condition": "A tracked prop's structured text entry lacks its narrative function, scale, first appearance, placement, ownership, or allowed states.", "result": "reject"},
-    {"id": "duration-over-300s", "condition": "frameCount / fps exceeds 300 seconds.", "result": "reject"}
+    {
+      "id": "premature-appearance",
+      "condition": "A prop is visible in any timed beat before its recorded firstAppearance frame.",
+      "result": "reject"
+    },
+    {
+      "id": "causeless-motion",
+      "condition": "A prop changes position or state without an explicit recorded cause linked to that change.",
+      "result": "reject"
+    },
+    {
+      "id": "missing-classification",
+      "condition": "Any tracked prop entry in storyCriticalProps or backgroundDetails lacks an explicit classification exactly equal to story-critical or background, respectively.",
+      "result": "reject"
+    },
+    {
+      "id": "canon-conflict",
+      "condition": "A prop description or transition contradicts or reinterprets a pinned canon fact as authoritative.",
+      "result": "reject"
+    },
+    {
+      "id": "canon-mutation",
+      "condition": "A short-local override is represented as a project canon edit, or the direction claims to mutate or publish canon.",
+      "result": "reject"
+    },
+    {
+      "id": "unknown-canon-ref",
+      "condition": "An input canon or canonUsed reference is unresolved, or canonUsed is not a subset of the input canon.",
+      "result": "reject"
+    },
+    {
+      "id": "timeline-range",
+      "condition": "A firstAppearance frame, transition interval, or pacing interval falls outside [0,frameCount), a point event is outside [0,frameCount - 1], pacing has a gap or overlap, or an effect precedes its recorded cause.",
+      "result": "reject"
+    },
+    {
+      "id": "insufficient-causal-timeline",
+      "condition": "A multi-step opening/cause/payoff transition is requested with frameCount < 3, or the opening, contact, and payoff causal milestones cannot be assigned distinct ordered frames in [0,frameCount - 1]. Secondary point events may share frames with one another or with a causal milestone.",
+      "result": "reject"
+    },
+    {
+      "id": "missing-prop-purpose",
+      "condition": "A tracked prop's structured text entry lacks its narrative function, scale, first appearance, placement, ownership, or allowed states.",
+      "result": "reject"
+    },
+    {
+      "id": "duration-over-300s",
+      "condition": "output.fps != input.fps, output.frameCount != input.frameCount, or input.frameCount / input.fps exceeds 300 seconds.",
+      "result": "reject"
+    }
   ],
   "scoredQualityDimensions": [
-    {"id": "narrative-purpose", "weight": 0.4, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Props have no identifiable narrative function.", "1": "Roles are generic or interchangeable.", "2": "Most props have a plausible role, with weak links to the story action.", "3": "Each prop's role supports a legible cause, action, or payoff.", "4": "Every prop's specific role strengthens the story or explainer's central idea without distracting detail."}},
-    {"id": "continuity-clarity", "weight": 0.35, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Appearances and state changes cannot be followed.", "1": "Some states are named, but timing or causes are unclear.", "2": "Initial states and most changes are understandable.", "3": "First appearances, placement, ownership, and cause-linked changes are consistently trackable.", "4": "The complete ledger makes every relevant presence and causal transition unambiguous across the cut."}},
-    {"id": "staging-and-scale", "weight": 0.25, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Scale and placement are absent or contradictory.", "1": "Props are named without useful staging.", "2": "Scale and placement are broadly usable but lack specificity.", "3": "Scale and placement support clear composition and readable action.", "4": "Precise, canon-consistent staging makes each prop's role and transition immediately legible."}}
+    {
+      "id": "narrative-purpose",
+      "weight": 0.4,
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
+      "anchors": {
+        "0": "Props have no identifiable narrative function.",
+        "1": "Roles are generic or interchangeable.",
+        "2": "Most props have a plausible role, with weak links to the story action.",
+        "3": "Each prop's role supports a legible cause, action, or payoff.",
+        "4": "Every prop's specific role strengthens the story or explainer's central idea without distracting detail."
+      }
+    },
+    {
+      "id": "continuity-clarity",
+      "weight": 0.35,
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
+      "anchors": {
+        "0": "Appearances and state changes cannot be followed.",
+        "1": "Some states are named, but timing or causes are unclear.",
+        "2": "Initial states and most changes are understandable.",
+        "3": "First appearances, placement, ownership, and cause-linked changes are consistently trackable.",
+        "4": "The complete ledger makes every relevant presence and causal transition unambiguous across the cut."
+      }
+    },
+    {
+      "id": "staging-and-scale",
+      "weight": 0.25,
+      "scale": {
+        "min": 0,
+        "max": 4
+      },
+      "anchors": {
+        "0": "Scale and placement are absent or contradictory.",
+        "1": "Props are named without useful staging.",
+        "2": "Scale and placement are broadly usable but lack specificity.",
+        "3": "Scale and placement support clear composition and readable action.",
+        "4": "Precise, canon-consistent staging makes each prop's role and transition immediately legible."
+      }
+    }
   ],
   "scoringThresholds": {
     "minimumPerDimension": 2,
