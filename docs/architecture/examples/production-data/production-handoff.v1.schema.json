@@ -62,8 +62,8 @@
     },
     "totalFrames": {
       "type": "integer",
-      "minimum": 1,
-      "description": "Total frames in [0, totalFrames). Must be > 0 and <= fps * 300 (checked semantically)."
+      "minimum": 0,
+      "description": "Total frames in [0, totalFrames). The schema sets minimum 0 (integer type only) so that totalFrames 0 passes schema validation and reaches the semantic duration step, which rejects it as DURATION_OUT_OF_RANGE. The semantic step (pipeline step 7) enforces all duration bounds in one check: 0 < totalFrames <= fps * 300."
     },
     "setup": { "$ref": "#/$defs/setup" },
     "pinnedDirectory": { "$ref": "#/$defs/pinnedDirectory" },
@@ -170,7 +170,7 @@
       "type": "string",
       "pattern": "^grant:proj:[a-z0-9][a-z0-9._-]*@[1-9][0-9]*$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
-      "description": "Project-scoped grant reference authorizing reads of one artifact, pinned to a project revision, e.g. grant:proj:last-drop-world@1."
+      "description": "Project-scoped grant reference authorizing reads of one artifact, pinned to a project revision, e.g. grant:proj:last-drop-world@1. This pattern checks shape only: every artifact grantRef MUST additionally be bound to the handoff pinned project scope as grant:<projectId>@<projectRevision> (the top-level projectId and projectRevision), enforced by the mandatory semantic validation step (pipeline step 10) because JSON Schema cannot compare across fields. A cross-project or wrong-revision grantRef (e.g. grant:proj:another-project@7 on proj:last-drop-world@1) is rejected with ARTIFACT_GRANT_PROJECT_MISMATCH."
     },
     "contentHash": {
       "type": "string",
@@ -358,12 +358,24 @@
         },
         "entryState": {
           "type": "object",
-          "description": "Required entry facts at the chunk boundary, keyed by subject reference.",
+          "description": "Required entry facts at the chunk boundary, keyed by subject reference. Keys must be valid pinned subject references (pinnedRef syntax, e.g. bead@3) with no line terminators; values are strings.",
+          "propertyNames": {
+            "allOf": [
+              { "$ref": "#/$defs/pinnedRef" },
+              { "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }
+            ]
+          },
           "additionalProperties": { "type": "string" }
         },
         "exitState": {
           "type": "object",
-          "description": "Ending state returned by the chunk for reconciliation in story order, keyed by subject reference.",
+          "description": "Ending state returned by the chunk for reconciliation in story order, keyed by subject reference. Keys must be valid pinned subject references (pinnedRef syntax, e.g. bead@3) with no line terminators; values are strings.",
+          "propertyNames": {
+            "allOf": [
+              { "$ref": "#/$defs/pinnedRef" },
+              { "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }
+            ]
+          },
           "additionalProperties": { "type": "string" }
         },
         "upstreamRefs": {
@@ -416,7 +428,7 @@
     },
     "artifact": {
       "type": "object",
-      "description": "One immutable artifact: content-addressed bytes described by hash, size, producing stage, a project-scoped grant reference, and upstream pinned revisions.",
+      "description": "One immutable artifact: content-addressed bytes described by hash, size, producing stage, a project-scoped grant reference bound to the handoff pinned projectId and projectRevision (grant:<projectId>@<projectRevision>, pipeline step 10), and upstream pinned revisions.",
       "required": ["artifactId", "contentHash", "sizeBytes", "producingStage", "grantRef", "upstreamRefs"],
       "additionalProperties": false,
       "properties": {

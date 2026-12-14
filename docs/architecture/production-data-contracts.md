@@ -60,10 +60,21 @@ schema, without exception:
   CR, LF, U+2028, or U+2029 anywhere — including a trailing terminator
   smuggled in by a text pipeline — is schema-invalid. IDs are single-line
   tokens; they are never trimmed, escaped, or repaired into validity.
-- **Typed patterns, closed objects.** Each ID has its own anchored
-  pattern, and every object in the schema sets
-  `"additionalProperties": false`. An unknown field is invalid in v1;
-  additive fields arrive only with a new schema version (§7).
+  The same ban applies to `entryState` and `exitState` map keys (see
+  below).
+- **Typed patterns; fixed-shape objects are closed, keyed state maps
+  are not.** Each ID has its own anchored pattern. Every fixed-shape
+  object in the schema sets `"additionalProperties": false`: an unknown
+  field on a fixed-shape object is invalid in v1, and additive fields
+  arrive only with a new schema version (§7). The only exceptions are
+  the keyed state maps `entryState` and `exitState` on timed chunks:
+  they are not fixed-shape objects, so they do not set
+  `"additionalProperties": false`. Instead they allow only validated
+  pinned subject-reference keys via
+  `"propertyNames"` — `pinnedRef` syntax (e.g. `bead@3`) plus
+  `"not": { "pattern": "[\\r\\n\\u2028\\u2029]" }`, so a key containing
+  a line terminator is schema-invalid — and string values via
+  `"additionalProperties": { "type": "string" }`.
 
 An `artifact` object bundles its `artifactId` with a `contentHash` of the
 form `sha256:` plus 64 lowercase hex digits, a positive `sizeBytes`, the
@@ -72,6 +83,20 @@ form `sha256:` plus 64 lowercase hex digits, a positive `sizeBytes`, the
 and pinned `upstreamRefs`. The same hash always denotes the same bytes;
 correcting content produces a new artifact with a new hash, never an
 in-place edit.
+
+**Artifact grants are bound to the pinned project (mandatory semantic
+rule).** The schema pattern on `grantRef` checks shape only; JSON Schema
+cannot compare one field against another. Every artifact's `grantRef`
+MUST therefore also match the handoff's pinned project scope exactly,
+as `grant:<projectId>@<projectRevision>` using the top-level
+`projectId` and `projectRevision` (for example
+`grant:proj:last-drop-world@1` on `proj:last-drop-world` revision 1).
+Validation step 10 (§8) enforces this cross-field equality for every
+artifact. A cross-project grant such as `grant:proj:another-project@7`,
+or a grant for the right project at the wrong revision, is rejected
+with the structured error code `ARTIFACT_GRANT_PROJECT_MISMATCH` —
+never silently accepted, rewritten, or scoped down to the pinned
+project.
 
 ## 3. Chunk boundaries are story boundaries, not model calls
 
@@ -130,7 +155,12 @@ displayed frame is `end - 1`. Every `frameRange` in the schema requires
   schema-invalid; values are never coerced (§7).
 - Duration must satisfy `0 < totalFrames <= fps * 300` — strictly
   positive, at most 300 seconds inclusive. At 24 fps, `[0, 7200)` passes
-  and 7,201 frames fail.
+  and 7,201 frames fail. Both bounds live in the one semantic duration
+  check (step 7, `DURATION_OUT_OF_RANGE`): the schema sets
+  `"minimum": 0` on `totalFrames` (integer type only), so
+  `totalFrames: 0` passes schema validation and reaches step 7, where
+  it is rejected as `DURATION_OUT_OF_RANGE` exactly like an overlong
+  cut — not as a step-3 `SCHEMA_INVALID`.
 - Timed chunks `1..N` must cover `[0, totalFrames)` exactly, with no
   gaps and no overlaps. `[0, 120)` followed by `[120, 360)` is exact
   coverage: frame 120 belongs only to the second range.
@@ -181,10 +211,12 @@ positive integer revision (`pinnedRef`: `name@<revision>`, e.g.
   own `"const": 1` is a backstop, never the dispatch mechanism.
 - **Strict rejection, never silent coercion.** Unknown versions are
   refused outright. Within v1, wrong types (string `fps`), unknown
-  fields (`additionalProperties: false`), unpinned references where a
-  pinned reference is required, and line terminators in IDs are all
-  invalid. No reader may default, coerce, trim, drop, or guess its way
-  from an invalid bundle to a valid one.
+  fields on fixed-shape objects (`additionalProperties: false`; the
+  keyed `entryState`/`exitState` maps are the §2 exception, admitting
+  only `propertyNames`-validated keys), unpinned references where a
+  pinned reference is required, and line terminators in IDs and
+  state-map keys are all invalid. No reader may default, coerce, trim,
+  drop, or guess its way from an invalid bundle to a valid one.
 - **Additive migrations only, via documented migrators.** Schema change
   means a new `schemaVersion` plus a documented, tested migrator
   (`v1 -> v2`, then chained in order). A migrator is a pure, named
@@ -212,14 +244,19 @@ code, so every invalid bundle produces exactly one declared code:
 | 7 | `semantic-duration` | `DURATION_OUT_OF_RANGE` | `0 < totalFrames <= fps * 300` |
 | 8 | `semantic-frame-range` | `FRAME_RANGE_INVALID` | Every `frameRange` has `end > start` |
 | 9 | `semantic-timeline` | `TIMELINE_GAP` / `TIMELINE_OVERLAP` | Timed chunks cover `[0, totalFrames)` exactly |
+| 10 | `semantic-artifact-grant` | `ARTIFACT_GRANT_PROJECT_MISMATCH` | Every artifact `grantRef` equals `grant:<projectId>@<projectRevision>` (§2) |
 
 Two classification rules matter for the fixtures. First, a step-3
 schema failure located on `setup.frameRange` (the always-false property
 or the `not`-required clause) is reported as the specific code
 `TIMED_SETUP`, not the generic `SCHEMA_INVALID`: same stage, precise
-code. Second, steps 4–9 are semantic because JSON Schema cannot express
+code. Second, steps 4–10 are semantic because JSON Schema cannot express
 them (cross-chunk uniqueness, speaker resolution against two sources,
-duration arithmetic over two fields, exact coverage). Each semantic
+duration arithmetic over two fields, exact coverage, artifact grant
+binding to the pinned project). Step 7 owns both duration bounds
+because the schema sets `"minimum": 0` on `totalFrames`, so zero and
+overlong durations alike reach step 7 and emit `DURATION_OUT_OF_RANGE`
+rather than a step-3 `SCHEMA_INVALID`. Each semantic
 step runs only if every earlier step passed, which is why the duplicate
 and dangling-speaker fixtures — both schema-valid — surface their own
 codes instead of a generic schema error.
@@ -230,6 +267,13 @@ must match a `speakerId` in `setup.resolvedSpeakers` **or** in
 rejected with `UNKNOWN_SPEAKER`, never silently dropped or reassigned.
 A silent cut needs no speakers at all: with no lines, both sources may
 be empty, as in the valid fixture.
+
+Artifact grants likewise deserve one precise statement: every
+`artifacts[].grantRef` must equal
+`grant:<projectId>@<projectRevision>` built from the top-level pinned
+`projectId` and `projectRevision`. A grant naming any other project or
+revision is rejected at step 10 with `ARTIFACT_GRANT_PROJECT_MISMATCH`;
+the schema pattern alone never authorizes a cross-project read (§2).
 
 ## 9. Fixtures and expected outcomes
 
@@ -270,9 +314,15 @@ order) over each fixture and comparing pass/fail, stage, and error code
 against `expected-outcomes.json`. The check used for SLA-39 additionally
 probes that a trailing line terminator in `projectId` and a string
 `fps` are both schema-invalid, proving the terminator ban and the
-no-coercion rule bite. Schema validation of a bundle is the receiving
-stage's job at handoff time; the commands above prove the artifacts
-themselves are well-formed and behave as declared.
+no-coercion rule bite; that a cross-project `grantRef`
+(`grant:proj:another-project@7`) passes the schema pattern but is
+rejected semantically with `ARTIFACT_GRANT_PROJECT_MISMATCH`; that a
+line terminator in an `entryState` key (`bead@3` followed by LF) is
+schema-invalid via `propertyNames`; and that both `totalFrames: 0` and
+`totalFrames: 7201` at 24 fps pass the schema and emit
+`DURATION_OUT_OF_RANGE` at step 7. Schema validation of a bundle is
+the receiving stage's job at handoff time; the commands above prove
+the artifacts themselves are well-formed and behave as declared.
 
 ## 11. Non-goals
 

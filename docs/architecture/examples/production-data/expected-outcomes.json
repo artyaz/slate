@@ -1,5 +1,5 @@
 {
-  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage. Each case pins the exact stage and structured error code that order must produce.",
+  "$comment": "SLA-39 expected validation outcomes for the production handoff fixtures. The documented validation order is: (1) JSON parse, (2) schemaVersion dispatch, (3) JSON Schema validation against production-handoff.v1.schema.json, (4) semantic checks in the order duplicate beat IDs, unknown speakers, run ID agreement, duration, frame ranges, timeline coverage, artifact grant project binding. Each case pins the exact stage and structured error code that order must produce.",
   "documentVersion": 1,
   "schema": "production-handoff.v1.schema.json",
   "validationOrder": [
@@ -19,7 +19,7 @@
       "step": 3,
       "stage": "schema",
       "errorCode": "SCHEMA_INVALID",
-      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields, closed objects, and the Chunk 0 frameRange ban. A schema failure located on setup frameRange is reported with the specific code TIMED_SETUP (step 3, same stage)."
+      "rule": "The bundle must validate against production-handoff.v1.schema.json: required fields, typed ID patterns, line-terminator bans on ID and ref fields and on entryState/exitState keys (propertyNames: pinned subject-reference syntax plus the line-terminator not-pattern), closed fixed-shape objects (additionalProperties: false; entryState/exitState are keyed maps allowing only propertyNames-validated keys with string values), and the Chunk 0 frameRange ban. totalFrames carries only minimum 0 here so 0 reaches step 7. A schema failure located on setup frameRange is reported with the specific code TIMED_SETUP (step 3, same stage)."
     },
     {
       "step": 4,
@@ -43,7 +43,7 @@
       "step": 7,
       "stage": "semantic-duration",
       "errorCode": "DURATION_OUT_OF_RANGE",
-      "rule": "Duration must satisfy 0 < totalFrames <= fps * 300 with positive integer fps."
+      "rule": "Duration must satisfy 0 < totalFrames <= fps * 300 with positive integer fps. The schema sets minimum 0 on totalFrames, so totalFrames 0 reaches this step and emits DURATION_OUT_OF_RANGE like an overlong cut (e.g. 7201 at 24 fps), not SCHEMA_INVALID."
     },
     {
       "step": 8,
@@ -56,6 +56,12 @@
       "stage": "semantic-timeline",
       "errorCode": "TIMELINE_GAP / TIMELINE_OVERLAP",
       "rule": "Timed chunks sorted by start must cover [0, totalFrames) exactly: a start below the cursor is TIMELINE_OVERLAP, a start above the cursor (or coverage ending short of totalFrames) is TIMELINE_GAP."
+    },
+    {
+      "step": 10,
+      "stage": "semantic-artifact-grant",
+      "errorCode": "ARTIFACT_GRANT_PROJECT_MISMATCH",
+      "rule": "Every artifact grantRef must equal grant:<projectId>@<projectRevision> from the top-level pinned projectId and projectRevision. The grantRef schema pattern checks shape only; a cross-project grant such as grant:proj:another-project@7, or a wrong-revision grant, is rejected here."
     }
   ],
   "cases": [
