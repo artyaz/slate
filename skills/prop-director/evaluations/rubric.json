@@ -9,7 +9,7 @@
     {"id": "canon-mutation", "condition": "A short-local override is represented as a project canon edit, or the direction claims to mutate or publish canon.", "result": "reject"},
     {"id": "unknown-canon-ref", "condition": "An input canon or canonUsed reference is unresolved, or canonUsed is not a subset of the input canon.", "result": "reject"},
     {"id": "timeline-range", "condition": "A firstAppearance frame, transition interval, or pacing interval falls outside [0,frameCount), a point event is outside [0,frameCount - 1], pacing has a gap or overlap, or an effect precedes its recorded cause.", "result": "reject"},
-    {"id": "insufficient-causal-timeline", "condition": "A multi-step opening/cause/payoff transition is requested with frameCount < 3, or scaled point events cannot be assigned distinct ordered frames in [0,frameCount - 1].", "result": "reject"},
+    {"id": "insufficient-causal-timeline", "condition": "A multi-step opening/cause/payoff transition is requested with frameCount < 3, or the opening, contact, and payoff causal milestones cannot be assigned distinct ordered frames in [0,frameCount - 1]. Secondary point events may share frames with one another or with a causal milestone.", "result": "reject"},
     {"id": "missing-prop-purpose", "condition": "A tracked prop's structured text entry lacks its narrative function, scale, first appearance, placement, ownership, or allowed states.", "result": "reject"},
     {"id": "duration-over-300s", "condition": "frameCount / fps exceeds 300 seconds.", "result": "reject"}
   ],
