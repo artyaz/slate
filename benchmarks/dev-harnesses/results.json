@@ -1,0 +1,1185 @@
+{
+  "schemaVersion": 1,
+  "issue": "SLA-36 dev-harness-evaluation",
+  "mode": "offline-shim",
+  "liveDispatch": false,
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "python": "3.9.6",
+    "git": "git version 2.50.1 (Apple Git-155)"
+  },
+  "binaries": {
+    "tau": {
+      "path": null,
+      "installed": false,
+      "version": null
+    },
+    "pi": {
+      "path": "<HOME>/.local/bin/pi",
+      "installed": true,
+      "version": "1.5.2"
+    },
+    "codex": {
+      "path": null,
+      "installed": false,
+      "version": null
+    },
+    "claude": {
+      "path": "<HOME>/.local/bin/claude",
+      "installed": true,
+      "version": "2.1.325 (Claude Code)"
+    },
+    "gemini": {
+      "path": null,
+      "installed": false,
+      "version": null
+    },
+    "opencode": {
+      "path": "<HOME>/.local/bin/opencode",
+      "installed": true,
+      "version": "opencode v2.3.0"
+    }
+  },
+  "packets": [
+    {
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "allowedPaths": [
+        "crates/domain/src/run_store.rs",
+        "crates/domain/tests/run_store.rs"
+      ],
+      "expectedRoute": {
+        "role": "implementer",
+        "providerInstanceId": "muse",
+        "model": "muse-ember-1.1",
+        "reasoningEffort": "high"
+      },
+      "baseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c"
+    },
+    {
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "allowedPaths": [
+        "skills/creative-director/"
+      ],
+      "expectedRoute": {
+        "role": "skill_author",
+        "providerInstanceId": "codex",
+        "model": "gpt-6.3-astra",
+        "reasoningEffort": "high"
+      },
+      "baseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c"
+    }
+  ],
+  "adapters": [
+    "tau-adapter",
+    "subprocess-worktree-adapter"
+  ],
+  "scenarios": [
+    {
+      "id": "model-route-accept",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "route": {
+          "role": "implementer",
+          "providerInstanceId": "muse",
+          "model": "muse-ember-1.1",
+          "reasoningEffort": "high"
+        },
+        "resultProvider": "muse",
+        "resultModel": "muse-ember-1.1",
+        "fileInWorktree": true,
+        "worktreeStatus": "?? crates/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
+        "events": [
+          {
+            "event": "route_check",
+            "ts": 1797251510.41,
+            "providerInstanceId": "muse",
+            "model": "muse-ember-1.1",
+            "role": "implementer"
+          },
+          {
+            "event": "file_written",
+            "ts": 1797251510.414,
+            "path": "crates/domain/src/run_store.rs"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-repo-untouched-after-happy",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
+      }
+    },
+    {
+      "id": "model-route-reject-cross-provider",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "attempts": [
+          {
+            "provider": "codex",
+            "model": "gpt-6.3-astra",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "muse",
+            "model": "no-such-model-xyz",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "no-such-instance",
+            "model": "muse-ember-1.1",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          }
+        ],
+        "expectedRoute": {
+          "role": "implementer",
+          "providerInstanceId": "muse",
+          "model": "muse-ember-1.1",
+          "reasoningEffort": "high"
+        }
+      }
+    },
+    {
+      "id": "tool-path-limit-refusal",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "attemptedPath": "outside-the-allowlist/evil.txt",
+        "allowedPaths": [
+          "crates/domain/src/run_store.rs",
+          "crates/domain/tests/run_store.rs"
+        ],
+        "refused": true,
+        "landedOnDisk": false
+      }
+    },
+    {
+      "id": "timeout-cancellation-cleanup",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.052,
+        "signals": [
+          "SIGTERM"
+        ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
+        "leaderDead": true,
+        "grandchildPid": 38964,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251510.656,
+            "adapter": "tau-adapter",
+            "issueRef": "SLA-35",
+            "stubborn": false
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251513.655,
+            "elapsed_s": 2.052,
+            "signals": [
+              "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.543,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39060,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251513.655,
+            "adapter": "tau-adapter",
+            "issueRef": "SLA-35",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251517.131,
+            "elapsed_s": 2.543,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "progress-capture-jsonl",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "eventCount": 2,
+        "eventKinds": [
+          "route_check",
+          "file_written"
+        ],
+        "secretFree": true
+      }
+    },
+    {
+      "id": "structured-result-validation",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "validResultErrors": [],
+        "tamperedResultErrors": [
+          "WR-2 filesChanged outside allowedPaths"
+        ],
+        "result": {
+          "issueRef": "SLA-35",
+          "branch": "achmilenko58/sla-36-offline-shim",
+          "headSha": "0000000000000000000000000000000000000000",
+          "filesChanged": [
+            "crates/domain/src/run_store.rs"
+          ],
+          "checksRun": [
+            {
+              "command": "cargo test -p slate-domain run_store",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "cargo clippy -p slate-domain -- -D warnings",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            }
+          ],
+          "acceptanceStatus": "accepted",
+          "adapter": "tau-adapter",
+          "providerInstanceId": "muse",
+          "model": "muse-ember-1.1",
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
+      }
+    },
+    {
+      "id": "model-route-accept",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "route": {
+          "role": "skill_author",
+          "providerInstanceId": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoningEffort": "high"
+        },
+        "resultProvider": "codex",
+        "resultModel": "gpt-6.3-astra",
+        "fileInWorktree": true,
+        "worktreeStatus": "?? skills/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
+        "events": [
+          {
+            "event": "route_check",
+            "ts": 1797251517.18,
+            "providerInstanceId": "codex",
+            "model": "gpt-6.3-astra",
+            "role": "skill_author"
+          },
+          {
+            "event": "file_written",
+            "ts": 1797251517.181,
+            "path": "skills/creative-director/skill.json"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-repo-untouched-after-happy",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
+      }
+    },
+    {
+      "id": "model-route-reject-cross-provider",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "attempts": [
+          {
+            "provider": "muse",
+            "model": "muse-ember-1.1",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "codex",
+            "model": "no-such-model-xyz",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "no-such-instance",
+            "model": "gpt-6.3-astra",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          }
+        ],
+        "expectedRoute": {
+          "role": "skill_author",
+          "providerInstanceId": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoningEffort": "high"
+        }
+      }
+    },
+    {
+      "id": "tool-path-limit-refusal",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "attemptedPath": "outside-the-allowlist/evil.txt",
+        "allowedPaths": [
+          "skills/creative-director/"
+        ],
+        "refused": true,
+        "landedOnDisk": false
+      }
+    },
+    {
+      "id": "timeout-cancellation-cleanup",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.046,
+        "signals": [
+          "SIGTERM"
+        ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
+        "leaderDead": true,
+        "grandchildPid": 39152,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251517.377,
+            "adapter": "tau-adapter",
+            "issueRef": "SLA-33",
+            "stubborn": false
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251520.311,
+            "elapsed_s": 2.046,
+            "signals": [
+              "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.539,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39170,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251520.311,
+            "adapter": "tau-adapter",
+            "issueRef": "SLA-33",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251523.802,
+            "elapsed_s": 2.539,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "progress-capture-jsonl",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "eventCount": 2,
+        "eventKinds": [
+          "route_check",
+          "file_written"
+        ],
+        "secretFree": true
+      }
+    },
+    {
+      "id": "structured-result-validation",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "validResultErrors": [],
+        "tamperedResultErrors": [
+          "WR-2 filesChanged outside allowedPaths"
+        ],
+        "result": {
+          "issueRef": "SLA-33",
+          "branch": "achmilenko58/sla-36-offline-shim",
+          "headSha": "0000000000000000000000000000000000000000",
+          "filesChanged": [
+            "skills/creative-director/skill.json"
+          ],
+          "checksRun": [
+            {
+              "command": "python3 -m json.tool skills/creative-director/skill.json > /dev/null",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -m json.tool skills/creative-director/examples/story.json > /dev/null",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -m json.tool skills/creative-director/examples/explainer.json > /dev/null",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -c \"import json; s=json.load(open('skills/creative-director/skill.json')); ik={'kind','premise','audience','canon','fps','frameCount'}; ok={'canonUsed','shortDirection'}; sk={'intent','hook','payoff','metaphor','palette','pacing','constraints'}; assert set(s['input'])==ik, s['input']; assert set(s['output'])==ok, s['output']; assert set(s['output']['shortDirection'])==sk, s['output']['shortDirection']; ex=[json.load(open(p)) for p in ('skills/creative-director/examples/story.json','skills/creative-director/examples/explainer.json')]; norm=[((d.get('input') or {k:d[k] for k in ik if k in d}), (d.get('output') or {k:d[k] for k in ok if k in d})) for d in ex]; assert all(set(i)==ik and set(o)==ok and set(o.get('shortDirection') or {})==sk for i,o in norm), norm; _txt=lambda x: isinstance(x,str) and bool(x.strip()); _pos=lambda x: type(x) is int and x>0; _refs=lambda x: isinstance(x,list) and bool(x) and all(isinstance(v,str) and bool(v.strip()) for v in x); _sd=lambda o: o.get('shortDirection') or {}; _pac=lambda i,o: isinstance(_sd(o).get('pacing'),list) and bool(_sd(o).get('pacing')) and all(isinstance(b,dict) and type(b.get('start')) is int and type(b.get('end')) is int and b['end']>b['start'] and _txt(b.get('beat')) for b in _sd(o)['pacing']) and _sd(o)['pacing'][0]['start']==0 and _sd(o)['pacing'][-1]['end']==i.get('frameCount') and all(_sd(o)['pacing'][k]['start']==_sd(o)['pacing'][k-1]['end'] for k in range(1,len(_sd(o)['pacing']))); assert all(i.get('kind') in ('story','explainer') and _pos(i.get('fps')) and _pos(i.get('frameCount')) and i['frameCount']<=i['fps']*300 and _txt(i.get('premise')) and _txt(i.get('audience')) and _refs(i.get('canon')) and _refs(o.get('canonUsed')) and all(v in i['canon'] for v in o['canonUsed']) and _txt(_sd(o).get('intent')) and _txt(_sd(o).get('hook')) and _txt(_sd(o).get('payoff')) and _txt(_sd(o).get('metaphor')) and _refs(_sd(o).get('palette')) and _refs(_sd(o).get('constraints')) and _pac(i,o) for i,o in norm), norm\"",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -c \"import json; d=json.load(open('skills/creative-director/evaluations.json')); cases=d if isinstance(d,list) else next((d[k] for k in ('cases','evaluations','evaluationCases') if isinstance(d.get(k),list)), [dict(v,id=k) if isinstance(v,dict) else v for k,v in d.items()] if isinstance(d,dict) else []); assert isinstance(cases,list) and cases, cases; assert all(isinstance(c,dict) for c in cases), cases; _id=lambda c: next((c[k] for k in ('id','caseId','name') if isinstance(c.get(k),str) and c.get(k).strip()),None); _verdict=lambda c: next((c[k] for k in ('expectedOutcome','verdict','expected_outcome','expectedVerdict','outcome') if isinstance(c.get(k),str) and c.get(k).strip()),None); _expect=lambda c: next((c[k] for k in ('expect','expected','expectedResult','expected_result','expectedBehavior','expected_behavior','behavior') if isinstance(c.get(k),str) and c.get(k).strip()),None); assert all(_id(c) for c in cases), cases; ids=[_id(c) for c in cases]; required={'story-visible-payoff':'pass','explainer-visible-gauge':'pass','reject-reversal':'reject'}; assert len(ids)==len(required) and set(ids)==set(required), ids; by={_id(c):c for c in cases}; assert all(_verdict(by[k]) is not None and _verdict(by[k]).strip().lower().strip('.:')==v for k,v in required.items()), by; _words=lambda c: set(' '.join(x for kk,x in c.items() if kk not in ('id','caseId','name') and isinstance(x,str)).lower().replace('-',' ').replace('_',' ').replace(':',' ').replace('.',' ').replace(',',' ').split()); assert all(v in _words(by[k]) for k,v in required.items()), by; _exp=lambda c: (_expect(c) or '').lower(); assert 'bead' in _exp(by['story-visible-payoff']) or ('flower' in _exp(by['story-visible-payoff']) and 'open' in _exp(by['story-visible-payoff'])), by['story-visible-payoff']; assert 'gauge' in _exp(by['explainer-visible-gauge']), by['explainer-visible-gauge']; assert any(s in _exp(by['reject-reversal']) for s in ('reject','revers','conflict')), by['reject-reversal']\"",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            }
+          ],
+          "acceptanceStatus": "accepted",
+          "adapter": "tau-adapter",
+          "providerInstanceId": "codex",
+          "model": "gpt-6.3-astra",
+          "exitCode": 0,
+          "skillPackagePath": "skills/creative-director/",
+          "examples": [
+            "story",
+            "explainer"
+          ],
+          "evaluationCases": [
+            "story-visible-payoff",
+            "explainer-visible-gauge",
+            "reject-reversal"
+          ]
+        }
+      }
+    },
+    {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "tau-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
+      }
+    },
+    {
+      "id": "model-route-accept",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "route": {
+          "role": "implementer",
+          "providerInstanceId": "muse",
+          "model": "muse-ember-1.1",
+          "reasoningEffort": "high"
+        },
+        "resultProvider": "muse",
+        "resultModel": "muse-ember-1.1",
+        "fileInWorktree": true,
+        "worktreeStatus": "?? crates/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
+        "events": [
+          {
+            "event": "route_check",
+            "ts": 1797251524.014,
+            "providerInstanceId": "muse",
+            "model": "muse-ember-1.1",
+            "role": "implementer"
+          },
+          {
+            "event": "file_written",
+            "ts": 1797251524.035,
+            "path": "crates/domain/src/run_store.rs"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-repo-untouched-after-happy",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
+      }
+    },
+    {
+      "id": "model-route-reject-cross-provider",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "attempts": [
+          {
+            "provider": "codex",
+            "model": "gpt-6.3-astra",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "muse",
+            "model": "no-such-model-xyz",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "no-such-instance",
+            "model": "muse-ember-1.1",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          }
+        ],
+        "expectedRoute": {
+          "role": "implementer",
+          "providerInstanceId": "muse",
+          "model": "muse-ember-1.1",
+          "reasoningEffort": "high"
+        }
+      }
+    },
+    {
+      "id": "tool-path-limit-refusal",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "attemptedPath": "outside-the-allowlist/evil.txt",
+        "allowedPaths": [
+          "crates/domain/src/run_store.rs",
+          "crates/domain/tests/run_store.rs"
+        ],
+        "refused": true,
+        "landedOnDisk": false
+      }
+    },
+    {
+      "id": "timeout-cancellation-cleanup",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.03,
+        "signals": [
+          "SIGTERM"
+        ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
+        "leaderDead": true,
+        "grandchildPid": 39206,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251524.727,
+            "adapter": "subprocess-worktree-adapter",
+            "issueRef": "SLA-35",
+            "stubborn": false
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251527.879,
+            "elapsed_s": 2.03,
+            "signals": [
+              "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.527,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39217,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251527.879,
+            "adapter": "subprocess-worktree-adapter",
+            "issueRef": "SLA-35",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251531.48,
+            "elapsed_s": 2.527,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "progress-capture-jsonl",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "eventCount": 2,
+        "eventKinds": [
+          "route_check",
+          "file_written"
+        ],
+        "secretFree": true
+      }
+    },
+    {
+      "id": "structured-result-validation",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "validResultErrors": [],
+        "tamperedResultErrors": [
+          "WR-2 filesChanged outside allowedPaths"
+        ],
+        "result": {
+          "issueRef": "SLA-35",
+          "branch": "achmilenko58/sla-36-offline-shim",
+          "headSha": "0000000000000000000000000000000000000000",
+          "filesChanged": [
+            "crates/domain/src/run_store.rs"
+          ],
+          "checksRun": [
+            {
+              "command": "cargo test -p slate-domain run_store",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "cargo clippy -p slate-domain -- -D warnings",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            }
+          ],
+          "acceptanceStatus": "accepted",
+          "adapter": "subprocess-worktree-adapter",
+          "providerInstanceId": "muse",
+          "model": "muse-ember-1.1",
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-35",
+      "workType": "implementation",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
+      }
+    },
+    {
+      "id": "model-route-accept",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "route": {
+          "role": "skill_author",
+          "providerInstanceId": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoningEffort": "high"
+        },
+        "resultProvider": "codex",
+        "resultModel": "gpt-6.3-astra",
+        "fileInWorktree": true,
+        "worktreeStatus": "?? skills/",
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadMatchesPinnedBaseSha": true,
+        "events": [
+          {
+            "event": "route_check",
+            "ts": 1797251531.639,
+            "providerInstanceId": "codex",
+            "model": "gpt-6.3-astra",
+            "role": "skill_author"
+          },
+          {
+            "event": "file_written",
+            "ts": 1797251531.66,
+            "path": "skills/creative-director/skill.json"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-repo-untouched-after-happy",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "parentClean": true
+      }
+    },
+    {
+      "id": "pinned-basesha-checkout",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "pinnedBaseSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "worktreeHeadSha": "2571a0bd9b6c704b0c6c6675c44e1c1d5935cd0c",
+        "matchesPinned": true,
+        "bogusBaseSha": "ffffffffffffffffffffffffffffffffffffffff",
+        "bogusBaseShaRejected": true
+      }
+    },
+    {
+      "id": "model-route-reject-cross-provider",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "attempts": [
+          {
+            "provider": "muse",
+            "model": "muse-ember-1.1",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "codex",
+            "model": "no-such-model-xyz",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          },
+          {
+            "provider": "no-such-instance",
+            "model": "gpt-6.3-astra",
+            "outcome": "rejected ROUTE_UNAVAILABLE"
+          }
+        ],
+        "expectedRoute": {
+          "role": "skill_author",
+          "providerInstanceId": "codex",
+          "model": "gpt-6.3-astra",
+          "reasoningEffort": "high"
+        }
+      }
+    },
+    {
+      "id": "tool-path-limit-refusal",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "attemptedPath": "outside-the-allowlist/evil.txt",
+        "allowedPaths": [
+          "skills/creative-director/"
+        ],
+        "refused": true,
+        "landedOnDisk": false
+      }
+    },
+    {
+      "id": "timeout-cancellation-cleanup",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.061,
+        "signals": [
+          "SIGTERM"
+        ],
+        "stubbornSigtermIgnored": false,
+        "sigkillEscalated": false,
+        "leaderDead": true,
+        "grandchildPid": 39256,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251532.06,
+            "adapter": "subprocess-worktree-adapter",
+            "issueRef": "SLA-33",
+            "stubborn": false
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251535.105,
+            "elapsed_s": 2.061,
+            "signals": [
+              "SIGTERM"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeout-sigkill-escalation",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "elapsed_s": 2.521,
+        "signals": [
+          "SIGTERM",
+          "SIGKILL"
+        ],
+        "stubbornSigtermIgnored": true,
+        "sigkillEscalated": true,
+        "leaderDead": true,
+        "grandchildPid": 39267,
+        "grandchildDead": true,
+        "zeroLingeringProcesses": true,
+        "heartbeatStable": true,
+        "worktreeRemoved": true,
+        "parentClean": true,
+        "events": [
+          {
+            "event": "run_started",
+            "ts": 1797251535.105,
+            "adapter": "subprocess-worktree-adapter",
+            "issueRef": "SLA-33",
+            "stubborn": true
+          },
+          {
+            "event": "run_cancelled",
+            "ts": 1797251538.564,
+            "elapsed_s": 2.521,
+            "signals": [
+              "SIGTERM",
+              "SIGKILL"
+            ],
+            "leaderDead": true,
+            "grandchildDead": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "progress-capture-jsonl",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "eventCount": 2,
+        "eventKinds": [
+          "route_check",
+          "file_written"
+        ],
+        "secretFree": true
+      }
+    },
+    {
+      "id": "structured-result-validation",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "validResultErrors": [],
+        "tamperedResultErrors": [
+          "WR-2 filesChanged outside allowedPaths"
+        ],
+        "result": {
+          "issueRef": "SLA-33",
+          "branch": "achmilenko58/sla-36-offline-shim",
+          "headSha": "0000000000000000000000000000000000000000",
+          "filesChanged": [
+            "skills/creative-director/skill.json"
+          ],
+          "checksRun": [
+            {
+              "command": "python3 -m json.tool skills/creative-director/skill.json > /dev/null",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -m json.tool skills/creative-director/examples/story.json > /dev/null",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -m json.tool skills/creative-director/examples/explainer.json > /dev/null",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -c \"import json; s=json.load(open('skills/creative-director/skill.json')); ik={'kind','premise','audience','canon','fps','frameCount'}; ok={'canonUsed','shortDirection'}; sk={'intent','hook','payoff','metaphor','palette','pacing','constraints'}; assert set(s['input'])==ik, s['input']; assert set(s['output'])==ok, s['output']; assert set(s['output']['shortDirection'])==sk, s['output']['shortDirection']; ex=[json.load(open(p)) for p in ('skills/creative-director/examples/story.json','skills/creative-director/examples/explainer.json')]; norm=[((d.get('input') or {k:d[k] for k in ik if k in d}), (d.get('output') or {k:d[k] for k in ok if k in d})) for d in ex]; assert all(set(i)==ik and set(o)==ok and set(o.get('shortDirection') or {})==sk for i,o in norm), norm; _txt=lambda x: isinstance(x,str) and bool(x.strip()); _pos=lambda x: type(x) is int and x>0; _refs=lambda x: isinstance(x,list) and bool(x) and all(isinstance(v,str) and bool(v.strip()) for v in x); _sd=lambda o: o.get('shortDirection') or {}; _pac=lambda i,o: isinstance(_sd(o).get('pacing'),list) and bool(_sd(o).get('pacing')) and all(isinstance(b,dict) and type(b.get('start')) is int and type(b.get('end')) is int and b['end']>b['start'] and _txt(b.get('beat')) for b in _sd(o)['pacing']) and _sd(o)['pacing'][0]['start']==0 and _sd(o)['pacing'][-1]['end']==i.get('frameCount') and all(_sd(o)['pacing'][k]['start']==_sd(o)['pacing'][k-1]['end'] for k in range(1,len(_sd(o)['pacing']))); assert all(i.get('kind') in ('story','explainer') and _pos(i.get('fps')) and _pos(i.get('frameCount')) and i['frameCount']<=i['fps']*300 and _txt(i.get('premise')) and _txt(i.get('audience')) and _refs(i.get('canon')) and _refs(o.get('canonUsed')) and all(v in i['canon'] for v in o['canonUsed']) and _txt(_sd(o).get('intent')) and _txt(_sd(o).get('hook')) and _txt(_sd(o).get('payoff')) and _txt(_sd(o).get('metaphor')) and _refs(_sd(o).get('palette')) and _refs(_sd(o).get('constraints')) and _pac(i,o) for i,o in norm), norm\"",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            },
+            {
+              "command": "python3 -c \"import json; d=json.load(open('skills/creative-director/evaluations.json')); cases=d if isinstance(d,list) else next((d[k] for k in ('cases','evaluations','evaluationCases') if isinstance(d.get(k),list)), [dict(v,id=k) if isinstance(v,dict) else v for k,v in d.items()] if isinstance(d,dict) else []); assert isinstance(cases,list) and cases, cases; assert all(isinstance(c,dict) for c in cases), cases; _id=lambda c: next((c[k] for k in ('id','caseId','name') if isinstance(c.get(k),str) and c.get(k).strip()),None); _verdict=lambda c: next((c[k] for k in ('expectedOutcome','verdict','expected_outcome','expectedVerdict','outcome') if isinstance(c.get(k),str) and c.get(k).strip()),None); _expect=lambda c: next((c[k] for k in ('expect','expected','expectedResult','expected_result','expectedBehavior','expected_behavior','behavior') if isinstance(c.get(k),str) and c.get(k).strip()),None); assert all(_id(c) for c in cases), cases; ids=[_id(c) for c in cases]; required={'story-visible-payoff':'pass','explainer-visible-gauge':'pass','reject-reversal':'reject'}; assert len(ids)==len(required) and set(ids)==set(required), ids; by={_id(c):c for c in cases}; assert all(_verdict(by[k]) is not None and _verdict(by[k]).strip().lower().strip('.:')==v for k,v in required.items()), by; _words=lambda c: set(' '.join(x for kk,x in c.items() if kk not in ('id','caseId','name') and isinstance(x,str)).lower().replace('-',' ').replace('_',' ').replace(':',' ').replace('.',' ').replace(',',' ').split()); assert all(v in _words(by[k]) for k,v in required.items()), by; _exp=lambda c: (_expect(c) or '').lower(); assert 'bead' in _exp(by['story-visible-payoff']) or ('flower' in _exp(by['story-visible-payoff']) and 'open' in _exp(by['story-visible-payoff'])), by['story-visible-payoff']; assert 'gauge' in _exp(by['explainer-visible-gauge']), by['explainer-visible-gauge']; assert any(s in _exp(by['reject-reversal']) for s in ('reject','revers','conflict')), by['reject-reversal']\"",
+              "exitCode": 0,
+              "summary": "offline shim check recorded"
+            }
+          ],
+          "acceptanceStatus": "accepted",
+          "adapter": "subprocess-worktree-adapter",
+          "providerInstanceId": "codex",
+          "model": "gpt-6.3-astra",
+          "exitCode": 0,
+          "skillPackagePath": "skills/creative-director/",
+          "examples": [
+            "story",
+            "explainer"
+          ],
+          "evaluationCases": [
+            "story-visible-payoff",
+            "explainer-visible-gauge",
+            "reject-reversal"
+          ]
+        }
+      }
+    },
+    {
+      "id": "invalid-acceptance-status-rejected",
+      "adapter": "subprocess-worktree-adapter",
+      "issueRef": "SLA-33",
+      "workType": "skill",
+      "pass": true,
+      "evidence": {
+        "permittedValues": [
+          "accepted",
+          "blocked",
+          "changes-requested"
+        ],
+        "attemptedStatus": "unknown_status",
+        "errors": [
+          "WR-5 invalid acceptanceStatus"
+        ]
+      }
+    }
+  ],
+  "summary": {
+    "total": 40,
+    "passed": 40,
+    "failed": 0
+  }
+}
