@@ -126,18 +126,20 @@ durably (`record_attempt(&lease, ..)`), reserves spend keyed by that `attempt_id
 lease-fenced, the store derives `attempt_id`, `request_key`, `run_id`,
 `stage`, and `subject` from the verified active `Preparing` lease and a
 stale lease fails with `ClaimConflict` inserting nothing, so reclaimed
-leases orphan no spend), atomically marks the claim `Dispatched`
-(`mark_dispatched`, which verifies an active `Reserved` reservation
-matching `(lease.attempt_id, lease.ownership)`) immediately before the
-external adapter call — after the dispatch guard asserts the request's
-`(run_id, request_key)` (and stage/subject/input revision where carried)
-equals `lease.ownership`/`lease.request_key`
-(`validate_request_bound_to_lease`) for every adapter (`RoleRunner`,
-`Renderer`, `SoundEngine`, `VideoEncoder`), failing closed with zero
-adapter calls on mismatch (a
-still-`Preparing` claim can be released with
-`release_undispatched_claim` or safely reclaimed after lease expiry,
-with no reconciliation), validates the result with domain rules, and
+leases orphan no spend), asserts the adapter request binding
+(`validate_request_bound_to_lease`: the request's `(run_id, request_key)`
+and stage/subject/input revision where carried must equal
+`lease.ownership`/`lease.request_key`) BEFORE `mark_dispatched`, while
+still `Preparing`, for every adapter (`RoleRunner`, `Renderer`,
+`SoundEngine`, `VideoEncoder`) — a mismatch fails closed with zero
+adapter calls, never transitions the claim to `Dispatched`, and
+releases the undispatched claim and spend with
+`release_undispatched_claim` (a still-`Preparing` claim can instead be
+safely reclaimed after lease expiry, with no reconciliation) — then
+atomically marks the claim `Dispatched` (`mark_dispatched`, which
+verifies an active `Reserved` reservation matching
+`(lease.attempt_id, lease.ownership)`) immediately before the external
+adapter call, validates the result with domain rules, and
 commits the checkpoint with optimistic concurrency. Lifecycle changes
 persist only through `RunStore::transition_run_lifecycle` (CAS on the
 run revision: `ResumableStop`, `Cancelled`, `OverageLatched`,
@@ -201,10 +203,13 @@ with `KeyOwnershipMismatch` before any claim outcome) -> `record_attempt(&lease,
 (lease-fenced against the active `Preparing` claim; `attempt_id`,
 `request_key`, `run_id`, `stage`, and `subject` derived from the lease,
 stale lease `ClaimConflict` with nothing inserted) ->
-`mark_dispatched` (verifies an active `Reserved` reservation matching
-`(lease.attempt_id, lease.ownership)`) -> external adapter call, only
-after the dispatch guard asserts the request's `(run_id, request_key)`
-(and stage/subject/input revision where carried) equals the lease. `try_claim_dispatch` and `mark_dispatched` each atomically
+`validate_request_bound_to_lease` (dispatch guard asserts the request's
+`(run_id, request_key)` and stage/subject/input revision where carried
+equals the lease — BEFORE `mark_dispatched`, while still `Preparing`;
+a mismatch releases the undispatched claim and spend, never transitions
+to `Dispatched`, and dispatches nothing) -> `mark_dispatched` (verifies
+an active `Reserved` reservation matching `(lease.attempt_id,
+lease.ownership)`) -> external adapter call. `try_claim_dispatch` and `mark_dispatched` each atomically
 verify inside the store that the owning run (`ownership.run_id` at
 claim time, `lease.ownership.run_id` at dispatch time) is
 `RunLifecycle::Active`, failing closed with
@@ -227,11 +232,18 @@ fails with `ReservationConflict`, so retry spend never aliases a
 prior attempt (each retry reserves fresh under its own ids;
 `mark_dispatched` requires an active `Reserved` reservation matching
 `(lease.attempt_id, lease.ownership)` for the attempt), unknown outcomes are resolved durably through
-`reconcile_unknown_attempt`, and spend settlement is an idempotent transition
-by `ReservationId` whose only terminal states are `Settled` and `Released`
-(`UnknownOutcomeRetained` stays held and countable until reconciliation
-settles it; exact replay returns the stored record, conflicting replay
-fails), so retries after timeouts apply no delta twice.
+`reconcile_unknown_attempt` (which atomically binds `(key, attempt_id)`:
+the stored attempt must belong to `key` and still be `Dispatched`/
+`UnknownOutcome`, else `ReconciliationConflict`), and spend settlement
+is an idempotent transition by `ReservationId` whose only terminal
+states are `Settled` and `Released` (`UnknownOutcomeRetained` stays
+held and countable until reconciliation settles it; exact replay
+returns the stored record, conflicting replay fails; `Released` while
+the owning attempt is still `Dispatched` fails with
+`SettlementConflict` — permitted only after `Preparing` release or
+`ConfirmedNotExecuted` — and an over-reserved or over-cap `Settled`
+charge atomically latches the run to `OverageLatched`), so retries
+after timeouts apply no delta twice.
 The artifact store writes bytes to a temporary file, hashes them, verifies the
 hash, fsyncs, and renames into a content-addressed immutable path. It never
 overwrites an existing blob and exposes no delete operation. Blob bytes are
