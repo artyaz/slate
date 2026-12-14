@@ -6,6 +6,7 @@
 //! decision. No domain rules live here.
 
 use slate_app::config::Config;
+use slate_app::last_drop;
 use slate_app::production;
 use slate_app::wiring;
 use std::process::ExitCode;
@@ -15,6 +16,8 @@ Usage: slate-app <command>
 
 Commands:
   smoke                  Run the offline rehearsal smoke workflow (zero paid calls)
+  produce --manifest <path> --output <dir> [--run-id <id>] [--resume]
+                         Produce The Last Drop from a fixed manifest (never prompts)
   start --brief <path> --project-snapshot <path> --policy <path> --output <dir>
                          Run the unattended fixture pipeline (never prompts)
   inspect --run-id <id>  Print a structured recovery report for one run
@@ -43,6 +46,7 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("smoke") => run_smoke().await,
+        Some("produce") => last_drop::run(&args[1..]).await,
         Some(cmd @ ("start" | "inspect" | "cancel" | "resume")) => {
             production::run(cmd, &args[1..]).await
         }
