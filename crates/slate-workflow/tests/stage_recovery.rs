@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -937,6 +937,356 @@ async fn reconciled_temporary_failure_retries_within_ceiling() {
             "billed failed attempt settles at exact actual, never clamped"
         );
     }
+    cleanup(&root);
+}
+
+/// Delegating `RunStore` wrapper that injects one transient
+/// `settle_spend` or `reserve_spend` failure, then recovers.
+#[derive(Clone)]
+struct FaultInjectingStore {
+    inner: LocalRunStore,
+    fail_settle_once: Arc<AtomicBool>,
+    fail_reserve_once: Arc<AtomicBool>,
+}
+
+impl FaultInjectingStore {
+    fn new(inner: LocalRunStore, fail_settle_once: bool, fail_reserve_once: bool) -> Self {
+        Self {
+            inner,
+            fail_settle_once: Arc::new(AtomicBool::new(fail_settle_once)),
+            fail_reserve_once: Arc::new(AtomicBool::new(fail_reserve_once)),
+        }
+    }
+}
+
+impl RunStore for FaultInjectingStore {
+    async fn create_run(&self, run: NewRun) -> Result<RunRecord, RunStoreError> {
+        self.inner.create_run(run).await
+    }
+    async fn load_run(&self, run_id: &RunId) -> Result<RunRecord, RunStoreError> {
+        self.inner.load_run(run_id).await
+    }
+    async fn transition_run_lifecycle(
+        &self,
+        run_id: &RunId,
+        expected_rev: Revision,
+        new_lifecycle: RunLifecycle,
+    ) -> Result<RunRecord, RunStoreError> {
+        self.inner
+            .transition_run_lifecycle(run_id, expected_rev, new_lifecycle)
+            .await
+    }
+    async fn commit_checkpoint(
+        &self,
+        commit: CheckpointCommit,
+    ) -> Result<CommittedCheckpoint, RunStoreError> {
+        self.inner.commit_checkpoint(commit).await
+    }
+    async fn load_checkpoint(
+        &self,
+        run_id: &RunId,
+        stage: &StageId,
+        subject: &SubjectKey,
+    ) -> Result<Option<Checkpoint>, RunStoreError> {
+        self.inner.load_checkpoint(run_id, stage, subject).await
+    }
+    async fn try_claim_dispatch(
+        &self,
+        ownership: &RequestOwnership,
+        key: &RequestKey,
+        attempt_id: AttemptId,
+        owner: WorkerId,
+        lease_ttl_secs: u64,
+    ) -> Result<DispatchClaim, RunStoreError> {
+        self.inner
+            .try_claim_dispatch(ownership, key, attempt_id, owner, lease_ttl_secs)
+            .await
+    }
+    async fn record_attempt(
+        &self,
+        lease: &DispatchLease,
+        attempt: AttemptRecord,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        self.inner.record_attempt(lease, attempt).await
+    }
+    async fn mark_dispatched(&self, lease: &DispatchLease) -> Result<(), RunStoreError> {
+        self.inner.mark_dispatched(lease).await
+    }
+    async fn release_undispatched_claim(&self, lease: &DispatchLease) -> Result<(), RunStoreError> {
+        self.inner.release_undispatched_claim(lease).await
+    }
+    async fn update_attempt(
+        &self,
+        lease: &DispatchLease,
+        outcome: AttemptOutcome,
+    ) -> Result<AttemptRecord, RunStoreError> {
+        self.inner.update_attempt(lease, outcome).await
+    }
+    async fn reconcile_unknown_attempt(
+        &self,
+        key: &RequestKey,
+        attempt_id: &AttemptId,
+        resolution: ReconciliationResolution,
+    ) -> Result<ReconciliationRecord, RunStoreError> {
+        self.inner
+            .reconcile_unknown_attempt(key, attempt_id, resolution)
+            .await
+    }
+    async fn list_attempts(
+        &self,
+        run_id: &RunId,
+        request_key: &RequestKey,
+    ) -> Result<Vec<AttemptRecord>, RunStoreError> {
+        self.inner.list_attempts(run_id, request_key).await
+    }
+    async fn reserve_spend(
+        &self,
+        lease: &DispatchLease,
+        reservation: NewSpendReservation,
+    ) -> Result<SpendReservation, RunStoreError> {
+        if self.fail_reserve_once.swap(false, Ordering::SeqCst) {
+            return Err(RunStoreError::StorageFailed {
+                reason: "transient reserve_spend failure (injected)".to_string(),
+            });
+        }
+        self.inner.reserve_spend(lease, reservation).await
+    }
+    async fn settle_spend(
+        &self,
+        reservation_id: &str,
+        settlement: SpendSettlement,
+    ) -> Result<SpendReservation, RunStoreError> {
+        if self.fail_settle_once.swap(false, Ordering::SeqCst) {
+            return Err(RunStoreError::StorageFailed {
+                reason: "transient settle_spend failure (injected)".to_string(),
+            });
+        }
+        self.inner.settle_spend(reservation_id, settlement).await
+    }
+    async fn load_reservation(
+        &self,
+        attempt_id: &AttemptId,
+    ) -> Result<Option<SpendReservation>, RunStoreError> {
+        self.inner.load_reservation(attempt_id).await
+    }
+}
+
+/// Finding 1: a transient `settle_spend` failure during failure
+/// handling must propagate and must NOT terminalize the attempt as
+/// `Failed` over its still-live reservation.
+#[tokio::test]
+async fn settle_spend_failure_does_not_terminalize_attempt() {
+    let root = temp_root("settle-fails");
+    let (run_id, project_id, short_id) = ids("settle-fails");
+    let provider = Arc::new(MockProvider::new());
+    let w = work(&run_id, &project_id, &short_id, "render", "shot-s", 100);
+    let (store, artifacts) = open_stores(&root);
+    let faulty = FaultInjectingStore::new(store.clone(), true, false);
+    let runner = RecoverableStageRunner::with_policy(faulty.clone(), artifacts, policy());
+    let executor = ScriptedExecutor::new(provider.clone(), vec![Step::Temporary]);
+    let err = runner.execute(&w, &executor).await.unwrap_err();
+    assert!(
+        matches!(&err, WorkflowError::RunStore(RunStoreError::StorageFailed { reason }) if reason.contains("transient settle_spend")),
+        "settle error must propagate cleanly, got: {err:?}"
+    );
+    assert_eq!(executor.calls(), 1);
+
+    // The attempt stays recoverable (Dispatched, not Failed) and
+    // its reservation is not stranded by a premature terminalize.
+    let attempts = store
+        .list_attempts(&run_id, &w.request_key().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    assert_eq!(
+        attempts[0].state,
+        AttemptState::Dispatched,
+        "attempt must not be terminalized as Failed when settle fails"
+    );
+    let reservation = store
+        .load_reservation(&attempts[0].attempt_id)
+        .await
+        .unwrap()
+        .expect("reservation exists");
+    assert_eq!(reservation.state, ReservationState::Reserved);
+
+    // Recoverable: a later resume sees the pending attempt and
+    // stops for reconciliation instead of treating it as Failed.
+    let executor2 = ScriptedExecutor::new(provider.clone(), vec![]);
+    let report = runner
+        .resume(&w, &executor2, &NoopProviderReconciler)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            report,
+            StageExecutionReport::StoppedForReconciliation { .. }
+        ),
+        "got: {report:?}"
+    );
+    assert_eq!(executor2.calls(), 0);
+    cleanup(&root);
+}
+
+/// Finding 2: the durable total-attempt ceiling binds even when a
+/// retryable failure is seeded by reconciliation. With
+/// `RecoveryPolicy::new(2, 2)` (max total = 3) and 3 dispatched
+/// attempts already on record, a reconciled retryable `Failed`
+/// must not issue a 4th paid dispatch.
+#[tokio::test]
+async fn reconciled_retryable_failure_at_durable_ceiling_does_not_dispatch_again() {
+    let root = temp_root("recon-ceiling");
+    let (run_id, project_id, short_id) = ids("recon-ceiling");
+    let provider = Arc::new(MockProvider::new());
+    let w = work(&run_id, &project_id, &short_id, "render", "shot-c", 200);
+
+    // Phase 1: two Temporary failures, then a lost response on the
+    // 3rd (final allowed) dispatch.
+    {
+        let (store, artifacts) = open_stores(&root);
+        let runner = RecoverableStageRunner::with_policy(
+            store.clone(),
+            artifacts,
+            RecoveryPolicy::new(2, 2),
+        );
+        let executor = ScriptedExecutor::new(
+            provider.clone(),
+            vec![
+                Step::Temporary,
+                Step::Temporary,
+                Step::LoseResponse {
+                    charge: true,
+                    cost: 30,
+                    payload: String::new(),
+                },
+            ],
+        );
+        let report = runner.execute(&w, &executor).await.unwrap();
+        assert!(
+            matches!(
+                report,
+                StageExecutionReport::StoppedForReconciliation { .. }
+            ),
+            "got: {report:?}"
+        );
+        assert_eq!(executor.calls(), 3);
+        assert_eq!(provider.charges(), 1);
+        let attempts = store
+            .list_attempts(&run_id, &w.request_key().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(attempts.len(), 3, "{attempts:?}");
+    }
+
+    // Phase 2: reconciliation confirms a retryable Temporary
+    // failure for the 3rd attempt. The durable ceiling (3) is
+    // already reached, so no 4th dispatch may happen.
+    {
+        let (store, artifacts) = open_stores(&root);
+        let runner = RecoverableStageRunner::with_policy(
+            store.clone(),
+            artifacts,
+            RecoveryPolicy::new(2, 2),
+        );
+        let executor = ScriptedExecutor::new(
+            provider.clone(),
+            vec![Step::Succeed {
+                charge: true,
+                cost: 200,
+                payload: "must-not-dispatch".to_string(),
+            }],
+        );
+        let reconciler = FixedReconciler::new(ReconciliationOutcome::Failed {
+            class: StageFailureClass::Temporary,
+            reason: "provider failed after accepting job".to_string(),
+            actual_cost: MinorUnits::new(30),
+        });
+        let report = runner.resume(&w, &executor, &reconciler).await.unwrap();
+        match &report {
+            StageExecutionReport::RetriesExhausted {
+                attempts, failure, ..
+            } => {
+                assert_eq!(*attempts, 3, "durable ceiling is 3 dispatched attempts");
+                assert_eq!(failure.class, StageFailureClass::Temporary);
+            }
+            other => panic!("expected RetriesExhausted, got: {other:?}"),
+        }
+        assert_eq!(executor.calls(), 0, "4th paid dispatch must not happen");
+        assert_eq!(provider.charges(), 1, "provider must not be charged again");
+        assert_eq!(reconciler.calls(), 1);
+        let attempts = store
+            .list_attempts(&run_id, &w.request_key().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(attempts.len(), 3, "no new attempt may be recorded");
+    }
+    cleanup(&root);
+}
+
+/// Finding 3: a pre-dispatch refusal (reserve_spend fails before
+/// dispatch, claim released undispatched) leaves an
+/// `IntentRecorded` attempt that must not consume the ceiling.
+/// With `RecoveryPolicy::new(0, 0)` (max total = 1), the next call
+/// after recovery must succeed on its 1 real dispatch.
+#[tokio::test]
+async fn pre_dispatch_refusal_does_not_consume_attempt_ceiling() {
+    let root = temp_root("pre-dispatch-refusal");
+    let (run_id, project_id, short_id) = ids("pre-dispatch-refusal");
+    let provider = Arc::new(MockProvider::new());
+    let w = work(&run_id, &project_id, &short_id, "render", "shot-p", 100);
+    let (store, artifacts) = open_stores(&root);
+    let faulty = FaultInjectingStore::new(store.clone(), false, true);
+    let runner =
+        RecoverableStageRunner::with_policy(faulty.clone(), artifacts, RecoveryPolicy::new(0, 0));
+
+    // First call: reserve_spend fails transiently before dispatch.
+    let executor1 = ScriptedExecutor::new(
+        provider.clone(),
+        vec![Step::Succeed {
+            charge: true,
+            cost: 10,
+            payload: "must-not-run-yet".to_string(),
+        }],
+    );
+    let err = runner.execute(&w, &executor1).await.unwrap_err();
+    assert!(
+        matches!(&err, WorkflowError::RunStore(RunStoreError::StorageFailed { reason }) if reason.contains("transient reserve_spend")),
+        "got: {err:?}"
+    );
+    assert_eq!(executor1.calls(), 0, "nothing may dispatch pre-refusal");
+    assert_eq!(provider.charges(), 0);
+    let attempts = store
+        .list_attempts(&run_id, &w.request_key().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    assert_eq!(attempts[0].state, AttemptState::IntentRecorded);
+
+    // Second call (store recovered): the single allowed dispatch
+    // must still be available; the IntentRecorded refusal must
+    // not have consumed it as RetriesExhausted.
+    let executor2 = ScriptedExecutor::new(
+        provider.clone(),
+        vec![Step::Succeed {
+            charge: true,
+            cost: 10,
+            payload: "real-output".to_string(),
+        }],
+    );
+    let report = runner.execute(&w, &executor2).await.unwrap();
+    assert!(
+        matches!(report, StageExecutionReport::Completed { attempts: 1, .. }),
+        "expected completion on the 1 real dispatch, got: {report:?}"
+    );
+    assert_eq!(executor2.calls(), 1);
+    assert_eq!(provider.charges(), 1);
+    let attempts = store
+        .list_attempts(&run_id, &w.request_key().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_eq!(attempts[0].state, AttemptState::IntentRecorded);
+    assert_eq!(attempts[1].state, AttemptState::Succeeded);
     cleanup(&root);
 }
 

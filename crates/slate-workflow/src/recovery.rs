@@ -128,7 +128,8 @@ impl RetryClass {
 /// Contract by class:
 /// - `Temporary`: verified pre-acceptance failure; no job was
 ///   accepted and no charge is possible for this attempt, so the
-///   reservation is released before any retry.
+///   reservation is settled at its verified actual cost before
+///   any retry.
 /// - `InvalidOutput`: the provider answered (and may have billed
 ///   `actual_cost`); the output is never committed.
 /// - `OutcomeUnknown`: the outcome after dispatch is unknowable
@@ -706,8 +707,21 @@ async fn store_verified_output<A: ArtifactStore>(
 
 /// Settle/release spend BEFORE terminalizing an attempt, so a
 /// settlement failure never strands a `Failed` attempt whose
-/// reservation is still live. Errors are swallowed by callers on
-/// failure paths that return a classified report instead.
+/// reservation is still live.
+///
+/// Errors propagate: if `settle_spend` fails, `update_attempt` is
+/// never called, so the attempt stays in its recoverable
+/// `Dispatched` state with its reservation intact instead of being
+/// terminalized as `Failed` over a still-live reservation. An
+/// `update_attempt` failure likewise propagates cleanly.
+///
+/// Callers must not pass `SpendSettlement::Released` for a
+/// still-`Dispatched` attempt: the store rejects `Released`
+/// while the attempt is dispatched (it is reserved for
+/// `Preparing` release and reconciled `ConfirmedNotExecuted`).
+/// Zero-cost dispatched failures therefore settle at their exact
+/// actual cost (zero), which is terminal and frees the
+/// reservation before any retry reserves anew.
 #[allow(clippy::result_large_err)]
 async fn fail_dispatched<S: RunStore>(
     store: &S,
@@ -715,9 +729,9 @@ async fn fail_dispatched<S: RunStore>(
     reservation_id: &str,
     failure: &StageFailure,
     settlement: SpendSettlement,
-) {
-    let _ = store.settle_spend(reservation_id, settlement).await;
-    let _ = store
+) -> Result<(), WorkflowError> {
+    store.settle_spend(reservation_id, settlement).await?;
+    store
         .update_attempt(
             lease,
             AttemptOutcome::Failed {
@@ -725,7 +739,21 @@ async fn fail_dispatched<S: RunStore>(
                 reason: failure.reason.clone(),
             },
         )
-        .await;
+        .await?;
+    Ok(())
+}
+
+/// Number of recorded attempts that actually reached dispatch
+/// (or a terminal post-dispatch outcome). Undispatched
+/// `IntentRecorded` attempts — left behind when a pre-dispatch
+/// step failed and `release_undispatched_claim` was called — never
+/// reached the provider, so they must not consume the durable
+/// dispatch/attempt ceiling.
+fn dispatched_attempt_count(attempts: &[AttemptRecord]) -> u32 {
+    attempts
+        .iter()
+        .filter(|attempt| attempt.state != AttemptState::IntentRecorded)
+        .count() as u32
 }
 
 /// Retain an unknown-outcome reservation (idempotent when already
@@ -904,11 +932,12 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                 && !cp.output_refs.is_empty();
             if reusable {
                 verify_refs(&self.artifacts, &cp.output_refs).await?;
-                let attempts = self
-                    .run_store
-                    .list_attempts(&work.run_id, &request_key)
-                    .await?
-                    .len() as u32;
+                let attempts = dispatched_attempt_count(
+                    &self
+                        .run_store
+                        .list_attempts(&work.run_id, &request_key)
+                        .await?,
+                );
                 return Ok(StageExecutionReport::ReusedCompleted {
                     stage: work.stage.clone(),
                     subject: work.subject.clone(),
@@ -1032,11 +1061,12 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                     .await?;
                 self.commit_success_checkpoint(work, request_key, vec![artifact_ref.clone()])
                     .await?;
-                let attempts = self
-                    .run_store
-                    .list_attempts(&work.run_id, request_key)
-                    .await?
-                    .len() as u32;
+                let attempts = dispatched_attempt_count(
+                    &self
+                        .run_store
+                        .list_attempts(&work.run_id, request_key)
+                        .await?,
+                );
                 Ok(ReconcileStep::Done(StageExecutionReport::Completed {
                     stage: work.stage.clone(),
                     subject: work.subject.clone(),
@@ -1089,11 +1119,12 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                 match class {
                     StageFailureClass::OutcomeUnknown => Ok(stopped(failure.reason.clone())),
                     StageFailureClass::Terminal => {
-                        let attempts = self
-                            .run_store
-                            .list_attempts(&work.run_id, request_key)
-                            .await?
-                            .len() as u32;
+                        let attempts = dispatched_attempt_count(
+                            &self
+                                .run_store
+                                .list_attempts(&work.run_id, request_key)
+                                .await?,
+                        );
                         Ok(ReconcileStep::Done(StageExecutionReport::Failed {
                             stage: work.stage.clone(),
                             subject: work.subject.clone(),
@@ -1144,6 +1175,7 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
     ) -> Result<StageExecutionReport, WorkflowError> {
         let mut temporary_failures: u32 = 0;
         let mut invalid_failures: u32 = 0;
+        let mut last_failure = seed_failure.clone();
         if let Some(seed) = &seed_failure {
             match seed.class {
                 StageFailureClass::Temporary => temporary_failures = 1,
@@ -1160,11 +1192,12 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                     return Ok(StageExecutionReport::RetriesExhausted {
                         stage: work.stage.clone(),
                         subject: work.subject.clone(),
-                        attempts: self
-                            .run_store
-                            .list_attempts(&work.run_id, request_key)
-                            .await?
-                            .len() as u32,
+                        attempts: dispatched_attempt_count(
+                            &self
+                                .run_store
+                                .list_attempts(&work.run_id, request_key)
+                                .await?,
+                        ),
                         failure: seed.clone(),
                     });
                 }
@@ -1176,33 +1209,47 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                 .run_store
                 .list_attempts(&work.run_id, request_key)
                 .await?;
-            let prior_count = prior_attempts.len() as u32;
-            // Durable cross-restart bound: never dispatch beyond the
-            // largest class ceiling in total recorded attempts.
-            if prior_count >= self.policy.max_total_attempts()
-                && seed_failure.is_none()
-                && temporary_failures == 0
-                && invalid_failures == 0
-            {
+            // Only attempts that actually reached dispatch count
+            // toward the ceiling; undispatched `IntentRecorded`
+            // attempts (pre-dispatch refusals) do not.
+            let prior_count = dispatched_attempt_count(&prior_attempts);
+            // Durable cross-restart bound, enforced UNCONDITIONALLY
+            // before claiming a new dispatch: never dispatch beyond
+            // the largest class ceiling in total dispatched
+            // attempts, even when a retryable failure was seeded by
+            // reconciliation or a previous attempt in this
+            // invocation already failed. (Reconciling an existing
+            // Dispatched/UnknownOutcome attempt above is not a new
+            // dispatch and remains allowed at the ceiling.)
+            if prior_count >= self.policy.max_total_attempts() {
+                let failure = last_failure.take().unwrap_or_else(|| {
+                    StageFailure::terminal(
+                        "recorded attempts already reached the bounded retry ceiling",
+                    )
+                });
                 return Ok(StageExecutionReport::RetriesExhausted {
                     stage: work.stage.clone(),
                     subject: work.subject.clone(),
                     attempts: prior_count,
-                    failure: StageFailure::terminal(
-                        "recorded attempts already reached the bounded retry ceiling",
-                    ),
+                    failure,
                 });
             }
 
+            // Attempt/reservation ids must stay unique even when an
+            // undispatched IntentRecorded attempt is on record, so
+            // the sequence is based on all recorded attempts. The
+            // reported attempt number counts only dispatched
+            // attempts, so a pre-dispatch refusal does not inflate it.
+            let attempt_sequence = prior_attempts.len() as u32 + 1;
             let attempt_number = prior_count + 1;
             let suffix = request_key_suffix(request_key);
             let attempt_id = AttemptId::new(format!(
                 "{}:{}:{}:{}:attempt:{}",
-                work.run_id, work.stage, work.subject, suffix, attempt_number
+                work.run_id, work.stage, work.subject, suffix, attempt_sequence
             ))?;
             let reservation_id = format!(
                 "{}:{}:{}:{}:reservation:{}",
-                work.run_id, work.stage, work.subject, suffix, attempt_number
+                work.run_id, work.stage, work.subject, suffix, attempt_sequence
             );
             let ownership = work.ownership();
             let claim = self
@@ -1364,12 +1411,12 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                             });
                         }
                         StageFailureClass::Terminal => {
-                            let settlement = if failure.actual_cost.is_zero() {
-                                SpendSettlement::Released
-                            } else {
-                                SpendSettlement::Settled {
-                                    actual_minor: failure.actual_cost,
-                                }
+                            // Settle at the exact actual cost even
+                            // when zero: `Released` is rejected for a
+                            // still-Dispatched attempt (see
+                            // `fail_dispatched`).
+                            let settlement = SpendSettlement::Settled {
+                                actual_minor: failure.actual_cost,
                             };
                             fail_dispatched(
                                 &self.run_store,
@@ -1378,7 +1425,7 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                                 &failure,
                                 settlement,
                             )
-                            .await;
+                            .await?;
                             return Ok(StageExecutionReport::Failed {
                                 stage: work.stage.clone(),
                                 subject: work.subject.clone(),
@@ -1387,16 +1434,22 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                             });
                         }
                         StageFailureClass::Temporary => {
-                            // Verified pre-acceptance: release the
-                            // reservation before any retry reserves anew.
+                            // Verified pre-acceptance: settle at the
+                            // verified actual cost (zero when nothing
+                            // was charged) before any retry reserves
+                            // anew. `Released` is rejected for a
+                            // still-Dispatched attempt (see
+                            // `fail_dispatched`).
                             fail_dispatched(
                                 &self.run_store,
                                 &lease,
                                 &reservation_id,
                                 &failure,
-                                SpendSettlement::Released,
+                                SpendSettlement::Settled {
+                                    actual_minor: failure.actual_cost,
+                                },
                             )
-                            .await;
+                            .await?;
                             temporary_failures += 1;
                             if temporary_failures > RetryClass::Temporary.max_retries(&self.policy)
                             {
@@ -1407,6 +1460,7 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                                     failure,
                                 });
                             }
+                            last_failure = Some(failure);
                             continue;
                         }
                         StageFailureClass::InvalidOutput => {
@@ -1421,7 +1475,7 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                                     actual_minor: failure.actual_cost,
                                 },
                             )
-                            .await;
+                            .await?;
                             invalid_failures += 1;
                             if invalid_failures
                                 > RetryClass::InvalidOutput.max_retries(&self.policy)
@@ -1433,6 +1487,7 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                                     failure,
                                 });
                             }
+                            last_failure = Some(failure);
                             continue;
                         }
                     }
@@ -1461,7 +1516,7 @@ impl<S: RunStore, A: ArtifactStore> RecoverableStageRunner<S, A> {
                             actual_minor: output.actual_cost,
                         },
                     )
-                    .await;
+                    .await?;
                     return Ok(StageExecutionReport::Failed {
                         stage: work.stage.clone(),
                         subject: work.subject.clone(),
