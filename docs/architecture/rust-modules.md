@@ -117,8 +117,11 @@ That is what makes offline recovery tests possible. See
 
 `slate-workflow` owns the run loop. It loads a run, finds the next stage,
 atomically claims dispatch for the `RequestKey` (`try_claim_dispatch`: exactly
-one delivery or recovering worker wins), reserves spend, records attempt intent
-durably, dispatches through a port, validates the
+one delivery or recovering worker wins, in phase `Preparing`), reserves spend,
+records attempt intent durably, atomically marks the claim `Dispatched`
+immediately before dispatching through a port (a still-`Preparing` claim can
+be released with `release_undispatched_claim` or safely reclaimed after lease
+expiry, with no reconciliation), validates the
 result with domain rules, and commits the checkpoint with optimistic concurrency.
 Split creates independent shot subjects. Join publishes only when every expected
 subject revision exists. On recovery it reconciles unknown paid outcomes by
@@ -132,8 +135,13 @@ filesystem. The run store persists runs, directory revisions, checkpoints,
 attempts, and spend reservations. Writers use compare-and-swap on an expected
 revision, so a stale writer gets a conflict instead of overwriting newer state.
 Dispatch claims sit in the same store: one row per `RequestKey` under a unique
-constraint, won by exactly one caller through a transactional compare-and-swap,
-so concurrent deliveries and concurrent recovery cannot both dispatch paid work.
+constraint (including its `ClaimPhase`), won by exactly one caller through a
+transactional compare-and-swap, so concurrent deliveries and concurrent recovery
+cannot both dispatch paid work. `mark_dispatched` flips `Preparing` to
+`Dispatched` atomically right before dispatch; `release_undispatched_claim`
+succeeds only while still `Preparing`, and spend settlement is an idempotent
+terminal transition by `ReservationId` (exact replay returns the stored record,
+conflicting replay fails), so retries after timeouts apply no delta twice.
 The artifact store writes bytes to a temporary file, hashes them, verifies the
 hash, fsyncs, and renames into a content-addressed immutable path. It never
 overwrites an existing blob and exposes no delete operation. Blob bytes are
@@ -149,11 +157,14 @@ reference against the caller's own grant, not by scanning a directory.
 as comparison, per foundations section 3) is a dependency of this crate only,
 behind a Cargo feature such as `adk-rust` or `rig`. Framework types must not leak
 into `slate-ports` or `slate-workflow` signatures. The adapter sends only scoped
-context: pinned references the role may see, nothing else. Before dispatch it
-verifies the typed input against that context (`ScopedRoleInput`:
-`input.project_id()` must equal the context project and every referenced pin
-must be in `allowed_refs`), failing closed with `UnauthorizedContext` so
-unauthorized cross-project data cannot ride inside the input. It enforces a
+context: pinned references the role may see, nothing else. Role input is the
+closed `RoleInput` enum (structured variants with explicit pins, no raw caller
+bytes, no caller-implementable input trait). Before resolving the skill or
+dispatching, the adapter runs `validate_scoped_request`: the input project must
+equal the context project, every referenced pin must be in `allowed_refs`, and
+`request.skill` must appear in `allowed_skill_refs`, failing closed with
+`UnauthorizedContext` so unauthorized cross-project data cannot ride inside the
+input and no skill bypasses the scoped directory authorization. It enforces a
 default-deny tool allowlist. A skill cannot grant itself tools. The skill loader
 in this crate loads a pinned skill package, checks its contract version and
 capabilities against run policy, and rejects invalid packages without falling
