@@ -172,26 +172,15 @@ impl LocalArtifactStore {
                     if Self::grant_text_is_torn(&text) {
                         // A torn grant (empty or no trailing newline) is
                         // an unpublished exclusive-create claim from the
-                        // no-hard-link fallback. A fresh torn file may
-                        // be a live writer between claim and write, so
-                        // fail closed; a stale one (30s+) is a crashed
-                        // claim that was never acknowledged — remove it
-                        // and continue. Complete malformed grants below
+                        // no-hard-link fallback. It may be a live writer
+                        // between claim and write or a crashed claim that
+                        // was never acknowledged. Skip it without deleting
+                        // it: only valid newline-terminated grants enter
+                        // the cache. `load_grant_file` and
+                        // `load_grant_file_waiting` still fail closed on
+                        // torn files. Complete malformed grants below
                         // remain hard errors.
-                        let stale = std::fs::metadata(entry.path())
-                            .and_then(|m| m.modified())
-                            .map(|modified| {
-                                modified
-                                    .elapsed()
-                                    .map(|age| age.as_secs() >= 30)
-                                    .unwrap_or(false)
-                            })
-                            .unwrap_or(false);
-                        if stale {
-                            let _ = std::fs::remove_file(entry.path());
-                            continue;
-                        }
-                        return Err(storage_err("malformed grant file: torn grant"));
+                        continue;
                     }
                     let line = text.trim_end_matches(['\n', '\r']);
                     if line.is_empty() {
@@ -445,8 +434,8 @@ impl LocalArtifactStore {
                 // involved). The complete line goes into the claimed
                 // file in one write + fsync; a crash before that leaves
                 // a torn file with no trailing newline, which open()
-                // treats as an unpublished stale claim (removed after
-                // 30s) and reconcile waits briefly for a live writer to
+                // skips without deleting (only valid grants are cached)
+                // and reconcile waits briefly for a live writer to
                 // finish. Before acknowledging success the claim holder
                 // verifies the path still names its own file, so a
                 // removed claim fails closed instead of reporting a
@@ -1153,6 +1142,16 @@ mod tests {
         // An empty claim file is torn too.
         std::fs::write(&dest, "").unwrap();
         assert!(LocalArtifactStore::load_grant_file(&dest).is_err());
+        // Startup skips torn grants without deleting them and without
+        // failing: only valid newline-terminated grants enter the cache.
+        assert!(LocalArtifactStore::new(&dir).is_ok());
+        assert!(dest.exists());
+        std::fs::write(&dest, complete.trim_end_matches('\n')).unwrap();
+        assert!(LocalArtifactStore::new(&dir).is_ok());
+        assert!(dest.exists());
+        // A complete record still loads at startup.
+        std::fs::write(&dest, &complete).unwrap();
+        assert!(LocalArtifactStore::new(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

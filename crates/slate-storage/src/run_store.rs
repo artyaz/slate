@@ -566,9 +566,7 @@ impl LocalRunStore {
     ) -> Result<RunRecord, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT run_id, project_id, short_id, short_revision, \
-                 pinned_directory_revision, revision, status, lifecycle, pinned_skill_refs, \
-                 policy_ref FROM runs WHERE run_id = ?1",
+                "SELECT run_id, project_id, short_id, short_revision, pinned_directory_revision, revision, status, lifecycle, pinned_skill_refs, policy_ref FROM runs WHERE run_id = ?1",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -612,8 +610,7 @@ impl LocalRunStore {
     ) -> Result<Option<DispatchLease>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT lease_token, run_id, stage, subject, input_revision, attempt_id, \
-                 owner, phase, expires_at_ms FROM dispatch_claims WHERE request_key = ?1",
+                "SELECT lease_token, run_id, stage, subject, input_revision, attempt_id, owner, phase, expires_at_ms FROM dispatch_claims WHERE request_key = ?1",
             )
             .map_err(db_err)?;
         let row = stmt.query_row([key.as_str()], |r| {
@@ -657,8 +654,7 @@ impl LocalRunStore {
     ) -> Result<Option<RequestOwnership>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT run_id, stage, subject, input_revision \
-                 FROM dispatch_attempts WHERE request_key = ?1 LIMIT 1",
+                "SELECT run_id, stage, subject, input_revision FROM dispatch_attempts WHERE request_key = ?1 LIMIT 1",
             )
             .map_err(db_err)?;
         Self::key_owner_from_stmt(&mut stmt, key)
@@ -670,8 +666,7 @@ impl LocalRunStore {
     ) -> Result<Option<RequestOwnership>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT run_id, stage, subject, input_revision \
-                 FROM completed_requests WHERE request_key = ?1",
+                "SELECT run_id, stage, subject, input_revision FROM completed_requests WHERE request_key = ?1",
             )
             .map_err(db_err)?;
         Self::key_owner_from_stmt(&mut stmt, key)
@@ -712,8 +707,7 @@ impl LocalRunStore {
     ) -> Result<Option<AttemptRecord>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT request_key, run_id, stage, subject, input_revision, state_json \
-                 FROM dispatch_attempts WHERE attempt_id = ?1",
+                "SELECT request_key, run_id, stage, subject, input_revision, state_json FROM dispatch_attempts WHERE attempt_id = ?1",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -766,9 +760,7 @@ impl LocalRunStore {
     ) -> Result<Option<SpendReservation>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT reservation_id, request_key, attempt_id, run_id, stage, subject, \
-                 currency, reserved_minor, settled_minor, state FROM spend_reservations \
-                 WHERE attempt_id = ?1",
+                "SELECT reservation_id, request_key, attempt_id, run_id, stage, subject, currency, reserved_minor, settled_minor, state FROM spend_reservations WHERE attempt_id = ?1",
             )
             .map_err(db_err)?;
         Self::reservation_from_stmt(&mut stmt, attempt_id.as_str())
@@ -779,9 +771,7 @@ impl LocalRunStore {
     ) -> Result<Option<SpendReservation>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT reservation_id, request_key, attempt_id, run_id, stage, subject, \
-                 currency, reserved_minor, settled_minor, state FROM spend_reservations \
-                 WHERE reservation_id = ?1",
+                "SELECT reservation_id, request_key, attempt_id, run_id, stage, subject, currency, reserved_minor, settled_minor, state FROM spend_reservations WHERE reservation_id = ?1",
             )
             .map_err(db_err)?;
         Self::reservation_from_stmt(&mut stmt, reservation_id)
@@ -910,8 +900,7 @@ impl LocalRunStore {
                 let next = current.revision().next().map_err(db_err)?;
                 let rows = conn
                     .execute(
-                        "UPDATE runs SET lifecycle = 'OverageLatched', revision = ?1, \
-                     overage_recorded = 1 WHERE run_id = ?2 AND revision = ?3",
+                        "UPDATE runs SET lifecycle = 'OverageLatched', revision = ?1, overage_recorded = 1 WHERE run_id = ?2 AND revision = ?3",
                         rusqlite::params![
                             rev_to_i64(next)?,
                             run_id.as_str(),
@@ -938,8 +927,7 @@ impl LocalRunStore {
             _ => None,
         };
         conn.execute(
-            "UPDATE spend_reservations SET state = ?1, settled_minor = ?2 \
-             WHERE reservation_id = ?3",
+            "UPDATE spend_reservations SET state = ?1, settled_minor = ?2 WHERE reservation_id = ?3",
             rusqlite::params![
                 reservation_state_text(&target),
                 settled_minor,
@@ -956,10 +944,7 @@ impl LocalRunStore {
         run: &NewRun,
     ) -> Result<RunRecord, RunStoreError> {
         conn.execute(
-            "INSERT INTO runs (run_id, project_id, short_id, short_revision, \
-             pinned_directory_revision, revision, status, lifecycle, \
-             pinned_skill_refs, policy_ref, created_at_ms, overage_recorded) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, 'Pending', 'Active', ?6, ?7, ?8, 0)",
+            "INSERT INTO runs (run_id, project_id, short_id, short_revision, pinned_directory_revision, revision, status, lifecycle, pinned_skill_refs, policy_ref, created_at_ms, overage_recorded) VALUES (?1, ?2, ?3, ?4, ?5, 0, 'Pending', 'Active', ?6, ?7, ?8, 0)",
             rusqlite::params![
                 run.run_id.as_str(),
                 run.project_id.as_str(),
@@ -1001,8 +986,7 @@ impl LocalRunStore {
     ) -> Result<ProjectRecord, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT project_id, owner_id, title, created_at_ms, latest_directory_rev \
-                 FROM projects WHERE project_id = ?1",
+                "SELECT project_id, owner_id, title, created_at_ms, latest_directory_rev FROM projects WHERE project_id = ?1",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -1041,8 +1025,7 @@ impl LocalRunStore {
     ) -> Result<Option<DirectoryRevisionRecord>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT project_id, revision, content_hash, parent_revision, created_at_ms \
-                 FROM project_directory_revisions WHERE project_id = ?1 AND revision = ?2",
+                "SELECT project_id, revision, content_hash, parent_revision, created_at_ms FROM project_directory_revisions WHERE project_id = ?1 AND revision = ?2",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -1084,9 +1067,7 @@ impl LocalRunStore {
     ) -> Result<ShortRecord, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT short_id, project_id, kind, title, fps, target_duration_frames, \
-                 pinned_directory_rev, latest_short_rev, created_at_ms \
-                 FROM shorts WHERE short_id = ?1",
+                "SELECT short_id, project_id, kind, title, fps, target_duration_frames, pinned_directory_rev, latest_short_rev, created_at_ms FROM shorts WHERE short_id = ?1",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -1131,9 +1112,7 @@ impl LocalRunStore {
     ) -> Result<Option<ShortRevisionRecord>, RunStoreError> {
         let mut stmt = conn
             .prepare(
-                "SELECT short_id, revision, project_id, directory_rev, premise_hash, \
-                 spec_hash, created_at_ms FROM short_revisions \
-                 WHERE short_id = ?1 AND revision = ?2",
+                "SELECT short_id, revision, project_id, directory_rev, premise_hash, spec_hash, created_at_ms FROM short_revisions WHERE short_id = ?1 AND revision = ?2",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -1211,8 +1190,7 @@ impl ProjectCatalogStore for LocalRunStore {
             });
         }
         tx.execute(
-            "INSERT INTO projects (project_id, owner_id, title, created_at_ms, latest_directory_rev) \
-             VALUES (?1, ?2, ?3, ?4, NULL)",
+            "INSERT INTO projects (project_id, owner_id, title, created_at_ms, latest_directory_rev) VALUES (?1, ?2, ?3, ?4, NULL)",
             rusqlite::params![
                 project.project_id.as_str(),
                 project.owner_id,
@@ -1280,8 +1258,7 @@ impl ProjectCatalogStore for LocalRunStore {
             });
         }
         tx.execute(
-            "INSERT INTO project_directory_revisions (project_id, revision, content_hash, parent_revision, created_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO project_directory_revisions (project_id, revision, content_hash, parent_revision, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 revision.project_id.as_str(),
                 rev_to_i64(revision.revision)?,
@@ -1295,9 +1272,7 @@ impl ProjectCatalogStore for LocalRunStore {
         )
         .map_err(db_err)?;
         tx.execute(
-            "UPDATE projects SET latest_directory_rev = CASE \
-                 WHEN latest_directory_rev IS NULL OR latest_directory_rev < ?1 THEN ?1 \
-                 ELSE latest_directory_rev END WHERE project_id = ?2",
+            "UPDATE projects SET latest_directory_rev = CASE WHEN latest_directory_rev IS NULL OR latest_directory_rev < ?1 THEN ?1 ELSE latest_directory_rev END WHERE project_id = ?2",
             rusqlite::params![rev_to_i64(revision.revision)?, revision.project_id.as_str()],
         )
         .map_err(db_err)?;
@@ -1378,9 +1353,7 @@ impl ProjectCatalogStore for LocalRunStore {
             });
         }
         tx.execute(
-            "INSERT INTO shorts (short_id, project_id, kind, title, fps, \
-             target_duration_frames, pinned_directory_rev, latest_short_rev, created_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+            "INSERT INTO shorts (short_id, project_id, kind, title, fps, target_duration_frames, pinned_directory_rev, latest_short_rev, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
             rusqlite::params![
                 short.short_id.as_str(),
                 short.project_id.as_str(),
@@ -1471,8 +1444,7 @@ impl ProjectCatalogStore for LocalRunStore {
             });
         }
         tx.execute(
-            "INSERT INTO short_revisions (short_id, revision, project_id, directory_rev, premise_hash, spec_hash, created_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO short_revisions (short_id, revision, project_id, directory_rev, premise_hash, spec_hash, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             rusqlite::params![
                 revision.short_id.as_str(),
                 rev_to_i64(revision.revision)?,
@@ -1485,9 +1457,7 @@ impl ProjectCatalogStore for LocalRunStore {
         )
         .map_err(db_err)?;
         tx.execute(
-            "UPDATE shorts SET latest_short_rev = CASE \
-                 WHEN latest_short_rev < ?1 THEN ?1 ELSE latest_short_rev END \
-             WHERE short_id = ?2",
+            "UPDATE shorts SET latest_short_rev = CASE WHEN latest_short_rev < ?1 THEN ?1 ELSE latest_short_rev END WHERE short_id = ?2",
             rusqlite::params![rev_to_i64(revision.revision)?, revision.short_id.as_str()],
         )
         .map_err(db_err)?;
@@ -1701,10 +1671,7 @@ impl RunStore for LocalRunStore {
                 .map(|l| l.ownership.run_id)
                 .or_else(|| {
                     let mut stmt = tx
-                        .prepare(
-                            "SELECT run_id FROM completed_requests \
-                             WHERE request_key = ?1",
-                        )
+                        .prepare("SELECT run_id FROM completed_requests WHERE request_key = ?1")
                         .ok()?;
                     stmt.query_row([key.as_str()], |r| r.get::<_, String>(0))
                         .ok()
@@ -1713,8 +1680,7 @@ impl RunStore for LocalRunStore {
                 .or_else(|| {
                     let mut stmt = tx
                         .prepare(
-                            "SELECT run_id FROM dispatch_attempts \
-                             WHERE request_key = ?1 LIMIT 1",
+                            "SELECT run_id FROM dispatch_attempts WHERE request_key = ?1 LIMIT 1",
                         )
                         .ok()?;
                     stmt.query_row([key.as_str()], |r| r.get::<_, String>(0))
@@ -1760,8 +1726,7 @@ impl RunStore for LocalRunStore {
         let next = current.revision().next().map_err(db_err)?;
         let rows = tx
             .execute(
-                "UPDATE runs SET revision = ?1, status = ?2 \
-                 WHERE run_id = ?3 AND revision = ?4 AND lifecycle = 'Active'",
+                "UPDATE runs SET revision = ?1, status = ?2 WHERE run_id = ?3 AND revision = ?4 AND lifecycle = 'Active'",
                 rusqlite::params![
                     rev_to_i64(next)?,
                     status_text(cp.status),
@@ -1777,8 +1742,7 @@ impl RunStore for LocalRunStore {
             });
         }
         tx.execute(
-            "INSERT OR REPLACE INTO checkpoints (run_id, stage, subject, input_revision, \
-             output_refs, status, request_keys) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO checkpoints (run_id, stage, subject, input_revision, output_refs, status, request_keys) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             rusqlite::params![
                 cp.run_id.as_str(),
                 cp.stage.as_str(),
@@ -1809,8 +1773,7 @@ impl RunStore for LocalRunStore {
         let mut stmt = inner
             .conn
             .prepare(
-                "SELECT input_revision, output_refs, status, request_keys \
-                 FROM checkpoints WHERE run_id = ?1 AND stage = ?2 AND subject = ?3",
+                "SELECT input_revision, output_refs, status, request_keys FROM checkpoints WHERE run_id = ?1 AND stage = ?2 AND subject = ?3",
             )
             .map_err(db_err)?;
         let row = stmt
@@ -1885,8 +1848,7 @@ impl RunStore for LocalRunStore {
         {
             let mut stmt = tx
                 .prepare(
-                    "SELECT attempt_id, output_artifacts_enc FROM completed_requests \
-                     WHERE request_key = ?1",
+                    "SELECT attempt_id, output_artifacts_enc FROM completed_requests WHERE request_key = ?1",
                 )
                 .map_err(db_err)?;
             let row = stmt
@@ -1913,8 +1875,7 @@ impl RunStore for LocalRunStore {
             let expired = active.lease_expires_at <= now;
             if active.phase == ClaimPhase::Preparing && expired {
                 tx.execute(
-                    "UPDATE spend_reservations SET state = 'Released' \
-                     WHERE attempt_id = ?1 AND state = 'Reserved'",
+                    "UPDATE spend_reservations SET state = 'Released' WHERE attempt_id = ?1 AND state = 'Reserved'",
                     [active.attempt_id.as_str()],
                 )
                 .map_err(db_err)?;
@@ -1934,19 +1895,24 @@ impl RunStore for LocalRunStore {
                 });
             }
         }
-        tx.execute(
-            "INSERT INTO lease_counters (request_key, counter) VALUES (?1, 1) \
-             ON CONFLICT(request_key) DO UPDATE SET counter = counter + 1",
+        let current_counter: i64 = match tx.query_row(
+            "SELECT counter FROM lease_counters WHERE request_key = ?1",
             [key.as_str()],
+            |r| r.get(0),
+        ) {
+            Ok(value) => value,
+            Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+            Err(e) => return Err(db_err(e)),
+        };
+        let next_counter = current_counter
+            .checked_add(1)
+            .ok_or_else(|| db_err("lease counter overflow"))?;
+        tx.execute(
+            "INSERT INTO lease_counters (request_key, counter) VALUES (?1, ?2) ON CONFLICT(request_key) DO UPDATE SET counter = excluded.counter",
+            rusqlite::params![key.as_str(), next_counter],
         )
         .map_err(db_err)?;
-        let counter: i64 = tx
-            .query_row(
-                "SELECT counter FROM lease_counters WHERE request_key = ?1",
-                [key.as_str()],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
+        let counter: i64 = next_counter;
         let expires = now.saturating_add(if lease_ttl_secs == 0 {
             300
         } else {
@@ -1962,9 +1928,7 @@ impl RunStore for LocalRunStore {
             phase: ClaimPhase::Preparing,
         };
         tx.execute(
-            "INSERT INTO dispatch_claims (request_key, lease_token, run_id, stage, subject, \
-             input_revision, attempt_id, owner, phase, expires_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'Preparing', ?9)",
+            "INSERT INTO dispatch_claims (request_key, lease_token, run_id, stage, subject, input_revision, attempt_id, owner, phase, expires_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'Preparing', ?9)",
             rusqlite::params![
                 key.as_str(),
                 u64_to_i64(lease.lease_token.value(), "lease token")?,
@@ -2020,9 +1984,7 @@ impl RunStore for LocalRunStore {
         }
         let now = u64_to_i64(now_ms(), "timestamp")?;
         tx.execute(
-            "INSERT INTO dispatch_attempts (attempt_id, request_key, run_id, stage, subject, \
-             input_revision, state_json, created_at_ms, updated_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            "INSERT INTO dispatch_attempts (attempt_id, request_key, run_id, stage, subject, input_revision, state_json, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
             rusqlite::params![
                 attempt.attempt_id.as_str(),
                 attempt.request_key.as_str(),
@@ -2093,8 +2055,7 @@ impl RunStore for LocalRunStore {
         let mut updated = att;
         updated.state = AttemptState::Dispatched;
         tx.execute(
-            "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 \
-             WHERE attempt_id = ?3",
+            "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 WHERE attempt_id = ?3",
             rusqlite::params![
                 encode_attempt(&updated),
                 u64_to_i64(now_ms(), "timestamp")?,
@@ -2122,8 +2083,7 @@ impl RunStore for LocalRunStore {
             });
         }
         tx.execute(
-            "UPDATE spend_reservations SET state = 'Released' \
-             WHERE attempt_id = ?1 AND state = 'Reserved'",
+            "UPDATE spend_reservations SET state = 'Released' WHERE attempt_id = ?1 AND state = 'Reserved'",
             [lease.attempt_id.as_str()],
         )
         .map_err(db_err)?;
@@ -2203,8 +2163,7 @@ impl RunStore for LocalRunStore {
             }
         }
         tx.execute(
-            "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 \
-             WHERE attempt_id = ?3",
+            "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 WHERE attempt_id = ?3",
             rusqlite::params![
                 encode_attempt(&att),
                 u64_to_i64(now_ms(), "timestamp")?,
@@ -2222,9 +2181,7 @@ impl RunStore for LocalRunStore {
                 )
                 .map_err(db_err)?;
                 tx.execute(
-                    "INSERT OR REPLACE INTO completed_requests (request_key, run_id, stage, \
-                     subject, input_revision, attempt_id, output_artifacts_enc) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT OR REPLACE INTO completed_requests (request_key, run_id, stage, subject, input_revision, attempt_id, output_artifacts_enc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     rusqlite::params![
                         lease.request_key.as_str(),
                         lease.ownership.run_id.as_str(),
@@ -2264,8 +2221,7 @@ impl RunStore for LocalRunStore {
         {
             let mut stmt = tx
                 .prepare(
-                    "SELECT request_key, resolution_enc FROM reconciliations \
-                     WHERE attempt_id = ?1",
+                    "SELECT request_key, resolution_enc FROM reconciliations WHERE attempt_id = ?1",
                 )
                 .map_err(db_err)?;
             let row = stmt
@@ -2299,8 +2255,7 @@ impl RunStore for LocalRunStore {
                             if a.state != target_state {
                                 a.state = target_state;
                                 tx.execute(
-                                    "UPDATE dispatch_attempts SET state_json = ?1, \
-                                     updated_at_ms = ?2 WHERE attempt_id = ?3",
+                                    "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 WHERE attempt_id = ?3",
                                     rusqlite::params![
                                         encode_attempt(&a),
                                         u64_to_i64(now_ms(), "timestamp")?,
@@ -2361,8 +2316,7 @@ impl RunStore for LocalRunStore {
             }
         }
         tx.execute(
-            "INSERT INTO reconciliations (attempt_id, request_key, resolution_enc, recorded_at_ms) \
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO reconciliations (attempt_id, request_key, resolution_enc, recorded_at_ms) VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![
                 attempt_id.as_str(),
                 key.as_str(),
@@ -2379,9 +2333,7 @@ impl RunStore for LocalRunStore {
                 )
                 .map_err(db_err)?;
                 tx.execute(
-                    "INSERT OR REPLACE INTO completed_requests (request_key, run_id, stage, \
-                     subject, input_revision, attempt_id, output_artifacts_enc) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT OR REPLACE INTO completed_requests (request_key, run_id, stage, subject, input_revision, attempt_id, output_artifacts_enc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     rusqlite::params![
                         key.as_str(),
                         att.as_ref()
@@ -2400,8 +2352,7 @@ impl RunStore for LocalRunStore {
                     a.state = AttemptState::Succeeded;
                     a.output_artifacts = artifact_refs.clone();
                     tx.execute(
-                        "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 \
-                         WHERE attempt_id = ?3",
+                        "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 WHERE attempt_id = ?3",
                         rusqlite::params![
                             encode_attempt(&a),
                             u64_to_i64(now_ms(), "timestamp")?,
@@ -2423,8 +2374,7 @@ impl RunStore for LocalRunStore {
                 if let Some(mut a) = att.clone() {
                     a.state = AttemptState::Failed;
                     tx.execute(
-                        "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 \
-                         WHERE attempt_id = ?3",
+                        "UPDATE dispatch_attempts SET state_json = ?1, updated_at_ms = ?2 WHERE attempt_id = ?3",
                         rusqlite::params![
                             encode_attempt(&a),
                             u64_to_i64(now_ms(), "timestamp")?,
@@ -2452,9 +2402,7 @@ impl RunStore for LocalRunStore {
         let mut stmt = inner
             .conn
             .prepare(
-                "SELECT attempt_id FROM dispatch_attempts \
-                 WHERE run_id = ?1 AND request_key = ?2 \
-                 ORDER BY created_at_ms, attempt_id",
+                "SELECT attempt_id FROM dispatch_attempts WHERE run_id = ?1 AND request_key = ?2 ORDER BY created_at_ms, attempt_id",
             )
             .map_err(db_err)?;
         let ids: Vec<String> = stmt
@@ -2515,9 +2463,7 @@ impl RunStore for LocalRunStore {
             });
         }
         tx.execute(
-            "INSERT INTO spend_reservations (attempt_id, reservation_id, request_key, run_id, \
-             stage, subject, currency, reserved_minor, settled_minor, state) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 'Reserved')",
+            "INSERT INTO spend_reservations (attempt_id, reservation_id, request_key, run_id, stage, subject, currency, reserved_minor, settled_minor, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 'Reserved')",
             rusqlite::params![
                 lease.attempt_id.as_str(),
                 reservation.reservation_id,
@@ -2566,10 +2512,7 @@ impl RunStore for LocalRunStore {
         if matches!(settlement, SpendSettlement::Released) {
             let reconciled_not_executed = {
                 let mut stmt = tx
-                    .prepare(
-                        "SELECT resolution_enc FROM reconciliations \
-                         WHERE attempt_id = ?1",
-                    )
+                    .prepare("SELECT resolution_enc FROM reconciliations WHERE attempt_id = ?1")
                     .map_err(db_err)?;
                 let row = stmt
                     .query_row([existing.attempt_id.as_str()], |r| r.get::<_, String>(0))
