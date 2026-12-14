@@ -1,0 +1,115 @@
+{
+  "rubricVersion": "1.0.0",
+  "package": "slate.cast-designer@1.0.0",
+  "hardFailChecks": [
+    {
+      "id": "returning-first-identity",
+      "condition": "For every requested returning character in input.pinnedDirectory, characters.returningCharacterRefs and characters.returningVoiceRefs are absent, incomplete, or not typed reference arrays; either array does not contain exactly one reference for each requested returning character, the arrays differ in length from each other or characters.returningCastEntries, or any entry is not positionally aligned to the corresponding pinnedDirectory characterRefs, voiceRefs, speakerIds, and characterProfiles; or a returning character is not resolved from pinnedDirectory first, or its pinned characterRef, voiceRef, speakerId, silhouette, palette, proportions, behavior, or voice identity is silently changed.",
+      "result": "reject"
+    },
+    {
+      "id": "invalid-character-scope-or-id",
+      "condition": "A new unpromoted character or voice lacks a short-local ID matching local:char-<slug>@1 or local:voice-<slug>@1, or is assigned project_canon scope.",
+      "result": "reject"
+    },
+    {
+      "id": "incomplete-character-spec",
+      "condition": "Any character lacks a stable ID and scope, allowed role, readable 9:16 silhouette, palette, proportions, physical traits, behavioral traits, or the required voice identity fields; or voiceMode is not exactly the text value speaking or non-speaking, or a non-speaking character lacks explicit silent status.",
+      "result": "reject"
+    },
+    {
+      "id": "temporary-costume-mutates-canon",
+      "condition": "A short-only costume override is not temporary_costume with persistsToProjectCanon text token \"false\" and a base pinned characterRef, or any listed change alters anything beyond wardrobe, or behavior, personality, silhouette, proportions, physical identity, speaker identity, voice reference, tone, cadence, or delivery boundaries differ from pinned canon. Require changes to list wardrobe-only additions/removals and invariants to preserve all pinned behavior, personality, silhouette, proportions, and voice identity unchanged.",
+      "result": "reject"
+    },
+    {
+      "id": "unapproved-permanent-redesign",
+      "condition": "A permanent redesign is applied to pinned canon, or a redesign proposal is present without overrideType permanent_redesign_proposal, requiresProjectRevisionBump text token \"true\", canonMutation empty, and zero mutation applied to the pinned canon.",
+      "result": "reject"
+    },
+    {
+      "id": "timed-chunk-zero",
+      "condition": "setupTiming.chunkId is not exactly chunk:0, screenTimeFrames, speechInEditFrames, or captionsInEdit is not exactly zero, or a frame range or timed dialogue is present.",
+      "result": "reject"
+    },
+    {
+      "id": "permanent-canon-mutation",
+      "condition": "canonMutation has any non-empty value, or any permanent project-canon entry (including any returning or non-returning entry) is mutated, added, or removed, regardless of whether a project revision is claimed. A future redesign may only be emitted as a non-mutating permanent_redesign_proposal with requiresProjectRevisionBump text token \"true\", canonMutation empty, and zero mutation applied to the pinned canon.",
+      "result": "reject"
+    },
+    {
+      "id": "unresolved-canon-reference",
+      "condition": "canonUsed is missing, empty while any returning character is present, omits any pinned canon reference actually used (including projectRef and every returned characterRef and voiceRef), or includes any reference outside input canon; a pinned character or voice reference is dangling or mismatched to the input canon; or newCharacterRefs, newVoiceRefs, and newCastEntries do not have equal lengths and matching positional character and voice references.",
+      "result": "reject"
+    }
+  ],
+  "scoredQualityDimensions": [
+    {
+      "id": "identity-continuity",
+      "weight": 0.3,
+      "scale": {"min": 0, "max": 4},
+      "anchors": {
+        "0": "Returning identities and references are absent or contradicted.",
+        "1": "Some pinned details survive, but key identity or voice references drift.",
+        "2": "The lead is recognizable, though continuity details are incomplete.",
+        "3": "Pinned identity and voice remain stable and explicitly traceable.",
+        "4": "Every returning identity, voice, and invariant is exact, clear, and reusable across shorts."
+      }
+    },
+    {
+      "id": "visual-readability",
+      "weight": 0.25,
+      "scale": {"min": 0, "max": 4},
+      "anchors": {
+        "0": "Silhouette, palette, and proportions are missing or contradictory.",
+        "1": "Design notes are generic and hard to read in vertical framing.",
+        "2": "Most visual traits are present but need interpretation.",
+        "3": "Silhouette, palette, and proportions are distinct and readable at 9:16.",
+        "4": "Compact, specific design cues distinguish every character clearly across scales and poses."
+      }
+    },
+    {
+      "id": "behavior-and-performance",
+      "weight": 0.2,
+      "scale": {"min": 0, "max": 4},
+      "anchors": {
+        "0": "Physical and behavioral traits give no usable performance direction.",
+        "1": "Traits are interchangeable or conflict with the character's role.",
+        "2": "Traits are plausible but not especially actionable.",
+        "3": "Traits give clear, repeatable physical and behavioral direction.",
+        "4": "Specific behavior, physical traits, and role combine into an immediately performable identity."
+      }
+    },
+    {
+      "id": "voice-reference-clarity",
+      "weight": 0.15,
+      "scale": {"min": 0, "max": 4},
+      "anchors": {
+        "0": "Voice identity or silent status is missing.",
+        "1": "Voice is described vaguely with no useful delivery boundaries.",
+        "2": "Voice references and most performance qualities are present.",
+        "3": "Speaker, voice, tone, cadence, and delivery boundaries are explicit.",
+        "4": "Voice identity is precise, bounded, and consistently distinguishes characters."
+      }
+    },
+    {
+      "id": "scope-and-override-clarity",
+      "weight": 0.1,
+      "scale": {"min": 0, "max": 4},
+      "anchors": {
+        "0": "Local work is indistinguishable from permanent canon changes.",
+        "1": "Scope or costume persistence is ambiguous.",
+        "2": "Most local and permanent boundaries are stated.",
+        "3": "Temporary costume and revision-bound redesign paths are clearly distinct.",
+        "4": "Every scope, temporary override, and proposed canon change has an explicit, unambiguous lifecycle."
+      }
+    }
+  ],
+  "scoringThresholds": {
+    "minimumPerDimension": 2,
+    "minimumWeightedTotal": 2.5,
+    "scaleMaximum": 4,
+    "appliesAfter": "hard-fail checks pass"
+  },
+  "decision": "Run all hard-fail checks first and reject on any failure. Score quality dimensions only after every hard-fail check passes. Accept only when each dimension is at least 2 and the weighted total is at least 2.5."
+}

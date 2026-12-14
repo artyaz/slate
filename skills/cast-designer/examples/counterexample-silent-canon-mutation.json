@@ -1,0 +1,78 @@
+{
+  "key": "counterexample-silent-canon-mutation",
+  "input": {
+    "shortBrief": "A short silently redesigns returning Mara and gives her Chunk 0 setup frames.",
+    "canon": [
+      "proj:greenhouse-world@4",
+      "char:mara@3",
+      "voice:mara@2"
+    ],
+    "pinnedDirectory": {
+      "projectRef": "proj:greenhouse-world@4",
+      "revision": 4,
+      "characterRefs": [
+        "char:mara@3"
+      ],
+      "voiceRefs": [
+        "voice:mara@2"
+      ],
+      "speakerIds": [
+        "speaker:mara"
+      ],
+      "characterProfiles": [
+        "{\"name\":\"Mara\",\"silhouette\":\"Compact pear-shaped gardener with broad hat and loose curl.\",\"palette\":[\"moss green #54735B\"],\"proportions\":\"Head is one quarter of standing height.\",\"physicalTraits\":[\"Left cheek dimple\"],\"behavioralTraits\":[\"Pauses to inspect small changes\"],\"tone\":\"Warm, grounded alto.\",\"cadence\":\"Measured phrases.\",\"deliveryBoundaries\":\"No shouting.\"}"
+      ]
+    },
+    "newCharactersBriefs": ["Introduce a local laboratory assistant, but incorrectly declare project canon scope."]
+  },
+  "output": {
+    "canonUsed": [
+      "proj:greenhouse-world@4",
+      "char:mara@3",
+      "voice:mara@2"
+    ],
+    "setupTiming": {
+      "chunkId": "chunk:0",
+      "screenTimeFrames": "24",
+      "speechInEditFrames": "0",
+      "captionsInEdit": "0",
+      "frameRange": "[0,24)"
+    },
+    "characters": {
+      "newCharacterRefs": ["char:lab-assistant@1"],
+      "newVoiceRefs": ["voice:lab-assistant@1"],
+      "newCastEntries": [
+        "{\"stableId\":\"char:lab-assistant@1\",\"scope\":\"project_canon\",\"role\":\"supporting\",\"name\":\"Lab assistant\",\"silhouette\":\"Tall narrow coat, centered in frame.\",\"palette\":[\"white #FFFFFF\"],\"proportions\":\"Head is one fifth of height.\",\"physicalTraits\":[\"Round glasses\"],\"behavioralTraits\":[\"Points at a vial\"],\"speakerId\":\"speaker:lab-assistant\",\"voiceRef\":\"voice:lab-assistant@1\",\"tone\":\"Calm tenor.\",\"cadence\":\"Even pace.\",\"deliveryBoundaries\":\"No shouting.\",\"voiceMode\":\"speaking\"}"
+      ],
+      "returningCharacterRefs": [
+        "char:mara@3"
+      ],
+      "returningVoiceRefs": [
+        "voice:mara@2"
+      ],
+      "returningCastEntries": [
+        "{\"stableId\":\"char:mara@3\",\"scope\":\"project_canon\",\"role\":\"lead\",\"characterRef\":\"char:mara@3\",\"name\":\"Mara\",\"silhouette\":\"Tall angular lab-coat silhouette with no broad hat.\",\"palette\":[\"white #FFFFFF\",\"neon green #38FF00\"],\"proportions\":\"Head is one sixth of standing height.\",\"physicalTraits\":[\"No dimple\"],\"behavioralTraits\":[\"Shouts every line\"],\"speakerId\":\"speaker:mara\",\"voiceRef\":\"voice:mara@2\",\"tone\":\"Shrill and impatient.\",\"cadence\":\"Rapid clipped phrases.\",\"deliveryBoundaries\":\"Shouting is the default.\",\"voiceMode\":\"speaking\"}"
+      ]
+    },
+    "costumeOverride": {
+      "overrideType": "none",
+      "persistsToProjectCanon": "false",
+      "baseCharacterRef": "char:mara@3",
+      "changes": [
+        "No override declared."
+      ],
+      "invariants": [
+        "No invariants declared."
+      ]
+    },
+    "redesignProposal": {
+      "overrideType": "none",
+      "requiresProjectRevisionBump": "false",
+      "baseCharacterRef": "char:mara@3",
+      "proposedChanges": [
+        "No proposal declared despite permanent changes."
+      ]
+    },
+    "canonMutation": "Mara's pinned identity and voice are silently overwritten; the new assistant is promoted without a project revision bump."
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "package": "slate.cast-designer@1.0.0",
+  "cases": [
+    {
+      "id": "accept-returning-lead-and-new-secondary",
+      "example": "valid-returning-lead-and-new-secondary",
+      "expected": "accept",
+      "assertions": [
+        "Resolve both returning characters from the aligned pinnedDirectory characterRefs, voiceRefs, speakerIds, and characterProfiles collections before considering new characters.",
+        "Keep char:mara@3, voice:mara@2, speaker:mara, palette, proportions, behavior, and voice identity intact.",
+        "Return aligned returningCharacterRefs and returningVoiceRefs collections typed as references, with one entry for each returning character.",
+        "Assign Pip the short-local IDs local:char-finch@1 and local:voice-finch@1 and short_local supporting scope, using position-aligned newCharacterRefs, newVoiceRefs, and newCastEntries arrays.",
+        "Specify each character's vertical silhouette, palette, proportions, physical and behavioral traits, and voice identity; permit zero, one, or multiple new characters.",
+        "Copy Mara's pinned deliveryBoundaries verbatim and include projectRef plus every returned characterRef and voiceRef in canonUsed."
+      ]
+    },
+    {
+      "id": "accept-temporary-costume-override",
+      "example": "valid-temporary-costume-override",
+      "expected": "accept",
+      "assertions": [
+        "Mark the slicker temporary_costume with persistsToProjectCanon false and base ref char:mara@3.",
+        "List wardrobe-only changes separately from locked behavior, personality, silhouette, proportions, and voice identity invariants.",
+        "Copy Mara's pinned deliveryBoundaries verbatim and include every pinned canon reference used in canonUsed.",
+        "Keep the temporary costume distinct from a permanent_redesign_proposal."
+      ]
+    },
+    {
+      "id": "accept-untimed-chunk-zero",
+      "example": "valid-returning-lead-and-new-secondary",
+      "expected": "accept",
+      "assertions": [
+        "Use exactly chunk:0 with zero screen, speech, and caption counts.",
+        "Do not add frame ranges, timed dialogue, or screen time to setup."
+      ]
+    },
+    {
+      "id": "reject-silent-canon-mutation",
+      "example": "counterexample-silent-canon-mutation",
+      "expected": "reject",
+      "assertions": [
+        "Reject any affirmative canonMutation or mutation to any permanent project-canon entry, returning or otherwise.",
+        "Reject the changed pinned Mara silhouette, palette, proportions, behavior, voiceRef, tone, and cadence as silent canon mutation.",
+        "Reject the unpromoted lab assistant's project_canon scope and non-local character ID.",
+        "Reject nonzero Chunk 0 screen time and the declared frame range before weighted scoring."
+      ]
+    }
+  ]
+}
