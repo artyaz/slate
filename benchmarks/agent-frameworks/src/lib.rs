@@ -54,9 +54,13 @@ pub struct Beat {
     pub source_ids: Vec<String>,
 }
 
+/// The only source citations a beat may carry in this trial.
+pub const PERMITTED_SOURCE_IDS: &[&str] = &[CHUTE_REF];
+
 impl Outline {
     /// Slate-side validation beyond JSON-schema shape: title and beats must
-    /// be non-empty, every beat must carry text and cite `chute@2`.
+    /// be non-empty, every beat must carry text, cite `chute@2`, and cite
+    /// no source outside [`PERMITTED_SOURCE_IDS`].
     pub fn validate(&self) -> Result<(), String> {
         if self.title.trim().is_empty() {
             return Err("outline title is empty".into());
@@ -68,8 +72,20 @@ impl Outline {
             if beat.text.trim().is_empty() {
                 return Err(format!("beat {i} text is empty"));
             }
+            if beat.source_ids.is_empty() {
+                return Err(format!("beat {i} source_ids is empty"));
+            }
             if !beat.source_ids.iter().any(|id| id == CHUTE_REF) {
                 return Err(format!("beat {i} does not cite {CHUTE_REF}"));
+            }
+            for id in &beat.source_ids {
+                if !PERMITTED_SOURCE_IDS.contains(&id.as_str()) {
+                    return Err(format!(
+                        "beat {i} cites unauthorized source {id} \
+                         (permitted: {})",
+                        PERMITTED_SOURCE_IDS.join(", ")
+                    ));
+                }
             }
         }
         Ok(())
@@ -228,5 +244,47 @@ impl TrialRun {
             self.stop_latency_ms,
             !self.contains_forbidden(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outline_with_source_ids(source_ids: Vec<String>) -> Outline {
+        Outline {
+            title: "The Last Drop".to_string(),
+            beats: vec![Beat {
+                text: "A blue bead waits above the chute.".to_string(),
+                source_ids,
+            }],
+        }
+    }
+
+    #[test]
+    fn validate_rejects_unauthorized_extra_source_citation() {
+        let outline = outline_with_source_ids(vec![
+            CHUTE_REF.to_string(),
+            "other-project@9".to_string(),
+        ]);
+        let err = outline.validate().expect_err("extra source must be rejected");
+        assert!(
+            err.contains("other-project@9") && err.contains("unauthorized"),
+            "error must name the unauthorized source, got: {err}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_empty_source_ids() {
+        let outline = outline_with_source_ids(vec![]);
+        let err = outline.validate().expect_err("empty source_ids must be rejected");
+        assert!(err.contains("source_ids is empty"), "got: {err}");
+    }
+
+    #[test]
+    fn validate_accepts_permitted_source_only() {
+        let outline = outline_with_source_ids(vec![CHUTE_REF.to_string()]);
+        outline.validate().expect("permitted citation must validate");
+        sample_outline().validate().expect("sample outline must validate");
     }
 }

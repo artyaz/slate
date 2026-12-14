@@ -43,7 +43,6 @@ impl std::error::Error for ToolFail {}
 
 #[derive(Debug, Deserialize)]
 pub struct ReadChuteArgs {
-    #[allow(dead_code)]
     pub ref_id: String,
 }
 
@@ -81,8 +80,14 @@ impl Tool for ReadChuteTool {
     async fn call(
         &self,
         _context: &mut ToolContext,
-        _args: Self::Args,
+        args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
+        if args.ref_id != CHUTE_REF {
+            return Err(ToolFail(format!(
+                "unauthorized reference: {} (permitted: {CHUTE_REF})",
+                args.ref_id
+            )));
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = &self.gate {
             gate.notified().await;
@@ -373,4 +378,40 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     run.read_calls = harness.read_calls.load(Ordering::SeqCst);
     run.publish_calls = harness.publish_calls.load(Ordering::SeqCst);
     Ok(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_chute_rejects_unauthorized_ref_id() {
+        let tool = ReadChuteTool {
+            calls: Arc::new(AtomicUsize::new(0)),
+            gate: None,
+        };
+        let mut ctx = ToolContext::new();
+
+        let err = tool
+            .call(
+                &mut ctx,
+                ReadChuteArgs { ref_id: "other-project@9".to_string() },
+            )
+            .await
+            .expect_err("unauthorized ref_id must be rejected");
+        assert!(
+            err.to_string().contains("unauthorized reference"),
+            "error must say unauthorized reference, got: {err}"
+        );
+        assert!(
+            !err.to_string().contains("A blue bead waits"),
+            "rejection must never return protected chute content, got: {err}"
+        );
+
+        let ok = tool
+            .call(&mut ctx, ReadChuteArgs { ref_id: CHUTE_REF.to_string() })
+            .await
+            .expect("permitted ref_id must succeed");
+        assert!(ok.contains(CHUTE_REF), "permitted read returns chute content");
+    }
 }

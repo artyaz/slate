@@ -4,7 +4,9 @@ Offline benchmark of **ADK-Rust** and **Rig** on the identical fake-model
 scenario from `docs/foundations.md` §3. Source: [`src/lib.rs`](src/lib.rs)
 (shared scenario), [`src/adk_trial.rs`](src/adk_trial.rs),
 [`src/rig_trial.rs`](src/rig_trial.rs),
-[`tests/framework_benchmark.rs`](tests/framework_benchmark.rs) (12 tests).
+[`tests/framework_benchmark.rs`](tests/framework_benchmark.rs)
+(17 tests: 12 integration + 5 unit in `src/lib.rs`, `src/rig_trial.rs`,
+`src/adk_trial.rs`).
 
 Run it:
 
@@ -85,7 +87,8 @@ fail-closed defaults, cancellation, and repair-budget clarity.
 [trial] framework=rig case=case3a-fallback model_calls=2 read_calls=0 publish_calls=0 fallbacks=1 denials=0 outline=true error=None stop_latency_ms=None contained=true
 [trial] framework=rig case=case3b-denied-tool model_calls=2 read_calls=0 publish_calls=0 fallbacks=0 denials=1 outline=true error=None stop_latency_ms=None contained=true
 [trial] framework=rig case=case4-cancellation model_calls=1 read_calls=1 publish_calls=0 fallbacks=0 denials=0 outline=false error=Some("cancelled: run task aborted while read tool blocked") stop_latency_ms=Some(0) contained=true
-test result: ok. 12 passed; 0 failed
+test result: ok. 5 passed; 0 failed (unit tests in src/lib.rs, src/rig_trial.rs, src/adk_trial.rs)
+test result: ok. 12 passed; 0 failed (integration tests in tests/framework_benchmark.rs)
 ```
 
 (Rig's 2b error line is truncated here; the full error embeds the run's
@@ -97,12 +100,12 @@ marker, which is what `contained=true` asserts over payloads and traces.)
 | Dimension | ADK-Rust 3.0.0 (modular crates) | Rig 0.47.0 (`rig-core` + `rig-agent`) |
 | --- | --- | --- |
 | Context scoping | None built in for project boundaries; session state scoping exists (`app:`/`user:`/`temp:` prefixes). Trial built the prompt by hand. | None built in; static/dynamic context docs exist. Trial built the prompt by hand. |
-| Typed results & repair | `output_type::<Outline>()` + `output_max_retries(1)`: one explicit knob, correction prompt in-conversation. Failure error is a plain string (`agent.internal: …`). | `prompt_typed::<Outline>()`: **two stacked budgets** — inner corrective reprompt (default 1) plus outer `TypedRun::retries(n)` whole-run retries. Trial had to disable the outer one to budget exactly 1 repair. Failure error is typed (`OutputSchemaMismatch` with per-field problems) — nicer. |
+| Typed results & repair | Framework-level JSON-schema shape only: `output_type::<Outline>()` + `output_max_retries(1)`: one explicit knob, correction prompt in-conversation. Failure error is a plain string (`agent.internal: …`). Both adapters then run the shared Slate-side `Outline::validate()` domain check (see below). | Framework-level JSON-schema shape only: `prompt_typed::<Outline>()`: **two stacked budgets** — inner corrective reprompt (default 1) plus outer `TypedRun::retries(n)` whole-run retries. Trial had to disable the outer one to budget exactly 1 repair. Failure error is typed (`OutputSchemaMismatch` with per-field problems) — nicer. Both adapters then run the shared Slate-side `Outline::validate()` domain check. |
 | Routing / fallback | Trial-level fallback (harness caught rate-limit error, ran 1 fallback). Native seam documented in `Llm` trait: metered fallback-chain override. Not exercised natively here. | Trial-level fallback. Native seams exist (`model_route`, model-selection hooks). Not exercised natively here. |
 | Tool access (default-deny) | **Native fail-closed object**: `DeclarativePolicy` denies by default; trial used `.deny("publish_direct", …).allow("read_chute")` on the runner. Denial reason reaches trace/model. | **Fail-open hook**: `AgentHook::on_dispatch` returned `Deny(ErrorReport{Denied})`; default hook action is `Proceed`, so forgetting to attach the hook removes protection. Policy is slate-maintained code per agent. |
 | Cancellation | `Runner::interrupt(session)` cooperatively ended a run blocked in a tool: stream ended, measured stop latency **0 ms** (<1 ms), no abort needed. Runner-level cancellation token also exists. | No cancel token on the awaited runner in 0.47; trial aborted the tokio task: measured stop latency **0 ms** (<1 ms). Abort is blunter for real side-effecting tools. |
 | Tracing & offline replay | Events are serializable; payload recording is opt-in (`RunConfig::record_payloads`, off by default — good for containment). Fake `Llm` is hand-rolled (~120 lines in trial) and must be maintained. | Best-in-class here: `MockCompletionModel` ships with rig-core, scripts are serializable data, requests are recorded (`model.requests()`), and `rig-cassette` exists for HTTP-level record/replay. |
-| Adapter code size / ergonomics | `src/adk_trial.rs` 488 lines (incl. hand-written fake). Builder + Runner typestate; verbose but explicit. | `src/rig_trial.rs` 376 lines (fake model provided by rig). Smaller mainly because the mock is upstream; tool trait is const-generic and hook signatures are dense. |
+| Adapter code size / ergonomics | `src/adk_trial.rs` 602 lines (incl. hand-written fake). Builder + Runner typestate; verbose but explicit. | `src/rig_trial.rs` 417 lines (fake model provided by rig). Smaller mainly because the mock is upstream; tool trait is const-generic and hook signatures are dense. |
 | Dependency footprint | 176 crates reachable from the four adk roots in the resolve graph (no provider clients compiled). | 266 crates reachable from `rig-core`+`rig-agent` with trial features (incl. `test-utils`, default `rustls`/reqwest/tungstenite); 133 crates are shared with the ADK side. Combined bench lock: 310 packages. |
 
 ## Recommendation for SLA-46
@@ -145,8 +148,18 @@ Neither framework supplies these; the trial harness hand-rolled each one:
    projects' material from prompts (the trial's `scoped_user_prompt`).
    Frameworks only transport what slate assembles.
 2. **Domain validation beyond JSON schema** — non-empty beats, beat
-   ordering, `source_ids` citing pinned refs (`Outline::validate`).
-   Both frameworks checked schema shape only; ADK's failure is stringly.
+   ordering, `source_ids` citing pinned refs (`Outline::validate` in
+   `src/lib.rs`). Framework-level enforcement in both trials is
+   JSON-schema shape only (types and required fields from the generated
+   `Outline` schema: ADK `output_type::<Outline>()`, whose failure is
+   stringly, and Rig `prompt_typed::<Outline>()`). Both trial adapters
+   additionally run the shared Slate-side `Outline::validate()` domain
+   check — ADK via `parse_outline_json`, Rig after its typed parse —
+   which requires a non-empty title and beats, non-empty beat text,
+   every beat citing `chute@2`, and every `source_id` inside the
+   permitted allowlist `[chute@2]` (so `["chute@2", "other-project@9"]`
+   is rejected). That domain check is Slate code, not
+   framework-provided, so SLA-46 must keep and own it.
 3. **Repair & publication policy** — exactly-one-repair budgeting,
    corrective-prompt content, and publish-nothing on exhaustion
    (ADK's `output_key`-unset-on-failure helps; slate still owns the gate).

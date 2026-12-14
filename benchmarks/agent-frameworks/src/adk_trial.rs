@@ -148,7 +148,18 @@ impl Tool for ReadChuteTool {
             "required": ["ref_id"]
         }))
     }
-    async fn execute(&self, _ctx: Arc<dyn ToolContext>, _args: Value) -> AdkResult<Value> {
+    async fn execute(&self, _ctx: Arc<dyn ToolContext>, args: Value) -> AdkResult<Value> {
+        let ref_id = args.get("ref_id").and_then(Value::as_str);
+        if ref_id != Some(CHUTE_REF) {
+            return Err(AdkError::unauthorized(
+                ErrorComponent::Tool,
+                "tool.unauthorized_reference",
+                format!(
+                    "unauthorized reference: {} (permitted: {CHUTE_REF})",
+                    ref_id.unwrap_or("<missing>")
+                ),
+            ));
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = &self.gate {
             gate.notified().await;
@@ -485,4 +496,107 @@ pub async fn run_cancellation() -> Result<TrialRun, String> {
     ));
     run.request_payloads = harness.model.requests.lock().expect("lock").clone();
     Ok(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adk_core::{CallbackContext, EventActions, MemoryEntry, ReadonlyContext};
+
+    struct TestContext {
+        content: Content,
+        actions: Mutex<EventActions>,
+    }
+
+    impl TestContext {
+        fn new() -> Self {
+            Self {
+                content: Content::new("user"),
+                actions: Mutex::new(EventActions::default()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ReadonlyContext for TestContext {
+        fn invocation_id(&self) -> &str {
+            "test"
+        }
+        fn agent_name(&self) -> &str {
+            "test"
+        }
+        fn user_id(&self) -> &str {
+            "user"
+        }
+        fn app_name(&self) -> &str {
+            "app"
+        }
+        fn session_id(&self) -> &str {
+            "session"
+        }
+        fn branch(&self) -> &str {
+            ""
+        }
+        fn user_content(&self) -> &Content {
+            &self.content
+        }
+    }
+
+    #[async_trait]
+    impl CallbackContext for TestContext {
+        fn artifacts(&self) -> Option<Arc<dyn adk_core::Artifacts>> {
+            None
+        }
+    }
+
+    #[async_trait]
+    impl ToolContext for TestContext {
+        fn function_call_id(&self) -> &str {
+            "call-123"
+        }
+        fn actions(&self) -> EventActions {
+            self.actions.lock().unwrap().clone()
+        }
+        fn set_actions(&self, actions: EventActions) {
+            *self.actions.lock().unwrap() = actions;
+        }
+        async fn search_memory(&self, _query: &str) -> AdkResult<Vec<MemoryEntry>> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn read_chute_rejects_unauthorized_ref_id() {
+        let tool = ReadChuteTool {
+            calls: Arc::new(AtomicUsize::new(0)),
+            gate: None,
+        };
+        let ctx: Arc<dyn ToolContext> = Arc::new(TestContext::new());
+
+        let err = tool
+            .execute(ctx.clone(), json!({ "ref_id": "other-project@9" }))
+            .await
+            .expect_err("unauthorized ref_id must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("unauthorized reference"),
+            "error must say unauthorized reference, got: {msg}"
+        );
+        assert!(
+            !msg.contains("A blue bead waits"),
+            "rejection must never return protected chute content, got: {msg}"
+        );
+
+        let missing = tool
+            .execute(ctx.clone(), json!({}))
+            .await
+            .expect_err("missing ref_id must be rejected");
+        assert!(missing.to_string().contains("unauthorized reference"));
+
+        let ok = tool
+            .execute(ctx, json!({ "ref_id": CHUTE_REF }))
+            .await
+            .expect("permitted ref_id must succeed");
+        assert_eq!(ok["ref"], json!(CHUTE_REF));
+    }
 }
