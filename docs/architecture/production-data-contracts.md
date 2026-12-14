@@ -44,7 +44,7 @@ case-folded similarity.
 | `shortId` | `short:<slug>` | One short inside the project, e.g. `short:last-drop` |
 | `runId` | `run:<slug>` | One attempt at a specific short revision |
 | `setupId` | `setup:<slug>` | The Chunk 0 setup record |
-| `chunkId` | `chunk:<n>` | `chunk:0` for setup; `chunk:1`..`chunk:N` for timed chunks |
+| `chunkId` | `chunk:0` (setup only); `chunk:<n>` with `n >= 1` (timed only) | Role-locked: `setup.chunkId` is exactly `chunk:0`, a timed chunk's `chunkId` is a nonzero `chunk:<n>` and must equal `chunk:<index>` (§8 step 11) |
 | `beatId` | `beat:<slug>` | One story beat; unique across the whole short |
 | `shotId` | `shot:<n>` | One shot on the timeline |
 | `lineId` | `line:<slug>` | One attributed line inside a shot |
@@ -141,8 +141,17 @@ each is load-bearing:
 3. Setup is a separate top-level object, never an entry in `chunks[]`,
    so it cannot enter the timeline coverage calculation at all.
 
-Assigning any frame range, duration, speech, or captions to Chunk 0 is
-rejected with the structured code `TIMED_SETUP` (§8).
+Assigning any frame range, duration, screen time, speech, or captions
+to Chunk 0 is rejected with the structured code `TIMED_SETUP` (§8). The
+classification is 1-to-1 with the schema and pipeline: **any**
+schema or semantic failure on `setup.frameRange`,
+`setup.durationFrames` (likewise `setup.durationSeconds`),
+`setup.screenTimeFrames`, a nonzero `setup.speechInEditFrames`, or a
+nonzero `setup.captionsInEdit` — that is, any timing, screen-time,
+edit-speech, or caption violation on `setup` — is classified as
+`TIMED_SETUP`, never as the generic `SCHEMA_INVALID`. The setup chunk
+identifier is likewise role-locked: `setup.chunkId` must be exactly
+`chunk:0`, and a timed chunk must never carry `chunk:0` (§2, §8).
 
 ## 5. Time: integer frames `[start, end)` at positive `fps`
 
@@ -237,7 +246,7 @@ code, so every invalid bundle produces exactly one declared code:
 | --- | --- | --- | --- |
 | 1 | `json-parse` | `INVALID_JSON` | The file parses as JSON |
 | 2 | `version-dispatch` | `UNSUPPORTED_SCHEMA_VERSION` | `schemaVersion` is the integer 1, checked before any v1 schema work |
-| 3 | `schema` | `SCHEMA_INVALID` (or `TIMED_SETUP` for a setup `frameRange` failure) | Validates against `production-handoff.v1.schema.json` |
+| 3 | `schema` | `SCHEMA_INVALID` (or `TIMED_SETUP` for any timing/screen-time/edit-speech/caption failure on `setup`) | Validates against `production-handoff.v1.schema.json`; `setup.chunkId` must be `chunk:0` and each timed `chunkId` must match `^chunk:[1-9][0-9]*$` |
 | 4 | `semantic-duplicate-beat-id` | `DUPLICATE_BEAT_ID` | Beat IDs unique bundle-wide, across chunks and shots |
 | 5 | `semantic-unknown-speaker` | `UNKNOWN_SPEAKER` | Every line `speakerId` resolves in Chunk 0 or the pinned directory |
 | 6 | `semantic-run-id` | `RUN_ID_MISMATCH` | Top-level `runId` equals `run.runId` |
@@ -245,15 +254,25 @@ code, so every invalid bundle produces exactly one declared code:
 | 8 | `semantic-frame-range` | `FRAME_RANGE_INVALID` | Every `frameRange` has `end > start` |
 | 9 | `semantic-timeline` | `TIMELINE_GAP` / `TIMELINE_OVERLAP` | Timed chunks cover `[0, totalFrames)` exactly |
 | 10 | `semantic-artifact-grant` | `ARTIFACT_GRANT_PROJECT_MISMATCH` | Every artifact `grantRef` equals `grant:<projectId>@<projectRevision>` (§2) |
+| 11 | `semantic-chunk-id-index` | `CHUNK_ID_INDEX_MISMATCH` | Every timed chunk's `chunkId` equals `chunk:<index>` exactly, for its `index >= 1` |
 
-Two classification rules matter for the fixtures. First, a step-3
-schema failure located on `setup.frameRange` (the always-false property
-or the `not`-required clause) is reported as the specific code
-`TIMED_SETUP`, not the generic `SCHEMA_INVALID`: same stage, precise
-code. Second, steps 4–10 are semantic because JSON Schema cannot express
-them (cross-chunk uniqueness, speaker resolution against two sources,
+Two classification rules matter for the fixtures. First, the
+`TIMED_SETUP` classification matches the schema and this pipeline
+1-to-1: **any** schema or semantic failure on `setup.frameRange` (the
+always-false property or the `not`-required clause),
+`setup.durationFrames` (likewise `setup.durationSeconds`),
+`setup.screenTimeFrames`, a nonzero `setup.speechInEditFrames`, or a
+nonzero `setup.captionsInEdit` is reported as the specific code
+`TIMED_SETUP`, not the generic `SCHEMA_INVALID` — that is, any timing,
+screen-time, edit-speech, or caption violation on `setup`, at whichever
+pipeline stage it is detected. The `invalid-timed-setup.json` fixture
+proves the `frameRange` case; the same rule covers a nonzero
+`speechInEditFrames` or a nonzero `captionsInEdit` identically. Second,
+steps 4–11 are semantic because JSON Schema cannot express them
+(cross-chunk uniqueness, speaker resolution against two sources,
 duration arithmetic over two fields, exact coverage, artifact grant
-binding to the pinned project). Step 7 owns both duration bounds
+binding to the pinned project, and timed-chunk `chunkId`/`index`
+equality). Step 7 owns both duration bounds
 because the schema sets `"minimum": 0` on `totalFrames`, so zero and
 overlong durations alike reach step 7 and emit `DURATION_OUT_OF_RANGE`
 rather than a step-3 `SCHEMA_INVALID`. Each semantic
@@ -274,6 +293,19 @@ Artifact grants likewise deserve one precise statement: every
 `projectId` and `projectRevision`. A grant naming any other project or
 revision is rejected at step 10 with `ARTIFACT_GRANT_PROJECT_MISMATCH`;
 the schema pattern alone never authorizes a cross-project read (§2).
+
+Timed chunk identifiers deserve one precise statement: the schema
+role-locks the two `chunkId` fields — `setup.chunkId` must be exactly
+`chunk:0` (with the line-terminator ban), and a timed chunk's `chunkId`
+must match `^chunk:[1-9][0-9]*$` (a nonzero positive chunk number, never
+`chunk:0`). JSON Schema cannot compare across fields, so step 11
+additionally requires every timed chunk's `chunkId` to equal
+`chunk:<index>` exactly for its own `index >= 1`. A chunk with
+`index: 2` and `chunkId: "chunk:3"` is schema-valid in shape but is
+rejected at step 11 with `CHUNK_ID_INDEX_MISMATCH`, never silently
+renumbered or accepted. By contrast `setup.chunkId: "chunk:7"` and a
+timed `chunkId: "chunk:0"` already fail the step-3 schema role locks
+and never reach step 11.
 
 ## 9. Fixtures and expected outcomes
 
@@ -320,7 +352,13 @@ rejected semantically with `ARTIFACT_GRANT_PROJECT_MISMATCH`; that a
 line terminator in an `entryState` key (`bead@3` followed by LF) is
 schema-invalid via `propertyNames`; and that both `totalFrames: 0` and
 `totalFrames: 7201` at 24 fps pass the schema and emit
-`DURATION_OUT_OF_RANGE` at step 7. Schema validation of a bundle is
+`DURATION_OUT_OF_RANGE` at step 7; that `setup.chunkId: "chunk:7"` and
+a timed `chunkId: "chunk:0"` are schema-invalid at step 3 while
+`index: 2` with `chunkId: "chunk:3"` passes the schema shape but is
+rejected at step 11 with `CHUNK_ID_INDEX_MISMATCH`; and that failures
+on `setup.frameRange`, `setup.durationFrames`, a nonzero
+`setup.speechInEditFrames`, and a nonzero `setup.captionsInEdit` each
+classify as `TIMED_SETUP`. Schema validation of a bundle is
 the receiving stage's job at handoff time; the commands above prove
 the artifacts themselves are well-formed and behave as declared.
 

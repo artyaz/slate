@@ -122,7 +122,7 @@
       "type": "string",
       "pattern": "^chunk:[0-9]+$",
       "allOf": [{ "not": { "pattern": "[\\r\\n\\u2028\\u2029]" } }],
-      "description": "Chunk identifier: chunk:0 for setup, chunk:1..N for timed chunks. A chunk is a span of story work, neither a shot nor a model call."
+      "description": "Generic chunk identifier, used only for model-attempt traceability links (run.modelAttempts[].chunkId). Role-bearing chunkId fields are stricter and do not use this definition: setup.chunkId is const chunk:0, and timedChunk.chunkId must match ^chunk:[1-9][0-9]*$ (a nonzero timed chunk; the semantic step additionally requires it to equal chunk:<index>). A chunk is a span of story work, neither a shot nor a model call."
     },
     "shotId": {
       "type": "string",
@@ -229,7 +229,12 @@
       "additionalProperties": false,
       "properties": {
         "setupId": { "$ref": "#/$defs/setupId" },
-        "chunkId": { "$ref": "#/$defs/chunkId" },
+        "chunkId": {
+          "type": "string",
+          "const": "chunk:0",
+          "not": { "pattern": "[\\r\\n\\u2028\\u2029]" },
+          "description": "Chunk 0 setup identifier. Role-locked to const chunk:0: any other value (e.g. chunk:7) is schema-invalid, and line terminators are rejected. Timed chunks must never use chunk:0."
+        },
         "kind": { "const": "setup" },
         "timed": { "const": false },
         "frameRange": {
@@ -346,7 +351,12 @@
       "required": ["chunkId", "index", "kind", "frameRange", "shots", "upstreamRefs"],
       "additionalProperties": false,
       "properties": {
-        "chunkId": { "$ref": "#/$defs/chunkId" },
+        "chunkId": {
+          "type": "string",
+          "pattern": "^chunk:[1-9][0-9]*$",
+          "not": { "pattern": "[\\r\\n\\u2028\\u2029]" },
+          "description": "Timed chunk identifier. Role-locked to a nonzero positive chunk number (^chunk:[1-9][0-9]*$): chunk:0 is schema-invalid here because chunk:0 is reserved for setup. The pattern checks shape only; the mandatory semantic step (pipeline step 11) additionally requires chunkId to equal chunk:<index> exactly for this chunk's index >= 1, rejected with CHUNK_ID_INDEX_MISMATCH otherwise."
+        },
         "index": { "type": "integer", "minimum": 1 },
         "kind": { "const": "timed" },
         "frameRange": { "$ref": "#/$defs/frameRange" },
