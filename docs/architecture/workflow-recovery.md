@@ -46,7 +46,14 @@ Redis, RabbitMQ, Temporal daemon, or network service. The restart scenario
 ran advances on the `sync` queue driver (inline dispatch) plus
 `workflow:recover` to wake the overdue run; the `database` queue driver is
 the framework default for a real worker process but was not exercised here
-(see Limits).
+(see Limits). The same file also holds the prototype's two app tables,
+created alongside the five `workflow_*` tables: `app_dispatch_claims`
+(one row per `request_key`: `phase`, locally journaled `local_output`)
+and `app_provider_outcomes` (the mock provider's ledger, one row per
+`request_key`: the real `output` and its `executions` count). Both are
+written through short-lived rusqlite connections and read back through
+fresh ones, so B2's claim is proven durable by reopening the file with
+the `Application` dropped, not by any in-process state.
 
 ## Observed behavior
 
@@ -54,7 +61,7 @@ the framework default for a real worker process but was not exercised here
 | --- | --- |
 | A: fan-out, stop, restart, join | `shot-01` body ran **1** time in total; after dropping the whole `Application` and rebuilding it on the same file, the journal showed `shot-01` completed with 1 try before any new advance. `shot-02` ran **2** times (1 transient failure, 1 success on recovery). `join` ran **1** time and the run output was `shot-01-output\|shot-02-output`. |
 | B1: crash window, no guard | Step body performed the external effect, then failed before journaling. On retry the body ran again: external effects = **2**. The store alone does **not** prevent this duplicate. |
-| B2: crash window, durable claim | Same crash, but the step claimed a durable key before the effect (stand-in for Slate's SQLite `RequestKey` claim). Retry returned the cached output; external effects = **1**. |
+| B2: crash window, durable SQLite claim + `OutcomeUnknown` reconciliation | Attempt 1 durably inserted a claim row (`app_dispatch_claims`, phase `dispatched`, no local output) in the same SQLite file before calling the mock provider; the provider recorded its real output (`provider-output-1-for-…`) in its durable ledger (`app_provider_outcomes`) keyed by `request_key`; attempt 1 then crashed before journaling locally. After dropping the whole `Application`, fresh connections to the reopened file still read phase `dispatched` with `local_output` NULL and provider executions = **1**. The recovery retry surfaced `OutcomeUnknown` exactly once, did not re-invoke the provider and fabricated nothing: it reconciled by querying the provider ledger by `request_key`, journaled the recovered real output into the claim (phase `completed`), and completed with exactly that ledger output. Provider executions stayed **1** in both the observation counter and the durable ledger. |
 | B3: duplicate start | Two starts with the same `PendingStart::unique` key while the run was unfinished produced `Started::New(id)` then `Started::Existing(id)` with the same ID — one saved run. Resuming its wait token completed it. |
 | C1: retry then success | `shot-02` failed twice, succeeded on try 3 of `tries(3)`; `shot-01` still ran exactly once; join output stayed timeline-ordered. |
 | C2: retry ceiling | Always-failing step with `tries(2)` ended the run `Failed` after exactly 2 executions; the run error names the step. |
@@ -81,16 +88,27 @@ is idempotency at the effect site (B2), which is backend-independent.
 These pieces are Slate's responsibility under the chosen backend:
 
 1. **Idempotency claim before dispatch** — durable `RequestKey` claim
-   (`Preparing` → `Dispatched`) taken before any provider call, so a
-   replayed step returns the cached output instead of re-calling (B2).
-2. **Durable output cache** keyed by `RequestKey`, written with the claim,
-   so recovery can return the original provider result.
+   (`Preparing` → `Dispatched`) taken before any provider call. Claim
+   state lives in a real SQLite table in the application database file
+   (`app_dispatch_claims` in B2), never in worker memory, so it survives
+   a process restart (B2's reopen proof).
+2. **No fabricated or blindly cached output on the crash-window retry** —
+   a claim left in `Dispatched` with no locally journaled output is
+   `OutcomeUnknown`, per `ports-and-contracts.md` sections 1 and 3. The
+   prototype's output column stays NULL until reconciliation journals the
+   provider's real output into it (B2); there is no locally invented
+   fallback value.
 3. **Spend reservation and settlement** around paid calls: reserve before
    dispatch, settle on journaled success, release on terminal failure —
    the crash window otherwise leaks or double-charges budget.
 4. **Unknown-outcome reconciliation** — a claim left in `Dispatched`
    after a crash means the provider may or may not have executed; query
-   the provider by idempotency key before deciding to retry or reuse.
+   the provider by `request_key` (or provider job ID) before deciding to
+   retry or reuse, and halt as `OutcomeUnknown` while no provider outcome
+   is known. B2 covers the branch where the ledger has the outcome: the
+   retry recovered it with provider executions still at **1**. The
+   no-outcome-yet branch halts with an `OutcomeUnknown` error in the
+   prototype step but is not separately exercised by a scenario.
 5. **Deterministic timeline join** — assemble shot outputs sorted by
    timeline index (C3); never by completion order.
 6. **Unique run key per logical job** (`PendingStart::unique`, B3) so a
@@ -104,8 +122,11 @@ These pieces are Slate's responsibility under the chosen backend:
 ## Limits of this prototype
 
 - Worker restart = dropping and rebuilding the `Application` in-process
-  (clean drop, not `kill -9`); execution counters model the external
-  provider and claim store living outside the worker.
+  (clean drop, not `kill -9`). The dispatch claim and the mock provider's
+  ledger are durable SQLite tables read back through fresh connections
+  after the drop (B2), but the mock provider itself still runs in the
+  test process; the step-body/provider execution counters are observation
+  only and store no claim state.
 - Advances after restart used the `sync` queue + `workflow:recover`; a
   separate `database`-queue worker process was not exercised.
 - Backoff passage was simulated with the application test clock

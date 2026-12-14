@@ -1,30 +1,37 @@
 //! SLA-41 prototype: Laravel Rust 0.3.0 durable-workflow recovery on SQLite.
 //!
 //! This library defines the workflows under test and the observation harness.
-//! The execution counters model the *external world* a real deployment would
-//! have (the media provider and Slate's durable claim store): they live
-//! outside the worker `Application`, so they survive the simulated worker
-//! restart exactly like a provider-side effect or a persisted claim would.
-//! What restarts in these tests is the worker itself: the whole `Application`
-//! is dropped and a fresh one is built against the same SQLite file.
+//! The execution counters only observe step-body runs and mock-provider
+//! executions; they are not storage. The crash-window claim and the mock
+//! provider's side-effect ledger are real durable SQLite tables
+//! (`app_dispatch_claims` and `app_provider_outcomes`) in the same database
+//! file as the workflow store, written through short-lived connections and
+//! read back through fresh ones, so they genuinely survive dropping the
+//! worker `Application` and reopening the file. What restarts in these
+//! tests is the worker itself: the whole `Application` is dropped and a
+//! fresh one is built against the same SQLite file.
 //!
 //! The tests in `tests/recovery.rs` drive real workflow advances against the
 //! framework's database workflow store (five `workflow_*` tables in a local
 //! SQLite file). No Redis, RabbitMQ, Temporal, or network service is used.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+use rusqlite::OptionalExtension;
 
 use laravel::queue::Queueable;
 use laravel::workflow::{workflow, Run};
 use serde::{Deserialize, Serialize};
 
-/// Execution counts and simulated durable claims for one test scenario.
+/// Execution counts observed for one test scenario.
 ///
 /// Keyed by a per-scenario `tag` in a process-wide registry so parallel tests
-/// never share observations.
+/// never share observations. These counters are observation only: the
+/// durable dispatch claim and the mock provider ledger live in SQLite
+/// (`app_dispatch_claims` / `app_provider_outcomes`), never here.
 #[derive(Debug, Default)]
 pub struct ShotCounters {
     shot_01_executions: AtomicUsize,
@@ -32,7 +39,8 @@ pub struct ShotCounters {
     join_executions: AtomicUsize,
     external_effects: AtomicUsize,
     single_render_executions: AtomicUsize,
-    claims: Mutex<HashSet<String>>,
+    outcome_unknown_seen: AtomicUsize,
+    reconciliations: AtomicUsize,
 }
 
 impl ShotCounters {
@@ -81,11 +89,24 @@ impl ShotCounters {
         self.single_render_executions.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Atomically claim `key`; returns `true` when this caller took the claim.
-    /// This stands in for Slate's durable SQLite `RequestKey` claim: the
-    /// first caller to insert the key owns the external effect.
-    fn claim(&self, key: &str) -> bool {
-        self.claims.lock().unwrap().insert(key.to_owned())
+    /// How many times a retry observed a `dispatched` claim with no local
+    /// output, i.e. how many times it surfaced `OutcomeUnknown`.
+    pub fn outcome_unknown_seen(&self) -> usize {
+        self.outcome_unknown_seen.load(Ordering::SeqCst)
+    }
+
+    /// How many times a retry reconciled an unknown outcome against the
+    /// provider ledger by `request_key`.
+    pub fn reconciliations(&self) -> usize {
+        self.reconciliations.load(Ordering::SeqCst)
+    }
+
+    fn bump_outcome_unknown(&self) {
+        self.outcome_unknown_seen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn bump_reconciliation(&self) {
+        self.reconciliations.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -171,20 +192,150 @@ impl SingleShotRender {
     }
 }
 
+/// Open a short-lived connection to the scenario database file and ensure
+/// the prototype's own tables exist in it, alongside the five framework
+/// `workflow_*` tables: `app_dispatch_claims` (the local durable claim,
+/// one row per `request_key`, `phase` plus the locally journaled output)
+/// and `app_provider_outcomes` (the mock provider's side-effect ledger,
+/// one row per `request_key`, recording the real provider output and how
+/// many times the provider actually executed for that key).
+fn open_app_db(db_path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open(db_path)?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS app_dispatch_claims (\
+             request_key TEXT PRIMARY KEY, \
+             phase TEXT NOT NULL CHECK (phase IN ('preparing', 'dispatched', 'completed')), \
+             local_output TEXT\
+         );\
+         CREATE TABLE IF NOT EXISTS app_provider_outcomes (\
+             request_key TEXT PRIMARY KEY, \
+             output TEXT NOT NULL, \
+             executions INTEGER NOT NULL\
+         );",
+    )?;
+    Ok(conn)
+}
+
+/// Create the prototype's app tables in the database file at `db_path`.
+/// The guarded crash-window step also ensures them on each run; this lets
+/// a scenario create them up front, before the first workflow starts.
+pub fn migrate_app_tables(db_path: &Path) {
+    open_app_db(db_path).expect("create app tables");
+}
+
+/// Read one dispatch claim through a fresh connection: `(phase, local_output)`.
+/// `("dispatched", None)` is the crash-window state: the provider may have
+/// executed, but nothing was journaled locally, so the outcome is unknown.
+pub fn dispatch_claim_state(db_path: &Path, request_key: &str) -> Option<(String, Option<String>)> {
+    let conn = open_app_db(db_path).expect("open app db");
+    conn.query_row(
+        "SELECT phase, local_output FROM app_dispatch_claims WHERE request_key = ?1",
+        [request_key],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .ok()
+}
+
+/// Read the mock provider's recorded real output for `request_key` through
+/// a fresh connection, or `None` if the provider never executed for it.
+pub fn provider_outcome(db_path: &Path, request_key: &str) -> Option<String> {
+    let conn = open_app_db(db_path).expect("open app db");
+    conn.query_row(
+        "SELECT output FROM app_provider_outcomes WHERE request_key = ?1",
+        [request_key],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+/// How many times the mock provider actually executed for `request_key`,
+/// per its durable ledger (0 when it never executed).
+pub fn provider_executions(db_path: &Path, request_key: &str) -> i64 {
+    let conn = open_app_db(db_path).expect("open app db");
+    conn.query_row(
+        "SELECT executions FROM app_provider_outcomes WHERE request_key = ?1",
+        [request_key],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// The mock provider's execute operation: the paid external call. Each
+/// execution generates a fresh, distinct output, records it in the
+/// provider ledger keyed by `request_key`, and returns the real output.
+/// Reconciliation never comes through here; it only reads the ledger.
+fn provider_execute(
+    conn: &rusqlite::Connection,
+    counters: &ShotCounters,
+    request_key: &str,
+) -> rusqlite::Result<String> {
+    let executions: i64 = conn
+        .query_row(
+            "SELECT executions FROM app_provider_outcomes WHERE request_key = ?1",
+            [request_key],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let executions = executions + 1;
+    let output = format!("provider-output-{executions}-for-{request_key}");
+    conn.execute(
+        "INSERT INTO app_provider_outcomes (request_key, output, executions) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(request_key) DO UPDATE SET output = excluded.output, \
+             executions = excluded.executions",
+        (request_key, &output, executions),
+    )?;
+    counters.bump_external();
+    Ok(output)
+}
+
+/// The mock provider's lookup operation: a read of its ledger by
+/// `request_key`. This is the reconciliation query; it performs no
+/// execution and changes no provider state.
+fn provider_lookup(
+    conn: &rusqlite::Connection,
+    request_key: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT output FROM app_provider_outcomes WHERE request_key = ?1",
+        [request_key],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn sqlite_err(error: rusqlite::Error) -> laravel::Error {
+    laravel::Error::msg(format!("app sqlite: {error}"))
+}
+
 /// Workflow whose only step simulates an external side effect (a paid
 /// provider call) that commits *before* the step result is journaled.
 ///
 /// The first execution performs the effect and then fails, which is the
 /// observable equivalent of crashing after dispatch but before the workflow
 /// store records the step output. With `guarded = false` the retry performs
-/// the effect a second time. With `guarded = true` the step first takes a
-/// durable claim (the harness stand-in for Slate's `RequestKey` claim with
-/// `Preparing`/`Dispatched` fencing); the retry sees the claim and returns
-/// the cached output without repeating the effect.
+/// the effect a second time.
+///
+/// With `guarded = true` the step follows the wait-before-dispatch protocol
+/// in `docs/architecture/ports-and-contracts.md` section 1, simplified to
+/// the crash window itself: attempt 1 durably inserts the claim
+/// (`phase = 'dispatched'`) in `app_dispatch_claims` *before* calling the
+/// provider, the provider records its real output in
+/// `app_provider_outcomes` keyed by `request_key`, and attempt 1 then
+/// crashes before journaling any local output. The retry finds the
+/// `dispatched` claim with no local output, surfaces `OutcomeUnknown`,
+/// does not re-invoke the provider and does not fabricate an output: it
+/// reconciles by querying the provider ledger for `request_key`, journals
+/// the recovered real output into the claim, and returns it. If the ledger
+/// has no outcome for the key, the step halts with an `OutcomeUnknown`
+/// error instead, exactly as a `Dispatched` claim must.
 #[derive(Debug, Clone, Serialize, Deserialize, Queueable)]
 pub struct CrashWindowRender {
     pub tag: String,
     pub guarded: bool,
+    /// Path of the scenario SQLite file holding both the workflow store
+    /// and the app tables. Serialized with the run so a restarted worker
+    /// reopens the same file.
+    pub db_path: String,
 }
 
 #[workflow(name = "slate41.crash_window_render")]
@@ -192,23 +343,72 @@ impl CrashWindowRender {
     async fn handle(self, run: &Run) -> laravel::Result<String> {
         let tag = self.tag.clone();
         let guarded = self.guarded;
+        let db_path = self.db_path.clone();
         run.step("external-effect", async move {
             let counters = counters(&tag);
-            if guarded {
-                let key = format!("{tag}:external-effect");
-                if !counters.claim(&key) {
-                    return Ok("cached-output".to_string());
+            if !guarded {
+                return if counters.bump_external() == 1 {
+                    Err(laravel::Error::msg(
+                        "simulated crash after external effect, before journal commit",
+                    ))
+                } else {
+                    Ok("external-output".to_string())
+                };
+            }
+
+            let request_key = format!("{tag}:external-effect");
+            let conn = open_app_db(Path::new(&db_path)).map_err(sqlite_err)?;
+            let claim: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT phase, local_output FROM app_dispatch_claims \
+                     WHERE request_key = ?1",
+                    [&request_key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(sqlite_err)?;
+
+            match claim {
+                // Already reconciled and journaled locally: replay only.
+                Some((_, Some(local_output))) => Ok(local_output),
+                // Dispatched, but nothing journaled locally: the provider
+                // may have executed. This is `OutcomeUnknown`: never
+                // re-dispatch blindly and never invent an output. Query
+                // the provider ledger by `request_key` to reconcile.
+                Some((_phase, None)) => {
+                    counters.bump_outcome_unknown();
+                    match provider_lookup(&conn, &request_key).map_err(sqlite_err)? {
+                        Some(real_output) => {
+                            conn.execute(
+                                "UPDATE app_dispatch_claims SET phase = 'completed', \
+                                 local_output = ?2 WHERE request_key = ?1",
+                                (&request_key, &real_output),
+                            )
+                            .map_err(sqlite_err)?;
+                            counters.bump_reconciliation();
+                            Ok(real_output)
+                        }
+                        None => Err(laravel::Error::msg(format!(
+                            "OutcomeUnknown: claim {request_key} is dispatched with no \
+                             local output and no provider outcome to reconcile yet"
+                        ))),
+                    }
                 }
-                counters.bump_external();
-                Err(laravel::Error::msg(
-                    "simulated crash after external effect, before journal commit",
-                ))
-            } else if counters.bump_external() == 1 {
-                Err(laravel::Error::msg(
-                    "simulated crash after external effect, before journal commit",
-                ))
-            } else {
-                Ok("external-output".to_string())
+                // First attempt: durably claim `dispatched` before the
+                // provider call, execute once, then crash before any
+                // local journaling of the provider's output.
+                None => {
+                    conn.execute(
+                        "INSERT INTO app_dispatch_claims (request_key, phase, local_output) \
+                         VALUES (?1, 'dispatched', NULL)",
+                        [&request_key],
+                    )
+                    .map_err(sqlite_err)?;
+                    provider_execute(&conn, &counters, &request_key).map_err(sqlite_err)?;
+                    Err(laravel::Error::msg(
+                        "simulated crash after dispatch, before local journal commit",
+                    ))
+                }
             }
         })
         .tries(3)

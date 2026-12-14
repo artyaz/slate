@@ -18,3 +18,8 @@ description = "SLA-41 offline prototype: Laravel Rust 0.3.0 durable-workflow rec
 laravel-rust = { version = "=0.3.0", default-features = false, features = ["database-sqlite"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Direct SQLite access for the prototype's own app tables
+# (`app_dispatch_claims`, `app_provider_outcomes`) in the same database
+# file as the workflow store. Already transitive via laravel-rust's
+# `database-sqlite` feature; pinned exactly to the locked version.
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
