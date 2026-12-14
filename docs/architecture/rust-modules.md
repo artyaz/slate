@@ -144,7 +144,7 @@ context: pinned references the role may see, nothing else. It enforces a
 default-deny tool allowlist. A skill cannot grant itself tools. The skill loader
 in this crate loads a pinned skill package, checks its contract version and
 capabilities against run policy, and rejects invalid packages without falling
-back to unvalidated instructions. Which framework wins is decided by the SLA-35
+back to unvalidated instructions. Which framework wins is decided by the SLA-32
 trial on identical fake transcripts. `slate-workflow` does not care which wins.
 
 ### `slate-media`: bounded child processes
@@ -166,7 +166,7 @@ loads config, constructs the SQLite store, the artifact store, the agent adapter
 and the media adapters, and injects them into `slate-workflow`. It contains no
 domain rules and no port implementations. In Phase 1 the CLI runner drives the
 workflow in-process. Laravel Rust durable workflow/queue execution is adopted
-only after SLA-35 proves a two-shot split and join on the intended backend. If
+only after SLA-41 proves a two-shot split and join on the intended backend. If
 adopted, a worker process hosts the same `slate-workflow` code behind the same
 ports. The offline application does not depend on that decision.
 
@@ -263,7 +263,7 @@ is required for Phase 1.
 | Blender renderer (`slate-media`) | Separate OS child process, per-run directory | Blender can crash, leak, or run long. Process isolation bounds it. Timeout and limits apply per render. |
 | Sound / local TTS and mix (`slate-media`) | Separate OS child process when a local binary is used; recorded clips in-process data when offline | Local TTS is an external binary with its own limits. Recorded voice/effects are fixture files for the offline baseline. |
 | FFmpeg encoder + decoder (`slate-media`) | Separate OS child processes, per-run directory | Encoding is CPU-heavy and long-running. Decode verification is a second bounded invocation, so planned length never stands in for proof. |
-| Laravel Rust durable workflow/queue | Not required in Phase 1; separate worker process only if SLA-35 adopts it | The CLI runner drives the workflow directly. Any future queue/worker sits behind the same ports and never enters the domain. |
+| Laravel Rust durable workflow/queue | Not required in Phase 1; separate worker process only if SLA-41 adopts it | The CLI runner drives the workflow directly. Any future queue/worker sits behind the same ports and never enters the domain. |
 | Redis, S3/object storage, web UI, render farm | Not present in Phase 1 | None is needed to prove one film on one machine. Adding one later is an adapter change behind a port, not a core change. |
 | Development orchestrator | Outside the production binary entirely | Separate tooling, separate credentials, separate state. See section 6. |
 
@@ -311,6 +311,7 @@ wiring time with an actionable message, before any paid dispatch.
 
 - Product baseline: [foundations.md](../foundations.md) sections 1-2.
 - Trait signatures and offline testing: [ports-and-contracts.md](./ports-and-contracts.md).
-- Framework trial (ADK-Rust vs Rig) and split/join proof: SLA-35.
-- Offline recovery proof: SLA-41, SLA-71. One real film: SLA-86.
+- Workspace bootstrap: SLA-35.
+- Agent framework trial (ADK-Rust vs Rig): SLA-32.
+- Workflow split/join and offline recovery proof: SLA-41, SLA-71. One real film: SLA-86.
 
