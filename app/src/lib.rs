@@ -8,5 +8,6 @@ pub mod config;
 pub mod dev_review;
 pub mod dev_worktree;
 pub(crate) mod json;
+pub mod last_drop;
 pub mod production;
 pub mod wiring;

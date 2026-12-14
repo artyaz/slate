@@ -1,0 +1,32 @@
+{
+  "schema": "slate.production-manifest",
+  "schemaVersion": 1,
+  "title": "The Last Drop",
+  "projectId": "proj:last-drop-world",
+  "shortId": "short:last-drop",
+  "inputs": {
+    "storyboard": "story-storyboard.json",
+    "audioCues": "audio-cues.json",
+    "expectedPoses": "expected-poses.json",
+    "primitiveAssets": "primitive-assets.json",
+    "projectDirectory": "project-directory.json"
+  },
+  "target": {
+    "widthPx": 1080,
+    "heightPx": 1920,
+    "fps": 24,
+    "frameCount": 360,
+    "durationSeconds": 15.0,
+    "cuts": [120, 240],
+    "contactFrame": 228,
+    "holdStartFrame": 336
+  },
+  "render": {
+    "widthPx": 270,
+    "heightPx": 480
+  },
+  "audio": {
+    "sampleRateHz": 48000,
+    "channels": 2
+  }
+}
