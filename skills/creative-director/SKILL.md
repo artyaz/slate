@@ -29,7 +29,7 @@ A local override has short scope. For the gauge explainer, Chunk 0 instantiates 
 
 Use integer frame ranges `[start, end)`. Pacing starts at frame `0`, each beat starts at the preceding beat's exclusive end, and the final beat ends at `frameCount`. No gaps, overlaps, empty intervals, or out-of-range frames. Keep `frameCount / fps` at or below 300 seconds. Use cuts to clarify a beat, not conceal a required action or state change. Follow pinned motion rules continuously and monotonically where specified.
 
-Keep untimed Chunk 0 asset/canon resolution out of the edit (zero screen time); begin timed picture at frame 0 with the opening tableau beat `[0,120)`.
+Keep untimed Chunk 0 asset/canon resolution out of the edit (zero screen time); begin timed picture at frame 0 with the opening tableau beat (using `[0,120)` for the 24-fps, 360-frame reference cut, and scaling beat durations proportionally within `[0, frameCount)` for other valid durations).
 
 For the reference cut at 24 fps and 360 frames, use the two hard cuts at frames 120 and 240. Make the causal contact at frame 228 visible, then show the consequence after the cut at 240. Reserve frames 336–359 for an unchanged, readable final hold. The hold is part of the payoff, not spare time to fill with new action.
 
