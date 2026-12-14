@@ -44,9 +44,10 @@ use slate_ports::{
 use slate_storage::{sha256_hex, LocalArtifactStore, LocalRunStore};
 use slate_workflow::scrub_credentials;
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Exit code: usage or validation error.
 pub const EXIT_USAGE: u8 = 2;
@@ -548,6 +549,11 @@ fn validate_audio_cues(
     for cue in cues {
         let id = obj_str(cue, "id", what)?.to_string();
         let (start_frame, end_frame) = cue_range(cue, what)?;
+        if by_id.contains_key(&id) {
+            return Err(Failure::usage(format!(
+                "audio cue sheet contains duplicate cue id {id}"
+            )));
+        }
         by_id.insert(
             id.clone(),
             AudioCueSpec {
@@ -590,6 +596,11 @@ fn validate_audio_cues(
             Json::Str(text) => text.as_str(),
             _ => return Err(Failure::usage("audio-cues story cue ids must be strings")),
         };
+        if specs.iter().any(|spec: &AudioCueSpec| spec.id == id) {
+            return Err(Failure::usage(format!(
+                "audio-cues story cut contains duplicate cue id {id}"
+            )));
+        }
         let spec = by_id.get(id).ok_or_else(|| {
             Failure::usage(format!("audio cue sheet story list names unknown cue {id}"))
         })?;
@@ -599,6 +610,17 @@ fn validate_audio_cues(
         return Err(Failure::usage(
             "audio-cues story cut must list exactly four cues",
         ));
+    }
+    // The story cut must carry every required cue, in cue-sheet order;
+    // a duplicated id above would silently omit a required soundtrack cue.
+    let expected_ids: Vec<&str> = expected.iter().map(|(id, _, _)| *id).collect();
+    let actual_ids: Vec<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
+    if actual_ids != expected_ids {
+        return Err(Failure::usage(format!(
+            "audio-cues story cut must list exactly [{}] in order, got [{}]",
+            expected_ids.join(", "),
+            actual_ids.join(", ")
+        )));
     }
     Ok(specs)
 }
@@ -1352,7 +1374,46 @@ async fn commit_stage(
     already_succeeded: bool,
 ) -> Result<(), Failure> {
     if already_succeeded {
-        return Ok(());
+        // `LocalRunStore::commit_checkpoint` requires a dispatchable
+        // (`Active`) run and `Succeeded` is terminal (it cannot reopen
+        // to `Active`), so a succeeded run's durable checkpoint cannot
+        // be rewritten. Re-execution above re-published deterministic
+        // bytes through the content-addressed store: when the
+        // regenerated refs are byte-identical to the committed
+        // checkpoint, that re-put heals the blob under the same hash
+        // and the checkpoint stays accurate, so a later resume reuses
+        // the stage. Any mismatch (or a missing checkpoint) must fail
+        // clearly instead of silently leaving a stale checkpoint.
+        let loaded = stores
+            .runs
+            .load_checkpoint(run_id, &stage_id(name)?, &stage_subject(name)?)
+            .await
+            .map_err(|e| Failure::storage(scrub(&e.to_string())))?;
+        match loaded {
+            Some(cp) if cp.status == StageStatus::Succeeded && cp.output_refs == refs => {
+                for artifact in refs {
+                    stores.artifacts.verify(artifact).await.map_err(|e| {
+                        Failure::storage(format!(
+                            "succeeded run {run_id} stage '{name}' regenerated artifact {} failed verification after re-put: {e}",
+                            artifact.hash.as_str()
+                        ))
+                    })?;
+                }
+                return Ok(());
+            }
+            Some(cp) => {
+                return Err(Failure::storage(format!(
+                    "succeeded run {run_id} is immutable and stage '{name}' regenerated {} artifact(s) that do not match its committed checkpoint of {} artifact(s); refusing to leave a stale checkpoint pointing at the old artifact hash",
+                    refs.len(),
+                    cp.output_refs.len()
+                )));
+            }
+            None => {
+                return Err(Failure::storage(format!(
+                    "succeeded run {run_id} has no committed checkpoint for stage '{name}' to re-verify regenerated artifacts against; refusing to leave a stale checkpoint"
+                )));
+            }
+        }
     }
     let current = load_run_record(stores, run_id).await?;
     stores
@@ -1745,6 +1806,57 @@ async fn execute_encode_mp4(
     Ok(vec![film.artifact_ref])
 }
 
+/// RAII guard for the uniquely named MP4 copy handed to the export
+/// verifier. The file is exclusively created; dropping the guard
+/// removes it on success and on every error/panic-unwind path.
+struct UniqueVerifyTemp {
+    path: PathBuf,
+}
+
+impl UniqueVerifyTemp {
+    fn create(output_dir: &Path, bytes: &[u8]) -> Result<Self, String> {
+        static VERIFY_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..64 {
+            let seq = VERIFY_TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+            let candidate =
+                output_dir.join(format!(".verify-source-{}-{seq}.mp4", std::process::id()));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&candidate) {
+                Ok(mut file) => {
+                    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+                    drop(file);
+                    return match written {
+                        Ok(()) => Ok(Self { path: candidate }),
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&candidate);
+                            Err(format!("writing MP4 for verification failed: {e}"))
+                        }
+                    };
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("creating MP4 for verification failed: {e}")),
+            }
+        }
+        Err("creating MP4 for verification failed: could not create a unique temp file".to_string())
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for UniqueVerifyTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 async fn execute_verify_export(
     stores: &Stores,
     ctx: &Ctx,
@@ -1763,18 +1875,18 @@ async fn execute_verify_export(
         .read(&mp4_ref, &auth)
         .await
         .map_err(|e| format!("reading encoded MP4 failed: {e}"))?;
-    let temp_path = ctx.output_dir.join(".verify-source.mp4");
-    std::fs::write(&temp_path, &bytes)
-        .map_err(|e| format!("writing MP4 for verification failed: {e}"))?;
+    // Unique exclusively-created temp file: concurrent verifies in the
+    // same output directory never share (or race on) one path. The RAII
+    // guard removes it when this function returns, on any path.
+    let temp = UniqueVerifyTemp::create(&ctx.output_dir, &bytes)?;
     let fps = Fps::new(TARGET_FPS).map_err(|e| e.to_string())?;
     let expected =
         ExpectedExportSpec::new(TARGET_WIDTH_PX, TARGET_HEIGHT_PX, fps, TARGET_FRAME_COUNT);
     let config =
         ExportVerifierConfig::with_binaries(ctx.ffmpeg_path.clone(), ctx.ffprobe_path.clone());
     let verified = ExportVerifier::new(config)
-        .verify_file(&temp_path, &expected)
+        .verify_file(temp.path(), &expected)
         .await;
-    let _ = std::fs::remove_file(&temp_path);
     let report = verified.map_err(|reasons| {
         let detail = reasons
             .iter()
@@ -2469,12 +2581,26 @@ async fn run_inner(args: &[String]) -> Result<ExitCode, Failure> {
         Err(e) => return Err(Failure::storage(scrub(&e.to_string()))),
     };
 
-    if record.lifecycle() == RunLifecycle::Cancelled {
-        return Err(Failure::cancelled(format!("run {run_id} is cancelled")));
-    }
-    let already_succeeded = record.lifecycle() == RunLifecycle::Succeeded;
-    if record.lifecycle() == RunLifecycle::ResumableStop {
+    // Lifecycle gate, before any state is saved or stage executes:
+    // only `Active` (dispatchable), `ResumableStop` (reopened to
+    // `Active`), and `Succeeded` (idempotent read/verify/repair of an
+    // already-completed run, see `commit_stage`) may proceed. Every
+    // other lifecycle -- `Cancelled`, `OverageLatched`, or any future
+    // non-dispatchable state -- is rejected with a typed error.
+    let lifecycle = record.lifecycle();
+    let already_succeeded = lifecycle == RunLifecycle::Succeeded;
+    if lifecycle == RunLifecycle::ResumableStop {
         transition(&stores, &run_id, RunLifecycle::Active).await?;
+    } else if lifecycle == RunLifecycle::Cancelled {
+        return Err(Failure::cancelled(format!("run {run_id} is cancelled")));
+    } else if lifecycle == RunLifecycle::OverageLatched {
+        return Err(Failure::cancelled(format!(
+            "run {run_id} is overage-latched (OverageLatched) and cannot execute production stages"
+        )));
+    } else if !lifecycle.is_dispatchable() && !already_succeeded {
+        return Err(Failure::cancelled(format!(
+            "run {run_id} in state {lifecycle:?} is not dispatchable and cannot execute production stages"
+        )));
     }
     save_state(&storage_dir, &state)?;
 

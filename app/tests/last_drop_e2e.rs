@@ -31,8 +31,88 @@ fn fixture_manifest() -> PathBuf {
     repo_root().join("fixtures/last-drop/production-manifest.json")
 }
 
-const MOCK_FFMPEG: &str = r##"#!/usr/bin/env python3
-import glob, hashlib, os, sys
+/// Returns `path` as an absolute path (canonicalizing when possible) so
+/// it stays resolvable after `run_bin` clears the environment.
+fn absolute_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        path.canonicalize().unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&path))
+                .unwrap_or(path)
+        })
+    }
+}
+
+/// Searches the caller's `PATH` (captured at test setup time, before any
+/// `env_clear` on child processes) for an executable file named `name`
+/// and returns its absolute path.
+fn find_in_caller_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(name);
+        if !candidate.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = candidate
+                .metadata()
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false);
+            if !executable {
+                continue;
+            }
+        }
+        return Some(absolute_path(candidate));
+    }
+    None
+}
+
+/// Resolves the real `python3` interpreter via the caller's `PATH`
+/// (falling back to well-known absolute locations). Mock media scripts
+/// embed this exact path in their shebang, so they work even when
+/// `python3` lives outside the sanitized `PATH` given to children
+/// (e.g. Homebrew or Nix on macOS).
+fn resolve_python3() -> PathBuf {
+    if let Some(path) = find_in_caller_path("python3") {
+        return path;
+    }
+    for candidate in [
+        "/usr/bin/python3",
+        "/bin/python3",
+        "/usr/local/bin/python3",
+        "/opt/homebrew/bin/python3",
+    ] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return path;
+        }
+    }
+    panic!("python3 not found on PATH; mock media binaries require python3")
+}
+
+fn mock_script(body: &str) -> String {
+    format!("#!{}\n{}", resolve_python3().to_string_lossy(), body)
+}
+
+/// Safe `PATH` for children: the resolved `python3` directory (when it
+/// is discoverable) plus the standard system directories.
+fn safe_path() -> String {
+    match find_in_caller_path("python3").and_then(|p| p.parent().map(Path::to_path_buf)) {
+        Some(dir) => format!("{}:/usr/bin:/bin", dir.to_string_lossy()),
+        None => "/usr/bin:/bin".to_string(),
+    }
+}
+
+// Mock script bodies (shebang line is prepended by `mock_script` with
+// the resolved absolute `python3` path).
+const MOCK_FFMPEG: &str = r##"import glob, hashlib, os, sys
 argv = sys.argv[1:]
 def marker_mode(path):
     try:
@@ -65,8 +145,7 @@ with open(output, "wb") as f:
 sys.exit(0)
 "##;
 
-const MOCK_FFPROBE: &str = r##"#!/usr/bin/env python3
-import json, os, sys
+const MOCK_FFPROBE: &str = r##"import json, os, sys
 path = sys.argv[-1]
 mode = ""
 try:
@@ -121,8 +200,8 @@ impl Workspace {
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
                 .expect("chmod workspace");
         }
-        let mock_ffmpeg = write_executable(&root, "mock-ffmpeg", MOCK_FFMPEG);
-        let mock_ffprobe = write_executable(&root, "mock-ffprobe", MOCK_FFPROBE);
+        let mock_ffmpeg = write_executable(&root, "mock-ffmpeg", &mock_script(MOCK_FFMPEG));
+        let mock_ffprobe = write_executable(&root, "mock-ffprobe", &mock_script(MOCK_FFPROBE));
         Self {
             output: root.join("out"),
             storage: root.join("storage"),
@@ -203,7 +282,7 @@ fn run_bin(args: &[String], work: &Workspace) -> Output {
         .current_dir(&work.root)
         .stdin(Stdio::null())
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", safe_path())
         .env("TMPDIR", &work.root);
     command.output().expect("run slate-app binary")
 }
@@ -276,6 +355,26 @@ fn blob_files(ws: &Workspace) -> Vec<PathBuf> {
     };
     files.sort();
     files
+}
+
+/// Transitions a persisted run's lifecycle directly through the real
+/// SQLite run store (used to stage non-dispatchable runs).
+fn transition_lifecycle(ws: &Workspace, run_id: &str, to: slate_domain::RunLifecycle) {
+    use slate_ports::RunStore as _;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+    runtime.block_on(async {
+        let stores =
+            slate_storage::LocalRunStore::open(ws.storage.join("slate.db")).expect("open store");
+        let run_id = slate_domain::RunId::new(run_id.to_string()).expect("run id");
+        let record = stores.load_run(&run_id).await.expect("load run");
+        stores
+            .transition_run_lifecycle(&run_id, record.revision(), to)
+            .await
+            .expect("transition run lifecycle");
+    });
 }
 
 #[test]
@@ -607,6 +706,172 @@ fn tampered_cached_artifact_is_detected_and_regenerated_on_resume() {
 }
 
 #[test]
+fn overage_latched_run_is_rejected_without_executing_stages() {
+    let ws = Workspace::new("overage");
+    let failed = run_bin(
+        &ws.produce_args("run-overage-1", &["--fail-at-stage", "mix-audio"]),
+        &ws,
+    );
+    assert_eq!(
+        code(&failed),
+        10,
+        "recoverable exit expected: {}",
+        combined(&failed)
+    );
+    // ResumableStop -> Active -> OverageLatched (the only legal path).
+    transition_lifecycle(&ws, "run-overage-1", slate_domain::RunLifecycle::Active);
+    transition_lifecycle(
+        &ws,
+        "run-overage-1",
+        slate_domain::RunLifecycle::OverageLatched,
+    );
+    let state_before =
+        std::fs::read_to_string(ws.state_path("run-overage-1")).expect("state before resume");
+
+    let out = run_bin(&ws.produce_args("run-overage-1", &["--resume"]), &ws);
+    assert_eq!(
+        code(&out),
+        4,
+        "overage-latched run must be rejected: {}",
+        combined(&out)
+    );
+    let text = combined(&out);
+    assert!(
+        text.contains("OverageLatched"),
+        "rejection must name the lifecycle: {text}"
+    );
+    assert!(
+        !ws.mp4_path().exists(),
+        "no stage may execute for an overage-latched run"
+    );
+    assert!(
+        !ws.report_path("run-overage-1").exists(),
+        "no success report for an overage-latched run"
+    );
+    let state_after =
+        std::fs::read_to_string(ws.state_path("run-overage-1")).expect("state after resume");
+    assert_eq!(
+        state_before, state_after,
+        "rejection must happen before durable state is saved"
+    );
+}
+
+#[test]
+fn succeeded_run_tamper_heals_and_second_resume_reuses_all_stages() {
+    let ws = Workspace::new("succeeded-heal");
+    let clean = run_bin(&ws.produce_args("run-succeeded-heal-1", &[]), &ws);
+    assert_eq!(code(&clean), 0, "clean run failed: {}", combined(&clean));
+
+    // Tamper one committed PNG blob on the completed (Succeeded) run;
+    // its content-addressed checkpoint no longer verifies.
+    let png_blob = blob_files(&ws)
+        .into_iter()
+        .find(|path| {
+            std::fs::read(path)
+                .map(|bytes| bytes.starts_with(&[0x89, b'P', b'N', b'G']))
+                .unwrap_or(false)
+        })
+        .expect("a rendered PNG blob exists");
+    std::fs::write(&png_blob, b"tampered-bytes").unwrap();
+
+    // First resume regenerates the stage deterministically, healing
+    // the blob under the identical hash the immutable checkpoint names.
+    let healed = run_bin(&ws.produce_args("run-succeeded-heal-1", &["--resume"]), &ws);
+    assert_eq!(
+        code(&healed),
+        0,
+        "healing resume failed: {}",
+        combined(&healed)
+    );
+    let text = stdout(&healed);
+    assert_field(&text, "status", "Succeeded");
+    assert_array_contains(&text, "stages_executed", "render-frames");
+
+    // Second resume proves no stale checkpoint remains: every stage
+    // verifies and is reused, and nothing re-executes.
+    let again = run_bin(&ws.produce_args("run-succeeded-heal-1", &["--resume"]), &ws);
+    assert_eq!(
+        code(&again),
+        0,
+        "second resume failed: {}",
+        combined(&again)
+    );
+    let text2 = stdout(&again);
+    assert_field(&text2, "status", "Succeeded");
+    for stage in slate_app::last_drop::STAGES {
+        assert_array_contains(&text2, "stages_reused", stage);
+    }
+    assert!(
+        text2.contains("\"stages_executed\": []"),
+        "second resume must reuse every healed stage: {text2}"
+    );
+}
+
+#[test]
+fn duplicate_story_cue_ids_are_rejected() {
+    let ws = Workspace::new("dupcues");
+    // Copy the fixed fixture set so the audio cue sheet can be mutated
+    // in isolation while the manifest's in-root inputs still resolve.
+    let fixture_dir = repo_root().join("fixtures/last-drop");
+    let manifest_dir = ws.root.join("manifest-dup-cues");
+    std::fs::create_dir_all(&manifest_dir).expect("manifest dir");
+    for entry in std::fs::read_dir(&fixture_dir).expect("fixture dir") {
+        let entry = entry.expect("fixture entry");
+        let name = entry.file_name();
+        if Path::new(&name)
+            .extension()
+            .is_some_and(|ext| ext == "json")
+        {
+            std::fs::copy(entry.path(), manifest_dir.join(&name)).expect("copy fixture");
+        }
+    }
+    let audio_path = manifest_dir.join("audio-cues.json");
+    let audio_text = std::fs::read_to_string(&audio_path).expect("audio cues fixture");
+    let mutated = audio_text.replace(
+        "\"story\": [\"cue:room-tone\", \"cue:bead-roll\", \"cue:contact-click\", \"cue:bloom-chime\"]",
+        "\"story\": [\"cue:contact-click\", \"cue:contact-click\", \"cue:contact-click\", \"cue:contact-click\"]",
+    );
+    assert_ne!(mutated, audio_text, "story cue list replacement must apply");
+    std::fs::write(&audio_path, mutated).unwrap();
+    let manifest_path = manifest_dir.join("production-manifest.json");
+
+    let err = slate_app::last_drop::load_production_manifest(&manifest_path)
+        .expect_err("duplicate story cue ids must be rejected");
+    assert!(
+        err.message.contains("duplicate") && err.message.contains("cue:contact-click"),
+        "validation error must name the duplicate cue: {}",
+        err.message
+    );
+
+    let out = run_bin(
+        &[
+            "produce".to_string(),
+            "--manifest".to_string(),
+            manifest_path.to_string_lossy().into_owned(),
+            "--output".to_string(),
+            ws.output.to_string_lossy().into_owned(),
+            "--storage-dir".to_string(),
+            ws.storage.to_string_lossy().into_owned(),
+            "--run-id".to_string(),
+            "run-dup-cues".to_string(),
+        ],
+        &ws,
+    );
+    assert_eq!(
+        code(&out),
+        2,
+        "duplicate cues must be a usage error: {}",
+        combined(&out)
+    );
+    assert!(
+        combined(&out).contains("duplicate"),
+        "binary rejection must mention the duplicate cue: {}",
+        combined(&out)
+    );
+    assert!(!ws.mp4_path().exists(), "no MP4 for a rejected cue sheet");
+}
+
+#[test]
 fn overlength_export_is_rejected_by_the_verifier_and_not_completed() {
     let ws = Workspace::new("overlength");
     std::fs::create_dir_all(&ws.output).expect("create output dir");
@@ -767,12 +1032,25 @@ fn broken_manifests_are_rejected_cleanly() {
 }
 
 fn find_binary(name: &str) -> PathBuf {
+    // Resolve via the caller's `PATH` first and return the absolute
+    // path: a bare executable name would become unresolvable once
+    // `run_bin` invokes the binary under its cleared environment.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(path) = find_in_caller_path(name) {
+        candidates.push(path);
+    }
     for candidate in [
         PathBuf::from(format!("/opt/homebrew/bin/{name}")),
         PathBuf::from(format!("/usr/local/bin/{name}")),
         PathBuf::from(format!("/usr/bin/{name}")),
-        PathBuf::from(name),
+        PathBuf::from(format!("/bin/{name}")),
     ] {
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    for candidate in candidates {
+        let candidate = absolute_path(candidate);
         let runs = Command::new(&candidate)
             .arg("-version")
             .stdin(Stdio::null())
