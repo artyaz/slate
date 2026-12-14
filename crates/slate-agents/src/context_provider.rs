@@ -542,7 +542,11 @@ fn rendered_tokens(
 /// facts, no out-of-role kinds, no other-chunk facts, every required
 /// fact intact, and every dropped optional fact named in
 /// `dropped_optional_ids` (structured metadata only; dropped ids
-/// never appear in the rendered prompt body).
+/// never appear in the rendered prompt body). Facts belonging to
+/// other projects are silently ignored before any selection or
+/// bookkeeping, so their ids appear in no bundle field at all:
+/// `excluded_fact_ids` records only same-project facts excluded
+/// for role-kind or chunk scoping.
 ///
 /// `required_tokens` is the rendered estimate of the block holding
 /// only the required facts (header included); `total_tokens` is
@@ -556,7 +560,10 @@ pub struct ScopedContextBundle {
     pub facts: Vec<ContextFact>,
     pub required_ids: Vec<String>,
     pub dropped_optional_ids: Vec<String>,
-    pub excluded_cross_project_ids: Vec<String>,
+    /// Same-project fact ids excluded for role-kind or chunk
+    /// scoping. Never contains ids of facts from another project:
+    /// cross-project facts are dropped before bookkeeping.
+    pub excluded_fact_ids: Vec<String>,
     pub required_tokens: u64,
     pub total_tokens: u64,
     pub max_tokens: u64,
@@ -645,6 +652,17 @@ impl RoleContextProvider {
     pub fn build(&self, catalog: &ContextCatalog, request: &ContextRequest) -> ContextBuildOutcome {
         let allowed: HashSet<FactKind> = allowed_kinds(request.role).iter().copied().collect();
 
+        // Project isolation first, structurally: facts belonging
+        // to other projects are silently ignored before selection
+        // or any bundle bookkeeping, so their ids can never reach
+        // `facts`, `dropped_optional_ids`, `excluded_fact_ids`, or
+        // the rendered block of this project's bundle.
+        let same_project_facts: Vec<&ContextFact> = catalog
+            .facts()
+            .iter()
+            .filter(|f| f.project_id == request.project_id)
+            .collect();
+
         // Resolve required speaker facts by subject id (same
         // project and same chunk scope only; a cross-project or
         // other-chunk speaker fact is missing, and a timed-chunk
@@ -652,7 +670,7 @@ impl RoleContextProvider {
         let mut speaker_fact_ids: Vec<String> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         for speaker_id in &request.speaker_ids {
-            let found = catalog.facts().iter().find(|f| {
+            let found = same_project_facts.iter().find(|f| {
                 f.kind == FactKind::SpeakerIdentity
                     && f.subject_id.as_deref() == Some(speaker_id.as_str())
                     && f.project_id == request.project_id
@@ -688,7 +706,9 @@ impl RoleContextProvider {
         // absent, cross-project, wrong-role-kind, and other-chunk
         // facts alike. Nothing is fabricated to fill the gap.
         for id in &required_id_set {
-            let present = catalog.facts().iter().any(|f| &f.id == id && in_scope(f));
+            let present = same_project_facts
+                .iter()
+                .any(|f| &f.id == id && in_scope(f));
             if !present && !missing.contains(id) {
                 missing.push(id.clone());
             }
@@ -716,9 +736,9 @@ impl RoleContextProvider {
         // measure it. If even that exceeds the budget, no ready
         // bundle can honour `max_tokens`, so the build overflows
         // instead of truncating.
-        let mut required_facts_owned: Vec<ContextFact> = catalog
-            .facts()
+        let mut required_facts_owned: Vec<ContextFact> = same_project_facts
             .iter()
+            .copied()
             .filter(|f| required_id_set.contains(&f.id) && in_scope(f))
             .cloned()
             .collect();
@@ -766,9 +786,9 @@ impl RoleContextProvider {
 
         // Optional facts: retain highest priority first (ties by
         // id) while they fit; the rest are dropped explicitly.
-        let mut optional: Vec<&ContextFact> = catalog
-            .facts()
+        let mut optional: Vec<&ContextFact> = same_project_facts
             .iter()
+            .copied()
             .filter(|f| in_scope(f) && !required_id_set.contains(&f.id))
             .collect();
         optional.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
@@ -813,14 +833,17 @@ impl RoleContextProvider {
         let mut required_sorted: Vec<String> = required_id_set.into_iter().collect();
         required_sorted.sort();
 
-        let mut excluded_cross_project_ids: Vec<String> = catalog
-            .facts()
+        // Same-project facts excluded for role-kind or chunk
+        // scoping only. Other projects' facts were dropped before
+        // bookkeeping and never appear here (or in any other
+        // bundle field).
+        let mut excluded_fact_ids: Vec<String> = same_project_facts
             .iter()
-            .filter(|f| f.project_id != request.project_id && allowed.contains(&f.kind))
+            .filter(|f| !in_scope(f))
             .map(|f| f.id.clone())
             .collect();
-        excluded_cross_project_ids.sort();
-        excluded_cross_project_ids.dedup();
+        excluded_fact_ids.sort();
+        excluded_fact_ids.dedup();
 
         ContextBuildOutcome::Ready(ScopedContextBundle {
             project_id: request.project_id.clone(),
@@ -828,7 +851,7 @@ impl RoleContextProvider {
             facts,
             required_ids: required_sorted,
             dropped_optional_ids: dropped.iter().map(|f| f.id.clone()).collect(),
-            excluded_cross_project_ids,
+            excluded_fact_ids,
             required_tokens,
             total_tokens,
             max_tokens,

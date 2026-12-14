@@ -369,9 +369,16 @@ fn cross_project_fact_is_excluded_and_required_cross_project_is_missing() {
     let bundle = ready_bundle(&outcome);
     assert!(!bundle.contains_id("speaker-mira-b"));
     assert!(!bundle.to_adk_instruction_block().contains("CROSS-PROJECT"));
-    assert!(bundle
-        .excluded_cross_project_ids
+    assert!(!bundle.to_adk_instruction_block().contains("speaker-mira-b"));
+    // Another project's fact id must leak into NO bundle metadata:
+    // silently dropped before bookkeeping, never recorded.
+    assert!(!bundle
+        .excluded_fact_ids
         .contains(&"speaker-mira-b".to_string()));
+    assert!(!bundle
+        .dropped_optional_ids
+        .contains(&"speaker-mira-b".to_string()));
+    assert!(!bundle.required_ids.contains(&"speaker-mira-b".to_string()));
 
     let request = writer_request(10_000).with_required_ids(vec!["speaker-mira-b".to_string()]);
     let outcome = build_scoped_context(&catalog(), &request);
@@ -384,6 +391,137 @@ fn cross_project_fact_is_excluded_and_required_cross_project_is_missing() {
             missing_ids: vec!["speaker-mira-b".to_string()],
         }
     );
+}
+
+#[test]
+fn other_project_fact_appears_nowhere_in_requesting_project_bundle() {
+    let a = project("project-a");
+    let b = project("project-b");
+    let facts = vec![
+        ContextFact::new(
+            "a-required",
+            a.clone(),
+            FactKind::PinnedProjectFact,
+            "Project A required pin.",
+        ),
+        ContextFact::new(
+            "a-optional",
+            a.clone(),
+            FactKind::ApprovedGlobalStoryBeat,
+            "Project A optional beat with plenty of padding text to fill a tight budget.",
+        ),
+        // Same-project facts excluded for role-kind scoping ...
+        ContextFact::new(
+            "a-mesh-excluded",
+            a.clone(),
+            FactKind::MeshAsset,
+            "Project A mesh blob, wrong kind for a writer.",
+        ),
+        // ... and for chunk scoping. These, and only these, may be
+        // recorded in `excluded_fact_ids`.
+        ContextFact::new(
+            "a-chunk9-excluded",
+            a.clone(),
+            FactKind::AssignedBeat,
+            "Project A beat pinned to chunk 9 only.",
+        )
+        .with_chunk("chunk:9"),
+        // Another project's facts in the shared catalog, of kinds
+        // the requesting role MAY receive, so only project
+        // isolation can keep them out.
+        ContextFact::new(
+            "b-secret-pin",
+            b.clone(),
+            FactKind::PinnedProjectFact,
+            "PROJECT-B-SECRET pinned fact text.",
+        ),
+        ContextFact::new(
+            "b-secret-speaker",
+            b.clone(),
+            FactKind::SpeakerIdentity,
+            "PROJECT-B-SECRET impostor speaker text.",
+        )
+        .with_subject("speaker:mira"),
+        ContextFact::new(
+            "b-secret-note",
+            b,
+            FactKind::ExtendedNote,
+            "PROJECT-B-SECRET extended note text.",
+        ),
+    ];
+    let cat = ContextCatalog::new(facts).expect("valid catalog");
+    let make_request = |max_tokens: u64| {
+        ContextRequest::new(
+            a.clone(),
+            ProductionRoleKind::ChunkScriptwriter,
+            ContextBudget::new(max_tokens),
+        )
+        .with_chunk("chunk:2")
+        .with_required_ids(vec!["a-required".to_string()])
+    };
+
+    // Probe the required-only rendered cost, then budget exactly
+    // to it so the same-project optional fact must drop. The
+    // project-b facts must not surface anywhere either way.
+    let probe = build_scoped_context(&cat, &make_request(10_000));
+    let required_rendered = ready_bundle(&probe).required_tokens;
+    for max_tokens in [10_000, required_rendered] {
+        let outcome = build_scoped_context(&cat, &make_request(max_tokens));
+        let bundle = ready_bundle(&outcome);
+        let block = bundle.to_adk_instruction_block();
+
+        for foreign_id in ["b-secret-pin", "b-secret-speaker", "b-secret-note"] {
+            assert!(
+                !bundle.contains_id(foreign_id),
+                "{foreign_id} leaked into facts (budget {max_tokens})"
+            );
+            assert!(
+                !block.contains(foreign_id),
+                "{foreign_id} leaked into instruction block (budget {max_tokens})"
+            );
+            assert!(
+                !bundle.excluded_fact_ids.iter().any(|id| id == foreign_id),
+                "{foreign_id} leaked into excluded_fact_ids (budget {max_tokens})"
+            );
+            assert!(
+                !bundle
+                    .dropped_optional_ids
+                    .iter()
+                    .any(|id| id == foreign_id),
+                "{foreign_id} leaked into dropped_optional_ids (budget {max_tokens})"
+            );
+            assert!(
+                !bundle.required_ids.iter().any(|id| id == foreign_id),
+                "{foreign_id} leaked into required_ids (budget {max_tokens})"
+            );
+        }
+        assert!(
+            !block.contains("PROJECT-B-SECRET"),
+            "cross-project text leaked (budget {max_tokens})"
+        );
+        assert!(
+            bundle
+                .facts
+                .iter()
+                .all(|f| f.project_id.as_str() == "project-a"),
+            "bundle holds a fact from another project (budget {max_tokens})"
+        );
+        // Same-project role/chunk exclusions ARE recorded.
+        assert_eq!(
+            bundle.excluded_fact_ids,
+            vec![
+                "a-chunk9-excluded".to_string(),
+                "a-mesh-excluded".to_string()
+            ],
+            "excluded_fact_ids must list only same-project exclusions (budget {max_tokens})"
+        );
+    }
+
+    // At the tight budget the same-project optional really drops,
+    // proving the dropped list above was exercised, not vacuous.
+    let tight = build_scoped_context(&cat, &make_request(required_rendered));
+    let tight = ready_bundle(&tight);
+    assert_eq!(tight.dropped_optional_ids, vec!["a-optional".to_string()]);
 }
 
 #[test]
