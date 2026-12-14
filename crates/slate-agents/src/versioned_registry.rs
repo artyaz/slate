@@ -74,6 +74,12 @@ pub enum VersionedSkillRegistryError {
         project_id: ProjectId,
         pinned_ref: PinnedSkillRef,
     },
+    /// Atomic compare-and-apply failed: the project's active pin for
+    /// the skill no longer matches the expected baseline, so the
+    /// candidate was not registered and the registry was not mutated.
+    /// Boxed to keep this error type (returned by many registry
+    /// operations) below clippy's `result_large_err` threshold.
+    ActivePinChanged(Box<ActivePinConflict>),
     Io {
         path: PathBuf,
         reason: String,
@@ -84,6 +90,17 @@ pub enum VersionedSkillRegistryError {
     Internal {
         reason: String,
     },
+}
+
+/// Payload of [`VersionedSkillRegistryError::ActivePinChanged`]:
+/// the expected active pin that no longer matches and the pin that
+/// is active instead (`None` on either side means no active pin).
+#[derive(Debug)]
+pub struct ActivePinConflict {
+    pub project_id: ProjectId,
+    pub skill_id: String,
+    pub expected: Option<PinnedSkillRef>,
+    pub actual: Option<PinnedSkillRef>,
 }
 
 impl VersionedSkillRegistryError {
@@ -136,6 +153,11 @@ impl std::fmt::Display for VersionedSkillRegistryError {
                 f,
                 "skill pin {}@{} is not in project {project_id}'s history",
                 pinned_ref.skill_id, pinned_ref.version
+            ),
+            Self::ActivePinChanged(conflict) => write!(
+                f,
+                "active pin for skill {} in project {} changed: expected {:?}, actual {:?}",
+                conflict.skill_id, conflict.project_id, conflict.expected, conflict.actual
             ),
             Self::Io { path, reason } => write!(f, "cannot read {}: {reason}", path.display()),
             Self::LockPoisoned => write!(f, "versioned skill registry lock poisoned"),
@@ -190,6 +212,14 @@ impl From<VersionedSkillRegistryError> for SkillRegistryError {
             }
             VersionedSkillRegistryError::PinNotInProjectHistory { pinned_ref, .. } => {
                 SkillRegistryError::NotFound { pinned_ref }
+            }
+            VersionedSkillRegistryError::ActivePinChanged(conflict) => {
+                SkillRegistryError::InvalidPackage {
+                    reason: format!(
+                        "active pin for skill {} in project {} changed: expected {:?}, actual {:?}",
+                        conflict.skill_id, conflict.project_id, conflict.expected, conflict.actual
+                    ),
+                }
             }
             VersionedSkillRegistryError::Io { path, reason } => {
                 SkillRegistryError::InvalidPackage {
@@ -1472,6 +1502,48 @@ impl VersionedSkillRegistry {
             .state
             .lock()
             .map_err(|_| VersionedSkillRegistryError::lock())?;
+        state.apply_override(project_id, package)
+    }
+
+    /// Atomic compare-and-apply form of [`Self::register_project_package`].
+    ///
+    /// The registry lock is acquired once: the project's current active
+    /// pin for the package's skill must still equal `expected_active`
+    /// (same skill id, version, and content hash), or be `None` when
+    /// `expected_active` is `None` (promoting a brand-new skill with no
+    /// active pin). Only on a match is the package validated, stored,
+    /// and activated. On a mismatch the registry is not mutated at all
+    /// and [`VersionedSkillRegistryError::ActivePinChanged`] is returned,
+    /// so an evaluation captured against a stale baseline can never
+    /// overwrite a newer pin installed after the baseline was read.
+    pub fn register_project_package_if_active_matches(
+        &self,
+        project_id: &ProjectId,
+        expected_active: Option<&PinnedSkillRef>,
+        package: SkillPackage,
+    ) -> VersionedResult<PinnedSkillRef> {
+        validate_typed_package(&package)?;
+        let skill_id = package.pinned_ref.skill_id.clone();
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| VersionedSkillRegistryError::lock())?;
+        let actual = state.active_ref(project_id, &skill_id).ok();
+        let matches = match (expected_active, &actual) {
+            (None, None) => true,
+            (Some(expected), Some(actual)) => expected == actual,
+            _ => false,
+        };
+        if !matches {
+            return Err(VersionedSkillRegistryError::ActivePinChanged(Box::new(
+                ActivePinConflict {
+                    project_id: project_id.clone(),
+                    skill_id,
+                    expected: expected_active.cloned(),
+                    actual,
+                },
+            )));
+        }
         state.apply_override(project_id, package)
     }
 

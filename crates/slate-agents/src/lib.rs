@@ -10,6 +10,7 @@ pub mod adk_runner;
 pub mod context_provider;
 pub mod policy;
 pub mod role_runner;
+pub mod skill_evaluation;
 pub mod skill_loader;
 pub mod skill_proposals;
 pub mod versioned_registry;
@@ -26,6 +27,13 @@ pub use context_provider::{
 };
 pub use policy::{check_tool_policy, enforce_default_deny};
 pub use role_runner::OfflineRecordedRoleRunner;
+pub use skill_evaluation::{
+    EvaluationVerdict, ExampleComparison, HeldOutExample, HeldOutSuite, InconclusiveReason,
+    RejectionReason, SkillAcceptanceRule, SkillComparisonReport, SkillEvalMetrics,
+    SkillEvaluationError, SkillEvaluationResult, SkillPromotionGate, SkillTrialOutput,
+    SkillTrialRunner, StaleBaselineConflict, MAX_EXAMPLE_ID_BYTES, MAX_HELD_OUT_EXAMPLES,
+    MAX_HELD_OUT_METADATA_BYTES, MAX_HELD_OUT_PROMPT_BYTES,
+};
 pub use skill_loader::{
     canonical_skill_content_hash, canonicalize_skill_package, validate_skill_package,
     InMemorySkillRegistry, SUPPORTED_CAPABILITIES,
@@ -37,6 +45,7 @@ pub use skill_proposals::{
     SkillProposalDraft, SkillProposalStore,
 };
 pub use versioned_registry::{
-    canonical_json_string, load_package_file, load_package_str, RevisionKind, SkillRevisionRecord,
-    SkillSnapshot, VersionedResult, VersionedSkillRegistry, VersionedSkillRegistryError,
+    canonical_json_string, load_package_file, load_package_str, ActivePinConflict, RevisionKind,
+    SkillRevisionRecord, SkillSnapshot, VersionedResult, VersionedSkillRegistry,
+    VersionedSkillRegistryError,
 };
