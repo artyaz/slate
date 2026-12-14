@@ -370,13 +370,18 @@ one property of one node to an ordered keyframe list:
 | `interpolation` | Closed enum: `constant`, `linear`, `bezier` — except `segmentLit`, which MUST use `constant` only (see below) |
 | `keyframes` | Non-empty; `frame` is an absolute integer frame in `[startFrame, endFrame)` (§2), strictly increasing within the channel (§10 steps 13–14) |
 
-Property value shapes (§10 step 15, `INVALID_KEYFRAME_VALUE`):
+Property value shapes (§10 step 15, `INVALID_KEYFRAME_VALUE`): every
+keyframe endpoint value `k["value"]` **and** every Bézier handle
+(`handleIn`/`handleOut`) is validated against `in_domain(prop, ...)` for
+**all** properties — `location`, `rotationEulerDeg`, `scale`,
+`petalOpeningAngleDeg`, and `segmentLit` alike — and any out-of-domain
+endpoint value or handle is rejected with `INVALID_KEYFRAME_VALUE`:
 
-| Property | Value | Range / meaning |
+| Property | Value | Range / meaning (`in_domain(prop, ...)` domain) |
 | --- | --- | --- |
-| `location` | vec3 | Meters, local to the parent (§4.1) |
-| `rotationEulerDeg` | vec3 | Euler XYZ degrees (§1.2) |
-| `scale` | vec3 | Strictly positive components |
+| `location` | vec3 | Meters, local to the parent (§4.1); each component in `[-1000, 1000]` |
+| `rotationEulerDeg` | vec3 | Euler XYZ degrees (§1.2); each component in `[-360, 360]` |
+| `scale` | vec3 | Strictly positive components, each in `(0, 1000]` |
 | `petalOpeningAngleDeg` | One finite number | Shared mechanical-flower angle for all petals under the channel node: `0` closed and drooping, `75` fully open bloom (the `flower@1` / `expected-poses.json` convention; values outside `[0, 75]` are rejected). Benchmark channels target `node:flower-hub`, the petal pivot |
 | `segmentLit` | One finite number | Explainer gauge segment of `local:gauge@1`: exactly `0` (off, matte gray `#6E737B`) or `1` (lit amber `#E89B2D`); strictly binary `{0, 1}` with no intermediate emissive state, so its channel MUST use `interpolation: "constant"` only — `linear` and `bezier` are disallowed (schema `allOf`/`if`-`then` at §10 step 3, semantic backstop `INVALID_KEYFRAME_VALUE` at step 15) |
 
@@ -407,15 +412,18 @@ otherwise:
   rejected: `SCHEMA_INVALID` at the schema step (§10 step 3, channel
   `allOf`/`if`-`then`), with the same rule restated semantically as
   `INVALID_KEYFRAME_VALUE` at step 15 as a backstop.
-- **Bezier handles must respect the property domain (convex-hull
-  guarantee).** For a bounded scalar property — `petalOpeningAngleDeg`
+- **Endpoint values and bezier handles must respect the property domain
+  (convex-hull guarantee).** Both the keyframe endpoint values
+  `k["value"]` and the Bézier handles `handleIn`/`handleOut` are validated
+  against `in_domain(prop, ...)` for every property (`INVALID_KEYFRAME_VALUE`,
+  §10 step 15): for a bounded scalar property — `petalOpeningAngleDeg`
   in `[0, 75]`, `segmentLit` in `{0, 1}`, and likewise the bounded
   components of the vec3 properties (`location` in `[-1000, 1000]`,
   `rotationEulerDeg` in `[-360, 360]`, `scale` in `(0, 1000]`) —
-  `handleIn` and `handleOut` must themselves lie within the property's
-  allowed domain `[min, max]`, not merely the keyframe `value`s
-  (`INVALID_KEYFRAME_VALUE`, §10 step 15). This is sufficient, by the
-  convex hull property of cubic Bézier curves: for `t` in `[0, 1]` the
+  `k["value"]`, `handleIn`, and `handleOut` must each lie within the
+  property's allowed domain `[min, max]` (or `(0, 1000]` for `scale`),
+  not merely the keyframe `value`s checked for shape alone. This is
+  sufficient, by the convex hull property of cubic Bézier curves: for `t` in `[0, 1]` the
   evaluated point is a Bernstein-weighted combination
   `(1-t)^3 * P0 + 3(1-t)^2 t * C1 + 3(1-t) t^2 * C2 + t^3 * P3` whose
   weights are non-negative and sum to 1, so if both endpoints `P0`, `P3`
@@ -536,7 +544,7 @@ shot produces exactly one declared code.
 | 12 | `semantic-channel-node-ref` | `UNKNOWN_NODE_REF` | Every channel `nodeId` resolves to a declared node |
 | 13 | `semantic-keyframe-range` | `KEYFRAME_OUT_OF_RANGE` | Every keyframe satisfies `startFrame <= frame < endFrame` (absolute frames) |
 | 14 | `semantic-keyframe-monotonic` | `NON_MONOTONIC_KEYFRAME` | Keyframe frames strictly increase within each channel |
-| 15 | `semantic-keyframe-value` | `INVALID_KEYFRAME_VALUE` / `BEZIER_HANDLE_MISSING` | Value shape matches the property (vec3 vs scalar; `petalOpeningAngleDeg` in `[0, 75]`; `segmentLit` exactly 0 or 1); `segmentLit` channels MUST use `interpolation: "constant"` only (`linear`/`bezier` are `INVALID_KEYFRAME_VALUE` here as the semantic backstop for the step-3 schema rule; §7); bezier handle completeness per §7, no handles on constant/linear channels, and bezier `handleIn`/`handleOut` must lie within the bounded property domain (`INVALID_KEYFRAME_VALUE`; convex-hull guarantee, §7) |
+| 15 | `semantic-keyframe-value` | `INVALID_KEYFRAME_VALUE` / `BEZIER_HANDLE_MISSING` | Value shape matches the property (vec3 vs scalar); every keyframe endpoint value `k["value"]` **and** every bezier `handleIn`/`handleOut` is validated against `in_domain(prop, ...)` for **all** properties (`location` components in `[-1000, 1000]`; `rotationEulerDeg` components in `[-360, 360]`; `scale` components in `(0, 1000]`; `petalOpeningAngleDeg` in `[0, 75]`; `segmentLit` exactly 0 or 1), rejecting any out-of-domain endpoint value or handle as `INVALID_KEYFRAME_VALUE`; `segmentLit` channels MUST use `interpolation: "constant"` only (`linear`/`bezier` are `INVALID_KEYFRAME_VALUE` here as the semantic backstop for the step-3 schema rule; §7); bezier handle completeness per §7, no handles on constant/linear channels, and bezier `handleIn`/`handleOut` must lie within the bounded property domain (`INVALID_KEYFRAME_VALUE`; convex-hull guarantee, §7) |
 
 Steps 4–15 are semantic because JSON Schema cannot express them: cross-field
 comparisons (interval length against `fps`, manifest self-agreement,
@@ -617,9 +625,14 @@ before the interval, duplicate channel, invalid frame interval, overlong
 duration, unknown parent node, equal and reversed camera clipping planes
 (`clipStart >= clipEnd`, `INVALID_CAMERA_CLIPPING`), `segmentLit` with
 `linear` and with `bezier` interpolation (`SCHEMA_INVALID` at step 3; the
-step-15 semantic backstop is `INVALID_KEYFRAME_VALUE`), and a
+step-15 semantic backstop is `INVALID_KEYFRAME_VALUE`), a
 `petalOpeningAngleDeg` bezier channel whose `handleOut`/`handleIn` of
-`-1000` lie outside `[0, 75]` (`INVALID_KEYFRAME_VALUE`). It exits non-zero on any mismatch. Save
+`-1000` lie outside `[0, 75]` (`INVALID_KEYFRAME_VALUE`), an out-of-domain
+`scale` keyframe endpoint value `[0, 1, 1]` and `[-1, 1, 1]`
+(`INVALID_KEYFRAME_VALUE`), and an out-of-domain `rotationEulerDeg`
+keyframe endpoint value `[0, 1000, 0]` (`INVALID_KEYFRAME_VALUE`) — both
+endpoint values and bezier handles are validated against
+`in_domain(prop, ...)` at step 15. It exits non-zero on any mismatch. Save
 it as `verify_shots.py` in the repository root (scratch only; do not commit
 it) and run it as above.
 
@@ -633,7 +646,8 @@ allOf if-then), 4 finite, 5 frame-interval, 6 duplicates, 7 asset-manifest,
 8 unknown asset, 9 unknown material, 10 hierarchy, 11 camera/resolution/
 geometry (including clipEnd > clipStart as INVALID_CAMERA_CLIPPING),
 12 channel node, 13 keyframe range, 14 monotonic, 15 keyframe value/bezier
-(including segmentLit constant-only and bezier handle domain bounds).
+(including segmentLit constant-only and in_domain(prop, ...) bounds on
+both keyframe endpoint values and bezier handles for all properties).
 """
 import copy, json, math, pathlib, sys
 
@@ -802,7 +816,8 @@ def validate(raw_text):
         if prop in VEC_PROPS:
             return isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
         return isinstance(v, (int, float)) and not isinstance(v, bool)
-    # Bounded domains: endpoints AND bezier handles must lie inside.
+    # Bounded domains: every keyframe endpoint value k["value"] AND every
+    # bezier handle must lie inside in_domain(prop, ...), for ALL properties.
     # Convex hull (Bernstein weights >= 0, sum 1 for t in [0, 1]) then
     # guarantees the whole evaluated curve stays inside [lo, hi].
     SCALAR_BOUNDS = {"petalOpeningAngleDeg": (0, 75), "segmentLit": (0, 1)}
@@ -825,6 +840,8 @@ def validate(raw_text):
         for i, k in enumerate(c["keyframes"]):
             if not shape_ok(prop, k["value"]):
                 return ("fail", "semantic-keyframe-value", "INVALID_KEYFRAME_VALUE", f"{c['nodeId']}.{prop} bad value shape at frame {k['frame']}")
+            if not in_domain(prop, k["value"]):
+                return ("fail", "semantic-keyframe-value", "INVALID_KEYFRAME_VALUE", f"{c['nodeId']}.{prop} value={k['value']} outside property domain at frame {k['frame']}")
             if prop == "segmentLit" and k["value"] not in (0, 1):
                 return ("fail", "semantic-keyframe-value", "INVALID_KEYFRAME_VALUE", f"segmentLit {k['value']} not 0 or 1")
             if prop == "petalOpeningAngleDeg" and not (0 <= k["value"] <= 75):
@@ -916,6 +933,16 @@ def main():
                 c["interpolation"] = "bezier"
                 c["keyframes"] = [{"frame": 240, "value": 0, "handleOut": -1000}, {"frame": 359, "value": 0, "handleIn": -1000}]
     probe3("petal-bezier-handle-out-of-domain", petal_bad_handles, "INVALID_KEYFRAME_VALUE")
+
+    # Every keyframe endpoint value must lie in in_domain(prop, ...) too, for
+    # ALL properties (not only segmentLit/petalOpeningAngleDeg handles).
+    def add_vec_channel(prop, value):
+        def mutate(d):
+            d["animation"]["channels"].append({"nodeId": "node:bead", "property": prop, "interpolation": "constant", "keyframes": [{"frame": 120, "value": value}, {"frame": 239, "value": value}]})
+        return mutate
+    probe("scale-keyframe-zero-rejected", add_vec_channel("scale", [0, 1, 1]), "INVALID_KEYFRAME_VALUE")
+    probe("scale-keyframe-negative-rejected", add_vec_channel("scale", [-1, 1, 1]), "INVALID_KEYFRAME_VALUE")
+    probe("rotation-keyframe-out-of-domain-rejected", add_vec_channel("rotationEulerDeg", [0, 1000, 0]), "INVALID_KEYFRAME_VALUE")
 
     print(f"failures={failures} probes_failed={probes.count(False)}")
     sys.exit(1 if failures or not all(probes) else 0)
