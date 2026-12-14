@@ -56,6 +56,7 @@ struct Inner {
     reconciliations: HashMap<(String, String), ReconciliationRecord>,
     reconciled_attempts: HashSet<String>,
     lease_counters: HashMap<String, u64>,
+    overage_recorded: HashSet<String>,
 }
 
 /// Local SQLite run store. Clone shares the same underlying connection.
@@ -239,6 +240,7 @@ impl LocalRunStore {
                 reconciliations: HashMap::new(),
                 reconciled_attempts: HashSet::new(),
                 lease_counters: HashMap::new(),
+                overage_recorded: HashSet::new(),
             })),
         })
     }
@@ -316,6 +318,59 @@ impl LocalRunStore {
                 reason: "stale or missing dispatch lease".to_string(),
             }),
         }
+    }
+
+    /// Apply a terminal settlement to a reservation while holding `inner`.
+    /// Overage (actual > reserved): non-terminal runs latch to
+    /// `OverageLatched`; already-terminal (`Cancelled`/`Succeeded`) runs
+    /// keep their lifecycle, record the overage flag for audit, and still
+    /// settle - settlement must never fail because the latch transition
+    /// is disallowed from a terminal lifecycle.
+    fn apply_settlement_locked(
+        inner: &mut Inner,
+        reservation_id: &str,
+        target: ReservationState,
+    ) -> Result<SpendReservation, RunStoreError> {
+        let existing = inner
+            .reservations
+            .get(reservation_id)
+            .cloned()
+            .ok_or_else(|| RunStoreError::StorageFailed {
+                reason: format!("unknown reservation {reservation_id}"),
+            })?;
+        if existing.state == target {
+            return Ok(existing);
+        }
+        if existing.state.is_terminal() {
+            return Err(RunStoreError::SettlementConflict {
+                reservation_id: reservation_id.to_string(),
+            });
+        }
+        let overage = matches!(&target, ReservationState::Settled { actual_minor } if *actual_minor > existing.max_cost.amount_minor);
+        if overage {
+            let run_id = existing.run_id.clone();
+            let current = Self::load_run_locked(&inner.conn, &run_id)?;
+            if current.lifecycle().is_terminal() {
+                inner.overage_recorded.insert(run_id.as_str().to_string());
+            } else if current.lifecycle() != RunLifecycle::OverageLatched {
+                let next = current.revision().next().map_err(db_err)?;
+                let rows = inner.conn.execute(
+                    "UPDATE runs SET lifecycle = 'OverageLatched', revision = ?1 WHERE run_id = ?2 AND revision = ?3",
+                    rusqlite::params![rev_to_i64(next)?, run_id.as_str(), rev_to_i64(current.revision())?],
+                ).map_err(db_err)?;
+                if rows != 1 {
+                    return Err(RunStoreError::Conflict {
+                        expected: current.revision(),
+                        actual: current.revision(),
+                    });
+                }
+                inner.overage_recorded.insert(run_id.as_str().to_string());
+            }
+        }
+        if let Some(res) = inner.reservations.get_mut(reservation_id) {
+            res.state = target;
+        }
+        Ok(inner.reservations[reservation_id].clone())
     }
 
     fn gate_active(
@@ -866,6 +921,34 @@ impl RunStore for LocalRunStore {
                 attempt_id: attempt_id.clone(),
             });
         }
+        // Atomically settle/release the attempt's spend reservation in
+        // the same operation (before recording the reconciliation, so a
+        // settlement failure leaves no reconciled-but-unsettled attempt).
+        let target = match &resolution {
+            ReconciliationResolution::ConfirmedSuccess { settled_minor, .. } => {
+                Some(ReservationState::Settled {
+                    actual_minor: *settled_minor,
+                })
+            }
+            ReconciliationResolution::ConfirmedFailed {
+                actual_minor: Some(actual),
+                ..
+            } => Some(ReservationState::Settled {
+                actual_minor: *actual,
+            }),
+            ReconciliationResolution::ConfirmedFailed { .. }
+            | ReconciliationResolution::ConfirmedNotExecuted => Some(ReservationState::Released),
+        };
+        if let Some(target_state) = target {
+            let reservation_id = inner
+                .reservations
+                .values()
+                .find(|r| r.attempt_id == *attempt_id)
+                .map(|r| r.reservation_id.clone());
+            if let Some(reservation_id) = reservation_id {
+                Self::apply_settlement_locked(&mut inner, &reservation_id, target_state)?;
+            }
+        }
         let record = ReconciliationRecord {
             request_key: key.clone(),
             attempt_id: attempt_id.clone(),
@@ -1017,53 +1100,7 @@ impl RunStore for LocalRunStore {
                 }
             }
         }
-        let overage = matches!(
-            &target,
-            ReservationState::Settled { actual_minor }
-                if *actual_minor > existing.max_cost.amount_minor
-        );
-        let run_id = existing.run_id.clone();
-        if overage {
-            // Latch the run in SQLite BEFORE mutating the reservation. Any
-            // failure returns the error with reservation state unmutated, so
-            // settlement and latch can never diverge.
-            let current = Self::load_run_locked(&inner.conn, &run_id)?;
-            if current.lifecycle() != RunLifecycle::OverageLatched {
-                if !current
-                    .lifecycle()
-                    .can_transition_to(RunLifecycle::OverageLatched)
-                {
-                    return Err(RunStoreError::InvalidLifecycleTransition {
-                        run_id: run_id.clone(),
-                        from: current.lifecycle(),
-                        to: RunLifecycle::OverageLatched,
-                    });
-                }
-                let next = current.revision().next().map_err(db_err)?;
-                let rows = inner
-                    .conn
-                    .execute(
-                        "UPDATE runs SET lifecycle = 'OverageLatched', revision = ?1 \
-                     WHERE run_id = ?2 AND revision = ?3",
-                        rusqlite::params![
-                            rev_to_i64(next)?,
-                            run_id.as_str(),
-                            rev_to_i64(current.revision())?
-                        ],
-                    )
-                    .map_err(db_err)?;
-                if rows != 1 {
-                    return Err(RunStoreError::Conflict {
-                        expected: current.revision(),
-                        actual: current.revision(),
-                    });
-                }
-            }
-        }
-        if let Some(res) = inner.reservations.get_mut(reservation_id) {
-            res.state = target;
-        }
-        Ok(inner.reservations[reservation_id].clone())
+        Self::apply_settlement_locked(&mut inner, reservation_id, target)
     }
 
     async fn load_reservation(
@@ -1589,6 +1626,288 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(again, DispatchClaim::AlreadyInFlight { .. }));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    async fn dispatched_unknown(
+        tag: &str,
+        reserved_minor: u64,
+    ) -> (LocalRunStore, std::path::PathBuf, DispatchLease, RequestKey) {
+        let path = temp_db(tag);
+        let store = LocalRunStore::open(&path).unwrap();
+        let run = store.create_run(new_run()).await.unwrap();
+        let ownership = RequestOwnership {
+            run_id: run.run_id().clone(),
+            stage: StageId::new("smoke".to_string()).unwrap(),
+            subject: SubjectKey::new("subj".to_string()).unwrap(),
+            input_revision: Revision::new(1),
+        };
+        let key = RequestKey::new(format!("key-{tag}")).unwrap();
+        let claim = store
+            .try_claim_dispatch(
+                &ownership,
+                &key,
+                AttemptId::new(format!("att-{tag}")).unwrap(),
+                WorkerId::new("w1".to_string()).unwrap(),
+                300,
+            )
+            .await
+            .unwrap();
+        let lease = match claim {
+            DispatchClaim::Acquired(l) => l,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+        store
+            .record_attempt(
+                &lease,
+                AttemptRecord {
+                    attempt_id: lease.attempt_id.clone(),
+                    request_key: key.clone(),
+                    run_id: ownership.run_id.clone(),
+                    stage: ownership.stage.clone(),
+                    subject: ownership.subject.clone(),
+                    input_revision: ownership.input_revision,
+                    provider_job_id: None,
+                    output_artifacts: vec![],
+                    state: AttemptState::IntentRecorded,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .reserve_spend(
+                &lease,
+                NewSpendReservation {
+                    reservation_id: format!("res-{tag}"),
+                    currency: "USD".to_string(),
+                    amount_minor: MinorUnits::new(reserved_minor),
+                },
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&lease).await.unwrap();
+        store
+            .update_attempt(
+                &lease,
+                AttemptOutcome::UnknownOutcome {
+                    provider_job_id: None,
+                    reason: "timeout".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .settle_spend(&format!("res-{tag}"), SpendSettlement::RetainUnknownOutcome)
+            .await
+            .unwrap();
+        (store, path, lease, key)
+    }
+
+    #[tokio::test]
+    async fn reconcile_settles_or_releases_reservation_atomically() {
+        let artifact = ArtifactRef {
+            hash: ContentHash::new("a".repeat(64)).unwrap(),
+            size_bytes: 1,
+            media_type: "text/plain".to_string(),
+            producing_stage: StageId::new("smoke".to_string()).unwrap(),
+        };
+        // ConfirmedSuccess settles to settled_minor; replay is idempotent.
+        let (store, path, lease, key) = dispatched_unknown("rec-success", 100).await;
+        let resolution = ReconciliationResolution::ConfirmedSuccess {
+            artifact_refs: vec![artifact.clone()],
+            settled_minor: MinorUnits::new(80),
+        };
+        store
+            .reconcile_unknown_attempt(&key, &lease.attempt_id, resolution.clone())
+            .await
+            .unwrap();
+        let reservation = store
+            .load_reservation(&lease.attempt_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reservation.state,
+            ReservationState::Settled {
+                actual_minor: MinorUnits::new(80)
+            }
+        );
+        let replay = store
+            .reconcile_unknown_attempt(&key, &lease.attempt_id, resolution)
+            .await
+            .unwrap();
+        assert_eq!(replay.attempt_id, lease.attempt_id);
+        let reservation = store
+            .load_reservation(&lease.attempt_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reservation.state,
+            ReservationState::Settled {
+                actual_minor: MinorUnits::new(80)
+            }
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        // ConfirmedFailed with actual settles to actual; overage latches Active run.
+        let (store, path, lease, key) = dispatched_unknown("rec-failed", 100).await;
+        store
+            .reconcile_unknown_attempt(
+                &key,
+                &lease.attempt_id,
+                ReconciliationResolution::ConfirmedFailed {
+                    error_code: "PROVIDER_ERROR".to_string(),
+                    actual_minor: Some(MinorUnits::new(120)),
+                },
+            )
+            .await
+            .unwrap();
+        let reservation = store
+            .load_reservation(&lease.attempt_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reservation.state,
+            ReservationState::Settled {
+                actual_minor: MinorUnits::new(120)
+            }
+        );
+        assert_eq!(
+            store
+                .load_run(&lease.ownership.run_id)
+                .await
+                .unwrap()
+                .lifecycle(),
+            RunLifecycle::OverageLatched
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        // ConfirmedNotExecuted releases the retained reservation.
+        let (store, path, lease, key) = dispatched_unknown("rec-notexec", 100).await;
+        store
+            .reconcile_unknown_attempt(
+                &key,
+                &lease.attempt_id,
+                ReconciliationResolution::ConfirmedNotExecuted,
+            )
+            .await
+            .unwrap();
+        let reservation = store
+            .load_reservation(&lease.attempt_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reservation.state, ReservationState::Released);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        // ConfirmedFailed without actual releases as well.
+        let (store, path, lease, key) = dispatched_unknown("rec-failednone", 100).await;
+        store
+            .reconcile_unknown_attempt(
+                &key,
+                &lease.attempt_id,
+                ReconciliationResolution::ConfirmedFailed {
+                    error_code: "PROVIDER_ERROR".to_string(),
+                    actual_minor: None,
+                },
+            )
+            .await
+            .unwrap();
+        let reservation = store
+            .load_reservation(&lease.attempt_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reservation.state, ReservationState::Released);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn late_overage_on_cancelled_run_settles_and_preserves_lifecycle() {
+        let (store, path, lease, _key) = dispatched_unknown("late-overage", 100).await;
+        let current = store.load_run(&lease.ownership.run_id).await.unwrap();
+        store
+            .transition_run_lifecycle(
+                &lease.ownership.run_id,
+                current.revision(),
+                RunLifecycle::Cancelled,
+            )
+            .await
+            .unwrap();
+        // Direct settlement with overage on a terminal run must succeed.
+        let settled = store
+            .settle_spend(
+                "res-late-overage",
+                SpendSettlement::Settled {
+                    actual_minor: MinorUnits::new(150),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            settled.state,
+            ReservationState::Settled {
+                actual_minor: MinorUnits::new(150)
+            }
+        );
+        assert_eq!(
+            store
+                .load_run(&lease.ownership.run_id)
+                .await
+                .unwrap()
+                .lifecycle(),
+            RunLifecycle::Cancelled
+        );
+        assert!(store
+            .lock()
+            .unwrap()
+            .overage_recorded
+            .contains(lease.ownership.run_id.as_str()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        // Same via reconciliation on a Succeeded run.
+        let (store, path, lease, key) = dispatched_unknown("late-overage-rec", 100).await;
+        let current = store.load_run(&lease.ownership.run_id).await.unwrap();
+        store
+            .transition_run_lifecycle(
+                &lease.ownership.run_id,
+                current.revision(),
+                RunLifecycle::Succeeded,
+            )
+            .await
+            .unwrap();
+        store
+            .reconcile_unknown_attempt(
+                &key,
+                &lease.attempt_id,
+                ReconciliationResolution::ConfirmedSuccess {
+                    artifact_refs: vec![],
+                    settled_minor: MinorUnits::new(150),
+                },
+            )
+            .await
+            .unwrap();
+        let reservation = store
+            .load_reservation(&lease.attempt_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reservation.state,
+            ReservationState::Settled {
+                actual_minor: MinorUnits::new(150)
+            }
+        );
+        assert_eq!(
+            store
+                .load_run(&lease.ownership.run_id)
+                .await
+                .unwrap()
+                .lifecycle(),
+            RunLifecycle::Succeeded
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

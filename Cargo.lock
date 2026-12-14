@@ -3021,6 +3021,7 @@ name = "slate-ports"
 version = "0.1.0"
 dependencies = [
  "slate-domain",
+ "tokio",
 ]
 
 [[package]]

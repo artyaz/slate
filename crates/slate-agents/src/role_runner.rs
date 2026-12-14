@@ -125,6 +125,11 @@ where
                 });
             }
         }
+        // Re-check cancellation after the transcript grant: a token
+        // cancelled during/around the grant must not record acceptance.
+        if request.cancellation.is_cancelled() {
+            return Err(RoleRunnerError::Cancelled);
+        }
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(request.request_key.clone());
         }
@@ -434,6 +439,49 @@ mod tests {
         }
     }
 
+    /// Wrapper cancelling the shared token when the transcript grant runs.
+    #[derive(Clone, Default)]
+    struct CancelOnTranscriptGrant {
+        inner: ScopedArtifacts,
+        token: Arc<Mutex<Option<CancellationToken>>>,
+        transcript_hash: Arc<Mutex<Option<ContentHash>>>,
+    }
+    #[allow(async_fn_in_trait)]
+    impl ArtifactStore for CancelOnTranscriptGrant {
+        async fn put(&self, _p: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+            Err(ArtifactStoreError::StorageFailed {
+                reason: "unused".to_string(),
+            })
+        }
+        async fn verify(&self, a: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+            Ok(VerifiedArtifact {
+                artifact_ref: a.clone(),
+                size_bytes: a.size_bytes,
+            })
+        }
+        async fn read(
+            &self,
+            _a: &ArtifactRef,
+            _auth: &ReadAuthorization,
+        ) -> Result<Vec<u8>, ArtifactStoreError> {
+            Ok(vec![])
+        }
+        async fn grant(
+            &self,
+            a: &ArtifactRef,
+            auth: &ReadAuthorization,
+        ) -> Result<ArtifactGrant, ArtifactStoreError> {
+            let is_transcript = self.transcript_hash.lock().unwrap().as_ref() == Some(&a.hash);
+            let result = self.inner.grant(a, auth).await;
+            if is_transcript {
+                if let Some(tok) = self.token.lock().unwrap().clone() {
+                    tok.cancel();
+                }
+            }
+            result
+        }
+    }
+
     fn scenario() -> (FakeStore, RoleRequest, ArtifactRef, ArtifactRef) {
         let hash = ContentHash::new("a".repeat(64)).unwrap();
         let skill = PinnedSkillRef {
@@ -564,5 +612,48 @@ mod tests {
                 .with_scripted(&request.request_key, "out".to_string(), transcript_ref);
         let outcome = runner.run_role(request).await.unwrap();
         assert!(matches!(outcome, RoleOutcome::Validated { .. }));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_transcript_grant_returns_cancelled_without_recording() {
+        let (store, mut request, premise_ref, transcript_ref) = scenario();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let scoped = ScopedArtifacts::default();
+        scoped.grants.lock().unwrap().insert(
+            premise_ref.hash.as_str().to_string(),
+            ArtifactGrant {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                hash: premise_ref.hash.clone(),
+                run_id: Some(RunId::new("run-1".to_string()).unwrap()),
+                producing_stage: stage.clone(),
+            },
+        );
+        scoped.grants.lock().unwrap().insert(
+            transcript_ref.hash.as_str().to_string(),
+            ArtifactGrant {
+                project_id: ProjectId::new("proj-1".to_string()).unwrap(),
+                hash: transcript_ref.hash.clone(),
+                run_id: Some(RunId::new("run-1".to_string()).unwrap()),
+                producing_stage: stage,
+            },
+        );
+        let artifacts = CancelOnTranscriptGrant {
+            inner: scoped,
+            token: Arc::new(Mutex::new(Some(request.cancellation.clone()))),
+            transcript_hash: Arc::new(Mutex::new(Some(transcript_ref.hash.clone()))),
+        };
+        request.cancellation = CancellationToken::new();
+        // Rebind wrapper token to the request's actual token.
+        *artifacts.token.lock().unwrap() = Some(request.cancellation.clone());
+        let runner = OfflineRecordedRoleRunner::<FakeStore, CancelOnTranscriptGrant, String>::new(
+            store, artifacts,
+        )
+        .with_scripted(&request.request_key, "out".to_string(), transcript_ref);
+        let err = runner.run_role(request).await.unwrap_err();
+        assert!(matches!(err, RoleRunnerError::Cancelled), "got: {err:?}");
+        assert!(
+            runner.accepted_request_keys().is_empty(),
+            "cancelled run must not record acceptance"
+        );
     }
 }

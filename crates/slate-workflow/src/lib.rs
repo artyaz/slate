@@ -58,6 +58,48 @@ pub struct SmokeOutput {
     pub frame_count: u32,
 }
 
+/// Expected benchmark beat order (named beats).
+pub const EXPECTED_SMOKE_BEAT_IDS: [&str; 3] =
+    ["beat-01-opening", "beat-02-descent", "beat-03-payoff"];
+/// Reference-timeline beat ids used by the wired offline smoke output.
+pub const REFERENCE_SMOKE_BEAT_IDS: [&str; 3] = ["beat-1", "beat-2", "beat-3"];
+
+/// Validate every semantic field of `SmokeOutput`. Both the named
+/// benchmark beat order and the reference-timeline ids are accepted;
+/// any other order, duplicates, empties, blank title, or wrong frame
+/// count is rejected.
+pub fn validate_smoke_output(
+    output: &SmokeOutput,
+    expected_frame_count: u32,
+) -> Result<(), String> {
+    if output.frame_count != expected_frame_count {
+        return Err(format!(
+            "role output covers {} frames, expected {expected_frame_count}",
+            output.frame_count
+        ));
+    }
+    if output.title.trim().is_empty() {
+        return Err("role output title is empty".to_string());
+    }
+    if output.ordered_beat_ids.is_empty() {
+        return Err("role output ordered_beat_ids is empty".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for beat in &output.ordered_beat_ids {
+        if !seen.insert(beat.as_str()) {
+            return Err(format!("role output has duplicate beat id: {beat}"));
+        }
+    }
+    let beats: Vec<&str> = output.ordered_beat_ids.iter().map(|b| b.as_str()).collect();
+    if beats != EXPECTED_SMOKE_BEAT_IDS && beats != REFERENCE_SMOKE_BEAT_IDS {
+        return Err(format!(
+            "role output beat order {:?} does not match expected {:?}",
+            output.ordered_beat_ids, EXPECTED_SMOKE_BEAT_IDS
+        ));
+    }
+    Ok(())
+}
+
 /// Caller-supplied identity/pins for one smoke run.
 #[derive(Clone, Debug)]
 pub struct SmokeRequest {
@@ -506,11 +548,8 @@ where
             "offline smoke must make zero paid calls (OFFLINE_PAID_CALL_FORBIDDEN)".to_string(),
         ));
     }
-    if output.frame_count != verified_frame_count {
-        let code = format!(
-            "INVALID_OUTPUT: role output covers {} frames, expected {verified_frame_count}",
-            output.frame_count
-        );
+    if let Err(reason) = validate_smoke_output(&output, verified_frame_count) {
+        let code = format!("INVALID_OUTPUT: {reason}");
         let _ = fail_attempt(
             run_store,
             &lease,
@@ -521,10 +560,7 @@ where
             },
         )
         .await;
-        return Err(WorkflowError::Message(format!(
-            "role output covers {} frames, expected {verified_frame_count}",
-            output.frame_count
-        )));
+        return Err(WorkflowError::Message(code));
     }
 
     // Authorize the returned transcript for this project/run BEFORE any
@@ -625,4 +661,58 @@ where
         mode: "offline",
         paid_calls: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid() -> SmokeOutput {
+        SmokeOutput {
+            title: "The Last Drop".to_string(),
+            ordered_beat_ids: vec![
+                "beat-01-opening".to_string(),
+                "beat-02-descent".to_string(),
+                "beat-03-payoff".to_string(),
+            ],
+            frame_count: 360,
+        }
+    }
+
+    #[test]
+    fn smoke_output_validation_rejects_malformed_fields() {
+        assert!(validate_smoke_output(&valid(), 360).is_ok());
+        // Reference-timeline ids are also accepted.
+        let mut reference = valid();
+        reference.ordered_beat_ids = vec!["beat-1".into(), "beat-2".into(), "beat-3".into()];
+        assert!(validate_smoke_output(&reference, 360).is_ok());
+
+        let mut bad = valid();
+        bad.frame_count = 359;
+        assert!(validate_smoke_output(&bad, 360).is_err());
+
+        let mut bad = valid();
+        bad.title = "  ".to_string();
+        assert!(validate_smoke_output(&bad, 360).is_err());
+
+        let mut bad = valid();
+        bad.ordered_beat_ids = vec![];
+        assert!(validate_smoke_output(&bad, 360).is_err());
+
+        let mut bad = valid();
+        bad.ordered_beat_ids = vec![
+            "beat-01-opening".to_string(),
+            "beat-01-opening".to_string(),
+            "beat-03-payoff".to_string(),
+        ];
+        assert!(validate_smoke_output(&bad, 360).is_err());
+
+        let mut bad = valid();
+        bad.ordered_beat_ids = vec![
+            "beat-02-descent".to_string(),
+            "beat-01-opening".to_string(),
+            "beat-03-payoff".to_string(),
+        ];
+        assert!(validate_smoke_output(&bad, 360).is_err());
+    }
 }

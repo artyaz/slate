@@ -94,15 +94,76 @@ fn speech_seed(request: &SpeechRequest) -> String {
     seed
 }
 
+/// Maximum entries retained by the offline speech synthesis cache.
+pub const MAX_SPEECH_CACHE_ENTRIES: usize = 1024;
+
+#[derive(Debug)]
+struct SpeechCache {
+    set: std::collections::HashSet<String>,
+    order: std::collections::VecDeque<String>,
+    capacity: usize,
+}
+impl SpeechCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            set: std::collections::HashSet::new(),
+            order: std::collections::VecDeque::new(),
+            capacity,
+        }
+    }
+    /// Returns true if already present. FIFO eviction bounds growth.
+    fn insert(&mut self, key: String) -> bool {
+        if self.set.contains(&key) {
+            return true;
+        }
+        if self.capacity == 0 {
+            return false;
+        }
+        self.set.insert(key.clone());
+        self.order.push_back(key);
+        while self.set.len() > self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        false
+    }
+    fn len(&self) -> usize {
+        self.set.len()
+    }
+}
+
 /// Deterministic offline renderer/sound/encoder fakes. Zero processes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct OfflineMediaAdapters {
-    synthesized: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    synthesized: std::sync::Arc<std::sync::Mutex<SpeechCache>>,
+}
+
+impl Default for OfflineMediaAdapters {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl OfflineMediaAdapters {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_speech_cache_capacity(MAX_SPEECH_CACHE_ENTRIES)
+    }
+    pub fn with_speech_cache_capacity(capacity: usize) -> Self {
+        Self {
+            synthesized: std::sync::Arc::new(std::sync::Mutex::new(SpeechCache::new(capacity))),
+        }
+    }
+    pub fn speech_cache_len(&self) -> usize {
+        self.synthesized.lock().map(|c| c.len()).unwrap_or(0)
+    }
+    pub fn speech_cache_capacity(&self) -> usize {
+        self.synthesized
+            .lock()
+            .map(|c| c.capacity)
+            .unwrap_or(MAX_SPEECH_CACHE_ENTRIES)
     }
 }
 
@@ -174,7 +235,7 @@ impl SoundEngine for OfflineMediaAdapters {
                     reason: "offline media cache lock poisoned".to_string(),
                     retryable: false,
                 })?;
-            !seen.insert(cache_key)
+            seen.insert(cache_key)
         };
         Ok(SpeechClip {
             request_key: request.request_key.clone(),
@@ -504,5 +565,30 @@ mod tests {
             !revoiced_clip.from_cache,
             "changed voice_revision is a first synthesis of new inputs"
         );
+    }
+
+    #[tokio::test]
+    async fn speech_cache_is_bounded_and_evicts_oldest() {
+        assert_eq!(
+            OfflineMediaAdapters::new().speech_cache_capacity(),
+            MAX_SPEECH_CACHE_ENTRIES
+        );
+        let adapters = OfflineMediaAdapters::with_speech_cache_capacity(3);
+        for i in 0..5 {
+            let mut req = speech_request();
+            req.line_text = format!("line {i}");
+            let clip = adapters.synthesize_speech(req).await.unwrap();
+            assert!(!clip.from_cache);
+            assert!(adapters.speech_cache_len() <= 3, "cache grew past cap");
+        }
+        assert_eq!(adapters.speech_cache_len(), 3);
+        // Oldest (line 0) was evicted; newest (line 4) is retained.
+        let mut first = speech_request();
+        first.line_text = "line 0".to_string();
+        assert!(!adapters.synthesize_speech(first).await.unwrap().from_cache);
+        let mut last = speech_request();
+        last.line_text = "line 4".to_string();
+        assert!(adapters.synthesize_speech(last).await.unwrap().from_cache);
+        assert_eq!(adapters.speech_cache_len(), 3);
     }
 }

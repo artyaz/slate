@@ -536,6 +536,7 @@ struct FakeRoleRunner {
     cost_minor: u64,
     frame_count: u32,
     fail_kind: Option<String>,
+    output_override: Option<SmokeOutput>,
 }
 
 #[allow(async_fn_in_trait)]
@@ -572,11 +573,11 @@ impl RoleRunner<SmokeOutput> for FakeRoleRunner {
             producing_stage: StageId::new("smoke-outline".to_string()).unwrap(),
         };
         Ok(RoleOutcome::Validated {
-            output: SmokeOutput {
+            output: self.output_override.clone().unwrap_or(SmokeOutput {
                 title: "The Last Drop".to_string(),
                 ordered_beat_ids: vec!["beat-1".into(), "beat-2".into(), "beat-3".into()],
                 frame_count: self.frame_count,
-            },
+            }),
             usage: RoleUsage {
                 input_tokens: 0,
                 output_tokens: 0,
@@ -641,6 +642,7 @@ async fn offline_smoke_succeeds_with_fakes_and_zero_paid_calls() {
         cost_minor: 0,
         frame_count: 360,
         fail_kind: None,
+        output_override: None,
     };
     let (request, _skill) = smoke_request();
 
@@ -708,6 +710,7 @@ async fn already_completed_recovers_missing_checkpoint_and_rejects_mismatched_re
         cost_minor: 0,
         frame_count: 360,
         fail_kind: None,
+        output_override: None,
     };
     let (request, _skill) = smoke_request();
     run_offline_smoke(&*store, &*artifacts, &roles, &request)
@@ -757,6 +760,7 @@ async fn paid_usage_settles_actual_cost_before_offline_policy_error() {
         cost_minor: 7,
         frame_count: 360,
         fail_kind: None,
+        output_override: None,
     };
     let (request, _skill) = smoke_request();
     let err = run_offline_smoke(&*store, &*artifacts, &roles, &request)
@@ -873,6 +877,7 @@ fn roles_with(
         cost_minor,
         frame_count,
         fail_kind: fail_kind.map(str::to_string),
+        output_override: None,
     }
 }
 
@@ -1221,4 +1226,64 @@ async fn already_completed_recovery_settles_stranded_reservation() {
         == ReservationState::Settled {
             actual_minor: MinorUnits::new(0)
         }));
+}
+
+#[tokio::test]
+async fn malformed_smoke_output_records_failed_attempt_and_no_checkpoint() {
+    for bad_output in [
+        SmokeOutput {
+            title: String::new(),
+            ordered_beat_ids: vec!["beat-1".into(), "beat-2".into(), "beat-3".into()],
+            frame_count: 360,
+        },
+        SmokeOutput {
+            title: "The Last Drop".to_string(),
+            ordered_beat_ids: vec![],
+            frame_count: 360,
+        },
+        SmokeOutput {
+            title: "The Last Drop".to_string(),
+            ordered_beat_ids: vec!["beat-1".into(), "beat-1".into(), "beat-3".into()],
+            frame_count: 360,
+        },
+        SmokeOutput {
+            title: "The Last Drop".to_string(),
+            ordered_beat_ids: vec!["beat-2".into(), "beat-1".into(), "beat-3".into()],
+            frame_count: 360,
+        },
+    ] {
+        let store = Arc::new(FakeRunStore::default());
+        let artifacts = seeded_artifacts();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let roles = FakeRoleRunner {
+            store: store.clone(),
+            artifacts: artifacts.clone(),
+            calls,
+            cost_minor: 0,
+            frame_count: 360,
+            fail_kind: None,
+            output_override: Some(bad_output),
+        };
+        let (request, _skill) = smoke_request();
+        let err = run_offline_smoke(&*store, &*artifacts, &roles, &request)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("INVALID_OUTPUT"), "got: {err}");
+        let attempts = store.attempts.lock().unwrap();
+        assert!(
+            attempts.values().any(|a| a.state == AttemptState::Failed),
+            "malformed output must record a failed attempt: {attempts:?}"
+        );
+        assert!(
+            !attempts
+                .values()
+                .any(|a| a.state == AttemptState::Succeeded),
+            "malformed output must never record Succeeded"
+        );
+        drop(attempts);
+        assert!(
+            store.checkpoints.lock().unwrap().is_empty(),
+            "malformed output must never commit a checkpoint"
+        );
+    }
 }

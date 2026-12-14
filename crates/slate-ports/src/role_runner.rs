@@ -204,6 +204,13 @@ where
             });
         }
     };
+    if record.lifecycle() != RunLifecycle::Active {
+        return Err(RoleRunnerError::UnauthorizedContext {
+            reason:
+                "authoritative run record is not Active (terminal/stopped runs cannot dispatch)"
+                    .into(),
+        });
+    }
     if record.project_id() != &request.context.project_id {
         return Err(RoleRunnerError::UnauthorizedContext {
             reason: "role request context project does not match authoritative run scope project"
@@ -242,10 +249,14 @@ where
     }
     for pin in &pins {
         match artifact_store.grant(pin, &auth).await {
-            Ok(grant) if grant.hash == pin.hash && &grant.project_id == run_scope.project_id() => {}
+            Ok(grant)
+                if grant.hash == pin.hash
+                    && &grant.project_id == run_scope.project_id()
+                    && (grant.run_id.is_none()
+                        || grant.run_id.as_ref() == Some(run_scope.run_id())) => {}
             _ => {
                 return Err(RoleRunnerError::UnauthorizedContext {
-                    reason: "artifact ref lacks an authoritative project grant".into(),
+                    reason: "artifact ref lacks an authoritative project/run grant".into(),
                 });
             }
         }
@@ -352,7 +363,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run_store::{RunRecord, RunScope};
+    use crate::artifact_store::{ArtifactGrant, ArtifactStoreError, PutArtifact, VerifiedArtifact};
+    use crate::run_store::{
+        AttemptOutcome, AttemptRecord, Checkpoint, CheckpointCommit, CommittedCheckpoint,
+        DispatchClaim, DispatchLease, NewRun, NewSpendReservation, ReconciliationRecord,
+        ReconciliationResolution, RequestOwnership, RunRecord, RunScope, RunStoreError,
+        SpendSettlement,
+    };
+    use slate_domain::SpendReservation;
 
     fn request_for(short_id: &str) -> (RunRecord, RoleRequest) {
         let project = ProjectId::new("proj-1".to_string()).unwrap();
@@ -430,5 +448,212 @@ mod tests {
         let (record, request) = request_for("short-a");
         let scope = RunScope::from_loaded_record(&record);
         validate_scoped_request(&request, &scope).unwrap();
+    }
+
+    #[derive(Clone)]
+    struct FakeRunStore {
+        record: RunRecord,
+    }
+    #[allow(clippy::result_large_err)]
+    fn stub<T>(why: &str) -> Result<T, RunStoreError> {
+        Err(RunStoreError::StorageFailed {
+            reason: why.to_string(),
+        })
+    }
+    #[allow(async_fn_in_trait)]
+    impl RunStore for FakeRunStore {
+        async fn create_run(&self, _r: NewRun) -> Result<RunRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_run(&self, _r: &RunId) -> Result<RunRecord, RunStoreError> {
+            Ok(self.record.clone())
+        }
+        async fn transition_run_lifecycle(
+            &self,
+            _r: &RunId,
+            _e: Revision,
+            _n: RunLifecycle,
+        ) -> Result<RunRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn commit_checkpoint(
+            &self,
+            _c: CheckpointCommit,
+        ) -> Result<CommittedCheckpoint, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_checkpoint(
+            &self,
+            _r: &RunId,
+            _s: &StageId,
+            _u: &SubjectKey,
+        ) -> Result<Option<Checkpoint>, RunStoreError> {
+            Ok(None)
+        }
+        async fn try_claim_dispatch(
+            &self,
+            _o: &RequestOwnership,
+            _k: &RequestKey,
+            _a: AttemptId,
+            _w: WorkerId,
+            _t: u64,
+        ) -> Result<DispatchClaim, RunStoreError> {
+            stub("unused")
+        }
+        async fn record_attempt(
+            &self,
+            _l: &DispatchLease,
+            _a: AttemptRecord,
+        ) -> Result<AttemptRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn mark_dispatched(&self, _l: &DispatchLease) -> Result<(), RunStoreError> {
+            stub("unused")
+        }
+        async fn release_undispatched_claim(
+            &self,
+            _l: &DispatchLease,
+        ) -> Result<(), RunStoreError> {
+            stub("unused")
+        }
+        async fn update_attempt(
+            &self,
+            _l: &DispatchLease,
+            _o: AttemptOutcome,
+        ) -> Result<AttemptRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn reconcile_unknown_attempt(
+            &self,
+            _k: &RequestKey,
+            _a: &AttemptId,
+            _r: ReconciliationResolution,
+        ) -> Result<ReconciliationRecord, RunStoreError> {
+            stub("unused")
+        }
+        async fn list_attempts(
+            &self,
+            _r: &RunId,
+            _k: &RequestKey,
+        ) -> Result<Vec<AttemptRecord>, RunStoreError> {
+            Ok(vec![])
+        }
+        async fn reserve_spend(
+            &self,
+            _l: &DispatchLease,
+            _r: NewSpendReservation,
+        ) -> Result<SpendReservation, RunStoreError> {
+            stub("unused")
+        }
+        async fn settle_spend(
+            &self,
+            _r: &str,
+            _s: SpendSettlement,
+        ) -> Result<SpendReservation, RunStoreError> {
+            stub("unused")
+        }
+        async fn load_reservation(
+            &self,
+            _a: &AttemptId,
+        ) -> Result<Option<SpendReservation>, RunStoreError> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeArtifacts {
+        grant_run_id: Option<RunId>,
+    }
+    #[allow(async_fn_in_trait)]
+    impl ArtifactStore for FakeArtifacts {
+        async fn put(&self, _p: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+            Err(ArtifactStoreError::StorageFailed {
+                reason: "unused".to_string(),
+            })
+        }
+        async fn verify(&self, a: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+            Ok(VerifiedArtifact {
+                artifact_ref: a.clone(),
+                size_bytes: a.size_bytes,
+            })
+        }
+        async fn read(
+            &self,
+            _a: &ArtifactRef,
+            _auth: &ReadAuthorization,
+        ) -> Result<Vec<u8>, ArtifactStoreError> {
+            Ok(vec![])
+        }
+        async fn grant(
+            &self,
+            a: &ArtifactRef,
+            auth: &ReadAuthorization,
+        ) -> Result<ArtifactGrant, ArtifactStoreError> {
+            Ok(ArtifactGrant {
+                project_id: auth.project_id.clone(),
+                hash: a.hash.clone(),
+                run_id: self.grant_run_id.clone(),
+                producing_stage: a.producing_stage.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn run_scoped_grant_for_other_run_is_rejected() {
+        let (record, request) = request_for("short-a");
+        // Grant bound to run-b must not authorize run-a's request, even
+        // though the artifact store returns it and project matches.
+        let store = FakeRunStore {
+            record: record.clone(),
+        };
+        let artifacts = FakeArtifacts {
+            grant_run_id: Some(RunId::new("run-b".to_string()).unwrap()),
+        };
+        let err = validate_scoped_request_with_store(&store, &artifacts, &request)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+            "got: {err:?}"
+        );
+        // Project-wide and same-run grants pass (positive controls).
+        for grant_run_id in [None, Some(RunId::new("run-a".to_string()).unwrap())] {
+            let artifacts = FakeArtifacts { grant_run_id };
+            validate_scoped_request_with_store(&store, &artifacts, &request)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn non_active_run_is_rejected_before_dispatch() {
+        let (base, request) = request_for("short-a");
+        let artifacts = FakeArtifacts { grant_run_id: None };
+        for lifecycle in [
+            RunLifecycle::Cancelled,
+            RunLifecycle::Succeeded,
+            RunLifecycle::ResumableStop,
+            RunLifecycle::OverageLatched,
+        ] {
+            let record = RunRecord::new(
+                base.run_id().clone(),
+                base.project_id().clone(),
+                base.short_id().clone(),
+                base.short_revision(),
+                base.pinned_directory_revision(),
+                base.revision(),
+                base.status(),
+                lifecycle,
+                base.pinned_skill_refs().to_vec(),
+            );
+            let store = FakeRunStore { record };
+            let err = validate_scoped_request_with_store(&store, &artifacts, &request)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, RoleRunnerError::UnauthorizedContext { .. }),
+                "{lifecycle:?} got: {err:?}"
+            );
+        }
     }
 }

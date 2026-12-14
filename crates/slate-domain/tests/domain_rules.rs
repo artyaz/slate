@@ -218,3 +218,24 @@ fn ids_reject_control_characters_and_revision_overflow_is_error() {
     assert!(RunLifecycle::Active.can_transition_to(RunLifecycle::OverageLatched));
     assert!(!RunLifecycle::OverageLatched.can_transition_to(RunLifecycle::Active));
 }
+
+#[test]
+fn invalid_content_hash_display_escapes_control_characters() {
+    let err = ContentHash::new("bad\r\n\x1b[31mhash".to_string()).unwrap_err();
+    let shown = err.to_string();
+    assert!(!shown.contains('\r'), "raw CR in: {shown:?}");
+    assert!(!shown.contains('\n'), "raw LF in: {shown:?}");
+    assert!(!shown.contains('\x1b'), "raw ESC in: {shown:?}");
+    assert!(
+        shown.contains("\\r") || shown.contains("\\u{"),
+        "got: {shown:?}"
+    );
+    let denied = DomainError::ToolDenied {
+        tool: "x\r\n\x1b[31my".to_string(),
+    }
+    .to_string();
+    assert!(
+        !denied.contains('\r') && !denied.contains('\n') && !denied.contains('\x1b'),
+        "got: {denied:?}"
+    );
+}

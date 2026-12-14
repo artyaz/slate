@@ -68,6 +68,9 @@ pub enum DomainError {
         to: String,
     },
 }
+fn escaped(s: &str) -> String {
+    s.escape_debug().to_string()
+}
 impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -81,7 +84,7 @@ impl fmt::Display for DomainError {
             }
             Self::RevisionOverflow => write!(f, "revision overflow at u64::MAX"),
             Self::InvalidContentHash { hash } => {
-                write!(f, "invalid content hash (need 64 lowercase hex): {hash}")
+                write!(f, "invalid content hash (need 64 lowercase hex): {}", escaped(hash))
             }
             Self::DurationExceeded { frames, fps, max_frames } => write!(
                 f,
@@ -95,16 +98,16 @@ impl fmt::Display for DomainError {
                 f,
                 "overlapping frame ranges: frame {cursor} already covered, range starts {range_start}"
             ),
-            Self::DuplicateBeatId { beat_id } => write!(f, "duplicate beat id: {beat_id}"),
-            Self::UnknownSpeaker { speaker_id } => write!(f, "unknown speaker: {speaker_id}"),
+            Self::DuplicateBeatId { beat_id } => write!(f, "duplicate beat id: {}", escaped(beat_id)),
+            Self::UnknownSpeaker { speaker_id } => write!(f, "unknown speaker: {}", escaped(speaker_id)),
             Self::Chunk0HasScreenTime { frame_count, has_speech, has_captions } => write!(
                 f,
                 "Chunk 0 is untimed setup and must have zero screen time \
                  (frames={frame_count}, speech={has_speech}, captions={has_captions})"
             ),
-            Self::ToolDenied { tool } => write!(f, "tool denied by default-deny policy: {tool}"),
+            Self::ToolDenied { tool } => write!(f, "tool denied by default-deny policy: {}", escaped(tool)),
             Self::InvalidReservationTransition { from, to } => {
-                write!(f, "invalid spend reservation transition {from} -> {to}")
+                write!(f, "invalid spend reservation transition {} -> {}", escaped(from), escaped(to))
             }
         }
     }

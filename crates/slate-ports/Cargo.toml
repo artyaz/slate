@@ -9,5 +9,8 @@ description = "Port traits and typed contracts for Slate adapters."
 [dependencies]
 slate-domain.workspace = true
 
+[dev-dependencies]
+tokio.workspace = true
+
 [lints]
 workspace = true

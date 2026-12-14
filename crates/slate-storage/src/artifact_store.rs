@@ -49,6 +49,46 @@ fn from_hex(s: &str) -> Result<Vec<u8>, ArtifactStoreError> {
     Ok(out)
 }
 
+/// Verify an already-existing blob without unbounded allocation: check
+/// metadata length against the expected length first, then read at most
+/// `expected + 1` bytes and hash exactly those bytes.
+fn verify_existing_blob(
+    path: &Path,
+    expected_hash: &ContentHash,
+    expected_len: u64,
+) -> Result<(), ArtifactStoreError> {
+    let file = std::fs::File::open(path).map_err(storage_err)?;
+    let metadata_len = file
+        .metadata()
+        .map_err(|e| storage_err(format!("artifact metadata failed: {e}")))?
+        .len();
+    if metadata_len != expected_len {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: expected_len,
+            actual: metadata_len,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(expected_len.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(storage_err)?;
+    if bytes.len() as u64 > expected_len {
+        return Err(ArtifactStoreError::SizeMismatch {
+            expected: expected_len,
+            actual: bytes.len() as u64,
+        });
+    }
+    let actual = ContentHash::new(sha256_hex(&bytes))
+        .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
+    if actual != *expected_hash {
+        return Err(ArtifactStoreError::HashMismatch {
+            expected: expected_hash.clone(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
 fn storage_err(reason: impl std::fmt::Display) -> ArtifactStoreError {
     ArtifactStoreError::StorageFailed {
         reason: reason.to_string(),
@@ -279,9 +319,19 @@ impl LocalArtifactStore {
             auth.project_id.as_str().to_string(),
             hash.as_str().to_string(),
         );
-        map.get(&key)
+        let grant = map
+            .get(&key)
             .cloned()
-            .ok_or_else(|| ArtifactStoreError::Unauthorized { hash: hash.clone() })
+            .ok_or_else(|| ArtifactStoreError::Unauthorized { hash: hash.clone() })?;
+        // Run-scoped grants are bound to exactly one run: a caller with
+        // a different run (or no run) must not use them. Project-wide
+        // grants (run_id == None) remain readable by runs in the project.
+        if let Some(grant_run) = &grant.run_id {
+            if auth.run_id.as_ref() != Some(grant_run) {
+                return Err(ArtifactStoreError::Unauthorized { hash: hash.clone() });
+            }
+        }
+        Ok(grant)
     }
 }
 
@@ -315,16 +365,9 @@ impl ArtifactStore for LocalArtifactStore {
             .map_err(|e| storage_err(format!("computed hash invalid: {e}")))?;
         let dest = self.blob_path(&hash)?;
         if dest.exists() {
-            // Never mutate an existing blob: verify it still matches, then reuse.
-            let existing = std::fs::read(&dest).map_err(storage_err)?;
-            let actual = ContentHash::new(sha256_hex(&existing))
-                .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
-            if actual != hash {
-                return Err(ArtifactStoreError::HashMismatch {
-                    expected: hash,
-                    actual,
-                });
-            }
+            // Never mutate an existing blob: verify it still matches
+            // (metadata length first, then bounded read), then reuse.
+            verify_existing_blob(&dest, &hash, put.content.len() as u64)?;
         } else {
             // Unique per-operation temp file, exclusively created, so
             // concurrent identical puts never share a temp path.
@@ -369,15 +412,7 @@ impl ArtifactStore for LocalArtifactStore {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let _ = std::fs::remove_file(&tmp);
-                    let existing = std::fs::read(&dest).map_err(storage_err)?;
-                    let actual = ContentHash::new(sha256_hex(&existing))
-                        .map_err(|e| storage_err(format!("stored hash invalid: {e}")))?;
-                    if actual != hash {
-                        return Err(ArtifactStoreError::HashMismatch {
-                            expected: hash.clone(),
-                            actual,
-                        });
-                    }
+                    verify_existing_blob(&dest, &hash, put.content.len() as u64)?;
                 }
                 Err(e) => {
                     // Filesystems without hard links: rename only if dest absent.
@@ -658,6 +693,112 @@ mod tests {
             store.read(&artifact_ref, &auth).await,
             Err(ArtifactStoreError::SizeMismatch { .. })
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_scoped_grant_is_rejected_for_other_run() {
+        let dir = temp_dir("runscoped");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: b"run-a only".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: Some(RunId::new("run-a".to_string()).unwrap()),
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        let auth_a = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: Some(RunId::new("run-a".to_string()).unwrap()),
+        };
+        assert_eq!(
+            store.read(&artifact_ref, &auth_a).await.unwrap(),
+            b"run-a only"
+        );
+        assert!(store.grant(&artifact_ref, &auth_a).await.is_ok());
+        // Same project, different run: rejected.
+        let auth_b = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: Some(RunId::new("run-b".to_string()).unwrap()),
+        };
+        assert!(matches!(
+            store.read(&artifact_ref, &auth_b).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+        assert!(matches!(
+            store.grant(&artifact_ref, &auth_b).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+        // No run in auth: also rejected for a run-scoped grant.
+        let auth_none = ReadAuthorization {
+            project_id: project.clone(),
+            run_id: None,
+        };
+        assert!(matches!(
+            store.read(&artifact_ref, &auth_none).await,
+            Err(ArtifactStoreError::Unauthorized { .. })
+        ));
+        // Project-wide grant remains readable by any run in the project.
+        let wide_ref = store
+            .put(PutArtifact {
+                content: b"wide".to_vec(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.read(&wide_ref, &auth_b).await.unwrap(), b"wide");
+        assert_eq!(store.read(&wide_ref, &auth_none).await.unwrap(), b"wide");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn put_rejects_oversized_preexisting_blob_cleanly() {
+        let dir = temp_dir("putoversized");
+        let store = LocalArtifactStore::new(&dir).unwrap();
+        let project = ProjectId::new("proj-1".to_string()).unwrap();
+        let stage = StageId::new("smoke".to_string()).unwrap();
+        let content = b"tiny".to_vec();
+        let artifact_ref = store
+            .put(PutArtifact {
+                content: content.clone(),
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project.clone(),
+                    run_id: None,
+                    producing_stage: stage.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        let blob = dir.join("blobs").join(artifact_ref.hash.as_str());
+        std::fs::write(&blob, vec![b'x'; 1_000_000]).unwrap();
+        let result = store
+            .put(PutArtifact {
+                content,
+                media_type: "text/plain".to_string(),
+                grant: NewArtifactGrant {
+                    project_id: project,
+                    run_id: None,
+                    producing_stage: stage,
+                },
+            })
+            .await;
+        assert!(
+            matches!(result, Err(ArtifactStoreError::SizeMismatch { .. })),
+            "got: {result:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
