@@ -8,6 +8,14 @@
 //! [`ContextBuildOutcome::NeedsSmallerWorkRequest`] directive instead
 //! of a partial prompt. Optional facts that do not fit are dropped
 //! explicitly and recorded in `dropped_optional_ids`.
+//!
+//! The budget is measured against the ACTUAL rendered instruction
+//! block ([`ScopedContextBundle::to_adk_instruction_block`]),
+//! including its header and per-fact formatting, so
+//! `estimate_tokens(&bundle.to_adk_instruction_block())` never
+//! exceeds `max_tokens` for a ready bundle. Dropped optional ids
+//! are structured metadata on the bundle only; they are never
+//! serialized into the prompt body.
 
 use slate_domain::{ArtifactRef, PinnedSkillRef, ProjectId, ShortId};
 use slate_ports::ScopedContext;
@@ -303,8 +311,9 @@ impl ContextCatalog {
     }
 }
 
-/// Configured context budget: maximum estimated tokens the selected
-/// bundle may contain. Required facts are never trimmed to fit it.
+/// Configured context budget: maximum estimated tokens of the
+/// ACTUAL rendered instruction block. Required facts are never
+/// trimmed to fit it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextBudget {
     pub max_tokens: u64,
@@ -331,7 +340,10 @@ pub struct ContextRequest {
     pub role: ProductionRoleKind,
     pub budget: ContextBudget,
     /// Chunk this request is scoped to, if any. Facts pinned to a
-    /// different chunk are excluded.
+    /// different chunk are excluded. When `None` (a global or
+    /// unassigned request), only facts with no chunk pin or the
+    /// global setup pin `chunk:0` are in scope; facts pinned to a
+    /// timed chunk are always excluded.
     pub assigned_chunk_id: Option<String>,
     /// Fact ids that must be present and are classified required.
     pub required_ids: Vec<String>,
@@ -445,30 +457,98 @@ pub fn estimate_tokens(text: &str) -> u64 {
     chars.div_ceil(4)
 }
 
-fn fact_tokens(fact: &ContextFact) -> u64 {
-    // Checked addition throughout: an overflowing sum maps to the
-    // u64::MAX sentinel, which exceeds any realistic budget, so the
-    // overflow path fires instead of wrapping or panicking.
-    let total = estimate_tokens(&fact.id)
-        .checked_add(estimate_tokens(&fact.text))
-        .and_then(|sum| sum.checked_add(estimate_tokens(fact.subject_id.as_deref().unwrap_or(""))));
-    total.unwrap_or(u64::MAX)
+/// The global setup chunk pin. `chunk:0` is the untimed setup
+/// identity (see `slate_domain::ChunkId::setup`), so facts pinned
+/// to it are global facts: an unassigned request keeps them, while
+/// facts pinned to any timed chunk require an exact assignment.
+pub const GLOBAL_SETUP_CHUNK_ID: &str = "chunk:0";
+
+/// Chunk-scope predicate. A fact with no chunk pin is in scope for
+/// every request. A fact pinned to a chunk is in scope only when
+/// the request is assigned that exact chunk, except the global
+/// setup pin `chunk:0`, which is also in scope for an unassigned
+/// (`None`) request. Crucially, `(Some(timed), None)` is EXCLUDED:
+/// a global or unassigned request must never receive chunk-specific
+/// facts from arbitrary chunks.
+fn chunk_in_scope(fact_chunk: Option<&str>, assigned_chunk: Option<&str>) -> bool {
+    match (fact_chunk, assigned_chunk) {
+        (None, _) => true,
+        (Some(fact_chunk), Some(want_chunk)) => fact_chunk == want_chunk,
+        (Some(fact_chunk), None) => fact_chunk == GLOBAL_SETUP_CHUNK_ID,
+    }
 }
 
-fn checked_token_sum(facts: &[&ContextFact]) -> u64 {
-    let mut total: u64 = 0;
+/// Render the instruction-block header. The header deliberately
+/// carries no token counts: token accounting lives on the bundle's
+/// structured fields, and a header free of self-referential counts
+/// keeps the rendered cost a pure function of the facts, so the
+/// budget measured during the build is exactly the cost of the
+/// block the caller later renders.
+fn render_header(role: ProductionRoleKind, project_id: &ProjectId) -> String {
+    format!(
+        "[Scoped context role={} project={}]\n",
+        role.as_str(),
+        project_id.as_str(),
+    )
+}
+
+fn render_fact_line(fact: &ContextFact, required: bool) -> String {
+    let label = if required { "required" } else { "optional" };
+    format!(
+        "- [{}:{}] {}: {}\n",
+        fact.kind.as_str(),
+        label,
+        fact.id,
+        fact.text,
+    )
+}
+
+/// Render the exact instruction block for `facts` (in slice order)
+/// with `required_ids` labelled required. This is the single
+/// rendering used both to budget during the build and by
+/// [`ScopedContextBundle::to_adk_instruction_block`], so the
+/// measured cost and the emitted prompt cannot drift apart.
+/// Dropped or excluded facts contribute nothing here.
+fn render_instruction_block(
+    role: ProductionRoleKind,
+    project_id: &ProjectId,
+    facts: &[ContextFact],
+    required_ids: &HashSet<String>,
+) -> String {
+    let mut out = render_header(role, project_id);
     for fact in facts {
-        total = match total.checked_add(fact_tokens(fact)) {
-            Some(sum) => sum,
-            None => return u64::MAX,
-        };
+        out.push_str(&render_fact_line(fact, required_ids.contains(&fact.id)));
     }
-    total
+    out
+}
+
+/// Rendered-token estimate of a candidate fact set: the estimate
+/// of the actual block that would be emitted for it.
+fn rendered_tokens(
+    role: ProductionRoleKind,
+    project_id: &ProjectId,
+    facts: &[ContextFact],
+    required_ids: &HashSet<String>,
+) -> u64 {
+    estimate_tokens(&render_instruction_block(
+        role,
+        project_id,
+        facts,
+        required_ids,
+    ))
 }
 
 /// Verified, budgeted bundle ready to consume: no cross-project
 /// facts, no out-of-role kinds, no other-chunk facts, every required
-/// fact intact, and every dropped optional fact named.
+/// fact intact, and every dropped optional fact named in
+/// `dropped_optional_ids` (structured metadata only; dropped ids
+/// never appear in the rendered prompt body).
+///
+/// `required_tokens` is the rendered estimate of the block holding
+/// only the required facts (header included); `total_tokens` is
+/// the rendered estimate of the full instruction block, so
+/// `total_tokens == estimate_tokens(&bundle.to_adk_instruction_block())`
+/// and `total_tokens <= max_tokens` hold by construction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedContextBundle {
     pub project_id: ProjectId,
@@ -512,40 +592,15 @@ impl ScopedContextBundle {
     }
 
     /// Deterministic instruction block for the ADK role runner.
-    /// Contains only retained facts; dropped and excluded facts
-    /// contribute neither text nor ids beyond the dropped list.
+    /// Contains only retained facts. Dropped and excluded facts
+    /// contribute neither text nor ids: `dropped_optional_ids` is
+    /// structured metadata for callers, diagnostics, and audit,
+    /// never part of the prompt body, so no unbounded dropped-id
+    /// list can bypass the token budget. This rendering is the
+    /// exact string the provider budgets against.
     pub fn to_adk_instruction_block(&self) -> String {
-        let mut out = format!(
-            "[Scoped context role={} project={} tokens={}/{} required_tokens={}]\n",
-            self.role.as_str(),
-            self.project_id.as_str(),
-            self.total_tokens,
-            self.max_tokens,
-            self.required_tokens,
-        );
-        for fact in &self.facts {
-            let requirement = self
-                .requirement_of(&fact.id)
-                .unwrap_or(ContextRequirement::Optional);
-            let label = match requirement {
-                ContextRequirement::Required => "required",
-                ContextRequirement::Optional => "optional",
-            };
-            out.push_str(&format!(
-                "- [{}:{}] {}: {}\n",
-                fact.kind.as_str(),
-                label,
-                fact.id,
-                fact.text,
-            ));
-        }
-        if !self.dropped_optional_ids.is_empty() {
-            out.push_str(&format!(
-                "[Dropped optional facts: {}]\n",
-                self.dropped_optional_ids.join(", ")
-            ));
-        }
-        out
+        let required: HashSet<String> = self.required_ids.iter().cloned().collect();
+        render_instruction_block(self.role, &self.project_id, &self.facts, &required)
     }
 
     /// Adapt to the port-level scoped context consumed by
@@ -583,12 +638,17 @@ impl RoleContextProvider {
     /// Order matters: project isolation first, then role-kind and
     /// chunk scoping, then the required-fact presence check, then
     /// the required-token budget check, and only then optional
-    /// retention. No path truncates a required fact.
+    /// retention. No path truncates a required fact. Every budget
+    /// check measures the ACTUAL rendered instruction block, so a
+    /// ready bundle always satisfies
+    /// `estimate_tokens(&bundle.to_adk_instruction_block()) <= max_tokens`.
     pub fn build(&self, catalog: &ContextCatalog, request: &ContextRequest) -> ContextBuildOutcome {
         let allowed: HashSet<FactKind> = allowed_kinds(request.role).iter().copied().collect();
 
         // Resolve required speaker facts by subject id (same
-        // project only; a cross-project speaker fact is missing).
+        // project and same chunk scope only; a cross-project or
+        // other-chunk speaker fact is missing, and a timed-chunk
+        // speaker fact is out of scope for an unassigned request).
         let mut speaker_fact_ids: Vec<String> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         for speaker_id in &request.speaker_ids {
@@ -596,6 +656,7 @@ impl RoleContextProvider {
                 f.kind == FactKind::SpeakerIdentity
                     && f.subject_id.as_deref() == Some(speaker_id.as_str())
                     && f.project_id == request.project_id
+                    && chunk_in_scope(f.chunk_id.as_deref(), request.assigned_chunk_id.as_deref())
             });
             match found {
                 Some(fact) => speaker_fact_ids.push(fact.id.clone()),
@@ -617,10 +678,10 @@ impl RoleContextProvider {
         let in_scope = |fact: &ContextFact| -> bool {
             fact.project_id == request.project_id
                 && allowed.contains(&fact.kind)
-                && match (&fact.chunk_id, &request.assigned_chunk_id) {
-                    (Some(fact_chunk), Some(want_chunk)) => fact_chunk == want_chunk,
-                    _ => true,
-                }
+                && chunk_in_scope(
+                    fact.chunk_id.as_deref(),
+                    request.assigned_chunk_id.as_deref(),
+                )
         };
 
         // Any required id not resolvable in scope is missing —
@@ -649,24 +710,46 @@ impl RoleContextProvider {
             });
         }
 
-        let required_facts: Vec<&ContextFact> = catalog
+        // Budget the ACTUAL rendered block, not a raw fact-cost
+        // proxy: render the required-only block exactly as it would
+        // be emitted (header included, facts in bundle order) and
+        // measure it. If even that exceeds the budget, no ready
+        // bundle can honour `max_tokens`, so the build overflows
+        // instead of truncating.
+        let mut required_facts_owned: Vec<ContextFact> = catalog
             .facts()
             .iter()
             .filter(|f| required_id_set.contains(&f.id) && in_scope(f))
+            .cloned()
             .collect();
-        let required_tokens = checked_token_sum(&required_facts);
+        required_facts_owned.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.id.cmp(&b.id)));
+        let required_tokens = rendered_tokens(
+            request.role,
+            &request.project_id,
+            &required_facts_owned,
+            &required_id_set,
+        );
         let max_tokens = request.budget.max_tokens;
 
         if required_tokens > max_tokens {
-            let beat_facts: Vec<&ContextFact> = required_facts
+            let beat_count = required_facts_owned
                 .iter()
-                .copied()
                 .filter(|f| f.kind == FactKind::AssignedBeat)
+                .count();
+            let non_beat_facts: Vec<ContextFact> = required_facts_owned
+                .iter()
+                .filter(|f| f.kind != FactKind::AssignedBeat)
+                .cloned()
                 .collect();
-            let beat_tokens = checked_token_sum(&beat_facts);
-            let non_beat_tokens = required_tokens.saturating_sub(beat_tokens);
+            let non_beat_tokens = rendered_tokens(
+                request.role,
+                &request.project_id,
+                &non_beat_facts,
+                &required_id_set,
+            );
+            let beat_tokens = required_tokens.saturating_sub(non_beat_tokens);
             let suggested =
-                suggested_max_beats(non_beat_tokens, beat_tokens, beat_facts.len(), max_tokens);
+                suggested_max_beats(non_beat_tokens, beat_tokens, beat_count, max_tokens);
             return ContextBuildOutcome::NeedsSmallerWorkRequest(ContextReductionDirective {
                 project_id: request.project_id.clone(),
                 role: request.role,
@@ -689,27 +772,43 @@ impl RoleContextProvider {
             .filter(|f| in_scope(f) && !required_id_set.contains(&f.id))
             .collect();
         optional.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
-        let mut total_tokens = required_tokens;
         let mut retained_optional: Vec<&ContextFact> = Vec::new();
         let mut dropped: Vec<&ContextFact> = Vec::new();
         for fact in optional {
-            let cost = fact_tokens(fact);
-            match total_tokens.checked_add(cost) {
-                Some(next) if next <= max_tokens => {
-                    total_tokens = next;
-                    retained_optional.push(fact);
-                }
-                _ => dropped.push(fact),
+            // Retain a fact only if the ACTUAL rendered block with
+            // it included still fits. Dropped ids stay out of the
+            // block entirely, so they cost nothing and cannot
+            // bypass the budget no matter how many there are.
+            let mut candidate: Vec<ContextFact> = required_facts_owned.clone();
+            candidate.extend(retained_optional.iter().map(|f| (*f).clone()));
+            candidate.push((*fact).clone());
+            candidate.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.id.cmp(&b.id)));
+            let candidate_tokens = rendered_tokens(
+                request.role,
+                &request.project_id,
+                &candidate,
+                &required_id_set,
+            );
+            if candidate_tokens <= max_tokens {
+                retained_optional.push(fact);
+            } else {
+                dropped.push(fact);
             }
         }
         dropped.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
 
-        let mut facts: Vec<ContextFact> = required_facts
+        let mut facts: Vec<ContextFact> = required_facts_owned
             .iter()
-            .map(|f| (*f).clone())
+            .cloned()
             .chain(retained_optional.iter().map(|f| (*f).clone()))
             .collect();
         facts.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.id.cmp(&b.id)));
+        let total_tokens =
+            rendered_tokens(request.role, &request.project_id, &facts, &required_id_set);
+        debug_assert!(
+            total_tokens <= max_tokens,
+            "rendered block must fit the budget by construction"
+        );
 
         let mut required_sorted: Vec<String> = required_id_set.into_iter().collect();
         required_sorted.sort();

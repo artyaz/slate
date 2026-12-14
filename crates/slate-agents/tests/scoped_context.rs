@@ -22,12 +22,16 @@ fn artifact(hash_char: char) -> ArtifactRef {
     }
 }
 
-/// Mirrors the provider's documented per-fact cost: id, text, and
-/// subject estimated at one token per four characters.
-fn fact_cost(fact: &ContextFact) -> u64 {
-    estimate_tokens(&fact.id)
-        + estimate_tokens(&fact.text)
-        + estimate_tokens(fact.subject_id.as_deref().unwrap_or(""))
+/// Estimated cost of one optional fact's ACTUAL rendered line in
+/// the instruction block (`- [kind:optional] id: text`), which is
+/// what the provider budgets against.
+fn rendered_line_cost(fact: &ContextFact) -> u64 {
+    estimate_tokens(&format!(
+        "- [{}:optional] {}: {}\n",
+        fact.kind.as_str(),
+        fact.id,
+        fact.text,
+    ))
 }
 
 fn beat_fact(n: u32) -> ContextFact {
@@ -303,33 +307,21 @@ fn tight_budget_drops_optional_facts_explicitly_and_keeps_required_intact() {
     )
     .with_priority(1);
     let mut facts = catalog().facts().to_vec();
-    let required_before = facts
-        .iter()
-        .filter(|f| {
-            [
-                "beat-1",
-                "beat-2",
-                "beat-3",
-                "beat-4",
-                "beat-5",
-                "beat-6",
-                "speaker-mira",
-                "speaker-fern",
-                "voice-mira",
-                "story-outline",
-                "entry-state",
-                "exit-state",
-                "prior-summary",
-            ]
-            .contains(&f.id.as_str())
-        })
-        .map(fact_cost)
-        .sum::<u64>();
     facts.push(high.clone());
     facts.push(low.clone());
     let cat = ContextCatalog::new(facts).expect("valid catalog");
-    // Budget fits required facts plus the high-priority optional only.
-    let max_tokens = required_before + fact_cost(&high);
+    // Probe with a generous budget to learn the ACTUAL rendered
+    // cost of the required-only block (header included). The
+    // bundle's `required_tokens` is that rendered estimate.
+    let probe_request = writer_request(10_000)
+        .with_required_ids(vec!["voice-mira".to_string(), "story-outline".to_string()]);
+    let required_rendered =
+        ready_bundle(&build_scoped_context(&cat, &probe_request)).required_tokens;
+    // Budget fits the required rendered block plus the
+    // high-priority optional's rendered line only. (Per-piece
+    // ceiling slack is a few tokens, far smaller than the low
+    // fact's line, so the low fact still drops.)
+    let max_tokens = required_rendered + rendered_line_cost(&high);
     let request = writer_request(max_tokens)
         .with_required_ids(vec!["voice-mira".to_string(), "story-outline".to_string()]);
     let outcome = build_scoped_context(&cat, &request);
@@ -341,6 +333,16 @@ fn tight_budget_drops_optional_facts_explicitly_and_keeps_required_intact() {
         vec!["story-extra-low".to_string()]
     );
     assert!(bundle.total_tokens <= max_tokens);
+    let block = bundle.to_adk_instruction_block();
+    assert!(
+        estimate_tokens(&block) <= max_tokens,
+        "actual rendered block must fit the budget"
+    );
+    assert_eq!(bundle.total_tokens, estimate_tokens(&block));
+    assert!(
+        !block.contains("story-extra-low"),
+        "dropped id must stay out of the prompt body"
+    );
     for n in 1..=6 {
         let id = format!("beat-{n}");
         let fact = bundle
@@ -510,6 +512,203 @@ fn token_estimator_is_deterministic() {
     assert_eq!(estimate_tokens("abcd"), 1);
     assert_eq!(estimate_tokens("abcde"), 2);
     assert_eq!(estimate_tokens("a".repeat(400).as_str()), 100);
+}
+
+#[test]
+fn unassigned_request_excludes_timed_chunk_facts_but_keeps_global_and_setup() {
+    let a = project("project-a");
+    let facts = vec![
+        ContextFact::new(
+            "global-outline",
+            a.clone(),
+            FactKind::ApprovedGlobalStoryBeat,
+            "GLOBAL outline available to every request.",
+        ),
+        ContextFact::new(
+            "setup-fact",
+            a.clone(),
+            FactKind::PinnedProjectFact,
+            "SETUP chunk-zero global fact.",
+        )
+        .with_chunk("chunk:0"),
+        ContextFact::new(
+            "speaker-mira",
+            a.clone(),
+            FactKind::SpeakerIdentity,
+            "Mira: ferryman, clipped sentences.",
+        )
+        .with_subject("speaker:mira"),
+        ContextFact::new(
+            "beat-chunk1",
+            a.clone(),
+            FactKind::AssignedBeat,
+            "CHUNK1-ONLY beat secret.",
+        )
+        .with_chunk("chunk:1"),
+        ContextFact::new(
+            "beat-chunk2",
+            a.clone(),
+            FactKind::AssignedBeat,
+            "CHUNK2-ONLY beat secret.",
+        )
+        .with_chunk("chunk:2"),
+        ContextFact::new(
+            "entry-chunk1",
+            a.clone(),
+            FactKind::EntryState,
+            "CHUNK1-ONLY entry state.",
+        )
+        .with_chunk("chunk:1"),
+    ];
+    let cat = ContextCatalog::new(facts).expect("valid catalog");
+
+    // No `.with_chunk(...)`: assigned_chunk_id stays None. This
+    // global/unassigned request must receive only global,
+    // chunk:0-setup, and unassigned facts — never chunk-pinned
+    // facts from arbitrary timed chunks.
+    let unassigned = ContextRequest::new(
+        a.clone(),
+        ProductionRoleKind::ChunkScriptwriter,
+        ContextBudget::new(10_000),
+    )
+    .with_speakers(vec!["speaker:mira".to_string()]);
+    let outcome = build_scoped_context(&cat, &unassigned);
+    let bundle = ready_bundle(&outcome);
+    let block = bundle.to_adk_instruction_block();
+
+    for kept in ["global-outline", "setup-fact", "speaker-mira"] {
+        assert!(bundle.contains_id(kept), "unassigned request lost {kept}");
+        assert!(block.contains(kept), "block lost {kept}");
+    }
+    for excluded in ["beat-chunk1", "beat-chunk2", "entry-chunk1"] {
+        assert!(
+            !bundle.contains_id(excluded),
+            "timed-chunk fact {excluded} leaked into an unassigned request"
+        );
+        assert!(!block.contains(excluded), "block leaked {excluded}");
+    }
+    assert!(!block.contains("CHUNK1-ONLY"));
+    assert!(!block.contains("CHUNK2-ONLY"));
+
+    // An explicitly assigned request still receives its own chunk
+    // (and not another timed chunk's facts).
+    let chunk1 = ContextRequest::new(
+        a.clone(),
+        ProductionRoleKind::ChunkScriptwriter,
+        ContextBudget::new(10_000),
+    )
+    .with_chunk("chunk:1");
+    let chunk1_outcome = build_scoped_context(&cat, &chunk1);
+    let chunk1_bundle = ready_bundle(&chunk1_outcome);
+    assert!(chunk1_bundle.contains_id("beat-chunk1"));
+    assert!(chunk1_bundle.contains_id("entry-chunk1"));
+    assert!(!chunk1_bundle.contains_id("beat-chunk2"));
+
+    // A timed-chunk fact REQUIRED by an unassigned request is
+    // missing, not leaked: the build refuses a partial prompt.
+    let required_chunk1 = ContextRequest::new(
+        a.clone(),
+        ProductionRoleKind::ChunkScriptwriter,
+        ContextBudget::new(10_000),
+    )
+    .with_required_ids(vec!["beat-chunk1".to_string()]);
+    let outcome = build_scoped_context(&cat, &required_chunk1);
+    let directive = outcome.directive().expect("reduction directive");
+    assert_eq!(
+        directive.reason,
+        ContextReductionReason::MissingRequiredFacts {
+            missing_ids: vec!["beat-chunk1".to_string()],
+        }
+    );
+}
+
+#[test]
+fn rendered_block_stays_within_budget_with_many_dropped_optional_facts() {
+    let a = project("project-a");
+    let mut facts = vec![ContextFact::new(
+        "req-fact",
+        a.clone(),
+        FactKind::ApprovedGlobalStoryBeat,
+        "Required core fact.",
+    )];
+    for n in 0..40 {
+        facts.push(
+            ContextFact::new(
+                format!("dropped-opt-{n:02}"),
+                a.clone(),
+                FactKind::PinnedProjectFact,
+                format!("optional background {n} {}", "padding ".repeat(8)),
+            )
+            .with_priority(0),
+        );
+    }
+    let cat = ContextCatalog::new(facts).expect("valid catalog");
+    let request_for = |max_tokens: u64| {
+        ContextRequest::new(
+            a.clone(),
+            ProductionRoleKind::ChunkScriptwriter,
+            ContextBudget::new(max_tokens),
+        )
+        .with_required_ids(vec!["req-fact".to_string()])
+    };
+
+    // Probe: required_tokens is the ACTUAL rendered cost of the
+    // required-only block, header and framing included.
+    let probe = build_scoped_context(&cat, &request_for(100_000));
+    let required_rendered = ready_bundle(&probe).required_tokens;
+    assert!(required_rendered > 1, "rendered framing alone costs tokens");
+
+    // Exact-fit budget: the required rendered block fits, but no
+    // optional line does, so all 40 optionals drop explicitly.
+    // The rendered block (which contains no dropped ids) must
+    // still satisfy estimate <= max by construction.
+    let outcome = build_scoped_context(&cat, &request_for(required_rendered));
+    let bundle = ready_bundle(&outcome);
+    let block = bundle.to_adk_instruction_block();
+    assert!(block.contains("req-fact"));
+    assert!(
+        estimate_tokens(&block) <= required_rendered,
+        "rendered block over budget: {} > {}",
+        estimate_tokens(&block),
+        required_rendered,
+    );
+    assert_eq!(bundle.total_tokens, estimate_tokens(&block));
+    assert_eq!(bundle.required_tokens, required_rendered);
+    assert_eq!(bundle.dropped_optional_ids.len(), 40);
+    for dropped_id in &bundle.dropped_optional_ids {
+        assert!(
+            !block.contains(dropped_id),
+            "dropped id {dropped_id} must stay out of the prompt body"
+        );
+        assert!(!bundle.contains_id(dropped_id));
+    }
+
+    // One token below the rendered required cost: even the
+    // required block plus framing overflows, so the build must
+    // return BudgetOverflow rather than a ready bundle.
+    let outcome = build_scoped_context(&cat, &request_for(required_rendered - 1));
+    assert!(outcome.bundle().is_none());
+    let directive = outcome.directive().expect("reduction directive");
+    match &directive.reason {
+        ContextReductionReason::BudgetOverflow {
+            required_tokens,
+            max_tokens,
+            ..
+        } => {
+            assert_eq!(*required_tokens, required_rendered);
+            assert_eq!(*max_tokens, required_rendered - 1);
+        }
+        other => panic!("expected BudgetOverflow, got {other:?}"),
+    }
+
+    // The degenerate case from review: a budget of 1 can never
+    // fit a header plus one fact line, so it overflows too.
+    let outcome = build_scoped_context(&cat, &request_for(1));
+    let directive = outcome.directive().expect("reduction directive");
+    assert!(matches!(
+        directive.reason,
+        ContextReductionReason::BudgetOverflow { .. }
+    ));
 }
 
 #[test]
