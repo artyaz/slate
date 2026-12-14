@@ -202,9 +202,10 @@ impl ShotRenderSpec {
     }
 
     /// Deterministic fingerprint over every render-affecting input:
-    /// `(shot_id, shot_revision, renderer_profile_id, width, height, fps,
-    /// scene_input_hash)`. Changing any one changes the fingerprint, so
-    /// exactly the edited shot's frames are invalidated.
+    /// `(shot_id, frame_range.start, frame_range.end, shot_revision,
+    /// renderer_profile_id, width, height, fps, scene_input_hash)`.
+    /// Changing any one changes the fingerprint, so exactly the edited
+    /// shot's frames are invalidated.
     pub fn input_fingerprint(&self) -> ContentHash {
         compute_input_fingerprint(
             &self.shot_id,
@@ -214,6 +215,8 @@ impl ShotRenderSpec {
             self.height,
             self.fps,
             &self.scene_input_hash,
+            self.frame_range.start(),
+            self.frame_range.end(),
         )
     }
 }
@@ -229,9 +232,13 @@ pub fn compute_input_fingerprint(
     height: u32,
     fps: Fps,
     scene_input_hash: &ContentHash,
+    frame_range_start: u32,
+    frame_range_end: u32,
 ) -> ContentHash {
     let mut seed = String::new();
     push_field(&mut seed, shot_id);
+    push_field(&mut seed, &frame_range_start.to_string());
+    push_field(&mut seed, &frame_range_end.to_string());
     push_field(&mut seed, &shot_revision.value().to_string());
     push_field(&mut seed, renderer_profile_id);
     push_field(&mut seed, &width.to_string());
@@ -239,6 +246,126 @@ pub fn compute_input_fingerprint(
     push_field(&mut seed, &fps.value().to_string());
     push_field(&mut seed, scene_input_hash.as_str());
     ContentHash::new(sha256_hex(seed.as_bytes())).expect("sha256 hex is a valid hash")
+}
+
+/// CRC-32 (IEEE, as used by PNG chunks) over `data`.
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// Validate rendered frame bytes as a structurally sound PNG of exactly
+/// `expected_width` x `expected_height`: the 8-byte signature, a leading
+/// `IHDR` chunk (length 13, matching dimensions), valid CRC-32 on every
+/// chunk, no truncated chunks, at least one `IDAT`, and a terminating
+/// `IEND` with no trailing bytes. Returns a reason on any mismatch.
+fn validate_png_bytes(
+    bytes: &[u8],
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<(), String> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < SIGNATURE.len() || bytes[..SIGNATURE.len()] != SIGNATURE {
+        return Err("missing PNG signature".to_string());
+    }
+    let mut offset = SIGNATURE.len();
+    let mut first = true;
+    let mut seen_idat = false;
+    let mut seen_iend = false;
+    while offset < bytes.len() {
+        if offset + 8 > bytes.len() {
+            return Err("truncated PNG chunk header".to_string());
+        }
+        let length = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
+        let chunk_type = &bytes[offset + 4..offset + 8];
+        if !chunk_type.iter().all(|b| b.is_ascii_alphabetic()) {
+            return Err("invalid PNG chunk type".to_string());
+        }
+        let data_start = offset + 8;
+        let data_end = data_start
+            .checked_add(length)
+            .ok_or("PNG chunk length overflow")?;
+        let crc_end = data_end.checked_add(4).ok_or("PNG chunk length overflow")?;
+        if crc_end > bytes.len() {
+            return Err("truncated PNG chunk".to_string());
+        }
+        let stored_crc = u32::from_be_bytes([
+            bytes[data_end],
+            bytes[data_end + 1],
+            bytes[data_end + 2],
+            bytes[data_end + 3],
+        ]);
+        if crc32_ieee(&bytes[offset + 4..data_end]) != stored_crc {
+            return Err(format!(
+                "bad CRC in PNG chunk {}",
+                String::from_utf8_lossy(chunk_type)
+            ));
+        }
+        if first {
+            if chunk_type != b"IHDR" || length != 13 {
+                return Err("first PNG chunk must be IHDR of length 13".to_string());
+            }
+            let width = u32::from_be_bytes([
+                bytes[data_start],
+                bytes[data_start + 1],
+                bytes[data_start + 2],
+                bytes[data_start + 3],
+            ]);
+            let height = u32::from_be_bytes([
+                bytes[data_start + 4],
+                bytes[data_start + 5],
+                bytes[data_start + 6],
+                bytes[data_start + 7],
+            ]);
+            if width != expected_width || height != expected_height {
+                return Err(format!(
+                    "PNG dimensions {width}x{height} do not match expected {expected_width}x{expected_height}"
+                ));
+            }
+        } else if chunk_type == b"IHDR" {
+            return Err("duplicate IHDR PNG chunk".to_string());
+        }
+        first = false;
+        if chunk_type == b"IDAT" {
+            seen_idat = true;
+        }
+        offset = crc_end;
+        if chunk_type == b"IEND" {
+            if length != 0 {
+                return Err("IEND PNG chunk must have length 0".to_string());
+            }
+            seen_iend = true;
+            break;
+        }
+    }
+    if first {
+        return Err("truncated PNG: no chunks after signature".to_string());
+    }
+    if !seen_iend {
+        return Err("truncated PNG: missing IEND chunk".to_string());
+    }
+    if offset != bytes.len() {
+        return Err("trailing bytes after IEND PNG chunk".to_string());
+    }
+    if !seen_idat {
+        return Err("PNG has no IDAT chunk".to_string());
+    }
+    Ok(())
 }
 
 /// Durable per-frame ledger record: the verified artifact for one frame
@@ -427,6 +554,12 @@ impl ShotRenderOutcome {
 struct LedgerInner {
     entries: BTreeMap<(String, u32), FrameManifestEntry>,
     published: BTreeMap<String, PublishedShotSequence>,
+    /// Monotonic per-shot generation, bumped whenever a recorded entry
+    /// for the shot actually changes. `try_publish` snapshots it before
+    /// its async verifications and re-checks it under the lock before
+    /// installing a publication, so a concurrent update cannot let a
+    /// stale snapshot publish.
+    shot_generation: BTreeMap<String, u64>,
 }
 
 /// Durable per-frame ledger plus atomically published shot sequences.
@@ -456,6 +589,11 @@ impl FrameRenderLedger {
         let changed = inner.entries.get(&key) != Some(&entry);
         inner.entries.insert(key, entry.clone());
         if changed {
+            let generation = inner
+                .shot_generation
+                .entry(entry.shot_id.clone())
+                .or_insert(0);
+            *generation = generation.wrapping_add(1);
             if let Some(published) = inner.published.get(&entry.shot_id) {
                 let stale = published.input_fingerprint != entry.input_fingerprint
                     || published.shot_revision != entry.shot_revision
@@ -516,6 +654,63 @@ impl FrameRenderLedger {
         self.lock()
             .published
             .insert(sequence.shot_id.clone(), sequence);
+    }
+    /// Snapshot the ledger entries for `spec`'s frame range together
+    /// with the shot's generation, under one lock acquisition. Pair with
+    /// [`Self::publish_if_unchanged`]: if any entry changes while the
+    /// caller verifies asynchronously, the generation moves and the
+    /// stale snapshot is refused.
+    fn snapshot_for_publish(
+        &self,
+        spec: &ShotRenderSpec,
+    ) -> (Vec<Option<FrameManifestEntry>>, u64) {
+        let inner = self.lock();
+        let generation = inner
+            .shot_generation
+            .get(&spec.shot_id)
+            .copied()
+            .unwrap_or(0);
+        let entries = (spec.frame_range.start()..spec.frame_range.end())
+            .map(|frame_index| {
+                inner
+                    .entries
+                    .get(&(spec.shot_id.clone(), frame_index))
+                    .cloned()
+            })
+            .collect();
+        (entries, generation)
+    }
+    /// Install `sequence` only when the ledger still holds exactly the
+    /// entries captured in `expected_entries` and the shot generation
+    /// has not moved from `expected_generation`. Returns `false` (and
+    /// publishes nothing) when a concurrent update changed the ledger
+    /// while the caller was verifying, so the stale sequence is never
+    /// exposed.
+    fn publish_if_unchanged(
+        &self,
+        sequence: PublishedShotSequence,
+        expected_entries: &[FrameManifestEntry],
+        expected_generation: u64,
+    ) -> bool {
+        let mut inner = self.lock();
+        let current_generation = inner
+            .shot_generation
+            .get(&sequence.shot_id)
+            .copied()
+            .unwrap_or(0);
+        if current_generation != expected_generation {
+            return false;
+        }
+        for expected in expected_entries {
+            let current = inner
+                .entries
+                .get(&(expected.shot_id.clone(), expected.frame_index));
+            if current != Some(expected) {
+                return false;
+            }
+        }
+        inner.published.insert(sequence.shot_id.clone(), sequence);
+        true
     }
     /// Snapshot one shot's state under `spec`'s fingerprint.
     pub fn state(&self, spec: &ShotRenderSpec) -> ShotRenderState {
@@ -696,16 +891,35 @@ impl<S: ArtifactStore> ResumableShotRenderer<S> {
     ) -> Result<Option<PublishedShotSequence>, ResumableRenderError> {
         spec.validate()?;
         self.ledger.invalidate_published_if_mismatched(spec);
-        let mut records = Vec::with_capacity(spec.frame_range.len() as usize);
-        for frame_index in spec.frame_range.start()..spec.frame_range.end() {
-            let Some(entry) = self.ledger.entry(&spec.shot_id, frame_index) else {
+        // Snapshot the candidate entries and the shot generation before
+        // any async verification. Publication below re-checks both under
+        // the ledger lock, so a concurrent `record` during verification
+        // refuses the stale snapshot instead of publishing it.
+        let (snapshot, generation) = self.ledger.snapshot_for_publish(spec);
+        let mut expected_entries: Vec<FrameManifestEntry> = Vec::with_capacity(snapshot.len());
+        for entry in &snapshot {
+            let Some(entry) = entry else {
                 return Ok(None);
             };
             if !entry.matches_spec(spec) {
                 return Ok(None);
             }
-            if self.store.grant(&entry.artifact_ref, auth).await.is_err() {
-                return Ok(None);
+            expected_entries.push(entry.clone());
+        }
+        let mut records = Vec::with_capacity(spec.frame_range.len() as usize);
+        for (frame_index, entry) in
+            (spec.frame_range.start()..spec.frame_range.end()).zip(&expected_entries)
+        {
+            match self.store.grant(&entry.artifact_ref, auth).await {
+                Ok(_) => {}
+                Err(ArtifactStoreError::StorageFailed { reason }) => {
+                    return Err(ResumableRenderError::StorageFailed {
+                        reason: format!(
+                            "checking frame {frame_index} grant for publication: {reason}"
+                        ),
+                    });
+                }
+                Err(_) => return Ok(None),
             }
             match self.store.verify(&entry.artifact_ref).await {
                 Ok(verified)
@@ -721,7 +935,7 @@ impl<S: ArtifactStore> ResumableShotRenderer<S> {
             }
             records.push(FrameRecord {
                 frame_index,
-                artifact_ref: entry.artifact_ref,
+                artifact_ref: entry.artifact_ref.clone(),
             });
         }
         let sequence = PublishedShotSequence {
@@ -732,7 +946,15 @@ impl<S: ArtifactStore> ResumableShotRenderer<S> {
             input_fingerprint: spec.input_fingerprint(),
             frames: records,
         };
-        self.ledger.publish(sequence.clone());
+        // Re-check the snapshot under the ledger lock: a concurrent
+        // ledger update during the async verifications above must not
+        // let this (now stale) sequence publish.
+        if !self
+            .ledger
+            .publish_if_unchanged(sequence.clone(), &expected_entries, generation)
+        {
+            return Ok(None);
+        }
         Ok(Some(sequence))
     }
 
@@ -798,6 +1020,18 @@ impl<S: ArtifactStore> ResumableShotRenderer<S> {
                         bytes.len(),
                         MAX_FRAME_ARTIFACT_BYTES
                     ),
+                    retryable: false,
+                    completed_this_call: rendered_frames.len(),
+                });
+            }
+            // Frames are stored as image/png, so reject non-PNG (or
+            // wrong-dimension / truncated) bytes before they can reach
+            // the store or the ledger.
+            if let Err(reason) = validate_png_bytes(&bytes, spec.width, spec.height) {
+                return Err(ResumableRenderError::RendererFailed {
+                    shot_id: spec.shot_id.clone(),
+                    frame_index,
+                    reason: format!("renderer returned invalid PNG frame: {reason}"),
                     retryable: false,
                     completed_this_call: rendered_frames.len(),
                 });

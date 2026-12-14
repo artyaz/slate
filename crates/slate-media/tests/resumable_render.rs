@@ -8,7 +8,7 @@ use slate_media::*;
 use slate_ports::*;
 use slate_storage::{sha256_hex, LocalArtifactStore};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -71,9 +71,57 @@ fn shot03() -> ShotRenderSpec {
     spec("shot-03", 240, 360, 1, "profile-v1", "scene-shot-03")
 }
 
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let mut crc_data = Vec::with_capacity(4 + data.len());
+    crc_data.extend_from_slice(chunk_type);
+    crc_data.extend_from_slice(data);
+    out.extend_from_slice(&crc32_ieee(&crc_data).to_be_bytes());
+}
+
+/// Minimal structurally valid PNG for `width` x `height`: signature,
+/// `IHDR`, a `tEXt` chunk carrying `label` (so each render's bytes stay
+/// distinct), an `IDAT`, and `IEND`, all with valid CRCs.
+fn minimal_png(width: u32, height: u32, label: &str) -> Vec<u8> {
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    png_chunk(&mut out, b"IHDR", &ihdr);
+    let mut text = b"Comment\0".to_vec();
+    text.extend_from_slice(label.as_bytes());
+    png_chunk(&mut out, b"tEXt", &text);
+    png_chunk(
+        &mut out,
+        b"IDAT",
+        &[0x78, 0x9C, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01],
+    );
+    png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
 /// Deterministic counting renderer. Every call produces fresh bytes (so a
 /// repaired corrupt blob never collides with the damaged blob still on
 /// disk) and records `(shot_id, frame_index)` for exact-count asserts.
+/// Bytes are real minimal PNGs at the spec dimensions.
 #[derive(Default)]
 struct CountingRenderer {
     calls: Arc<Mutex<Vec<(String, u32)>>>,
@@ -136,7 +184,11 @@ impl FrameRangeRenderer for CountingRenderer {
             .unwrap()
             .push((spec.shot_id.clone(), frame_index));
         let gen = self.seq.fetch_add(1, Ordering::SeqCst);
-        Ok(format!("frame:{}:{}:gen{gen}", spec.shot_id, frame_index).into_bytes())
+        Ok(minimal_png(
+            spec.width,
+            spec.height,
+            &format!("frame:{}:{}:gen{gen}", spec.shot_id, frame_index),
+        ))
     }
 }
 
@@ -149,6 +201,21 @@ impl FrameRangeRenderer for EmptyRenderer {
         _frame_index: u32,
     ) -> Result<Vec<u8>, FrameRenderError> {
         Ok(Vec::new())
+    }
+}
+
+/// Renderer returning fixed (invalid) bytes, for PNG rejection tests.
+struct BadRenderer {
+    bytes: Vec<u8>,
+}
+#[allow(async_fn_in_trait)]
+impl FrameRangeRenderer for BadRenderer {
+    async fn render_frame(
+        &self,
+        _spec: &ShotRenderSpec,
+        _frame_index: u32,
+    ) -> Result<Vec<u8>, FrameRenderError> {
+        Ok(self.bytes.clone())
     }
 }
 
@@ -537,9 +604,13 @@ async fn fingerprint_covers_all_inputs_and_specs_validate() {
             960,
             Fps::new(24).unwrap(),
             &scene_hash("scene-shot-01"),
+            0,
+            120,
         )
     );
     let variants = [
+        spec("shot-01", 0, 60, 1, "profile-v1", "scene-shot-01"),
+        spec("shot-01", 10, 120, 1, "profile-v1", "scene-shot-01"),
         spec("shot-01", 0, 120, 2, "profile-v1", "scene-shot-01"),
         spec("shot-01", 0, 120, 1, "profile-v2", "scene-shot-01"),
         spec("shot-01", 0, 120, 1, "profile-v1", "scene-other"),
@@ -628,4 +699,311 @@ fn spec_raw(shot_id: &str, width: u32) -> Result<ShotRenderSpec, ResumableRender
         Fps::new(24).unwrap(),
         scene_hash("scene-raw"),
     )
+}
+
+/// Changing `frame_range` changes the fingerprint and invalidates the
+/// overlapping frames rendered under the old range.
+#[tokio::test]
+async fn frame_range_change_invalidates_overlapping_frames() {
+    let (store, store_root) = test_store("range");
+    let project_id = project("proj-range");
+    let renderer = ResumableShotRenderer::with_fresh_ledger(store, project_id.clone(), None);
+    let auth = auth(&project_id);
+    let small = spec("shot-r", 0, 10, 1, "profile-v1", "scene-r");
+    renderer
+        .render_shot(
+            &small,
+            &CountingRenderer::new(),
+            &auth,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("initial render");
+
+    // Extended range: same shot/revision/profile/scene, new end.
+    let extended = spec("shot-r", 0, 20, 1, "profile-v1", "scene-r");
+    assert_ne!(extended.input_fingerprint(), small.input_fingerprint());
+    let plan = renderer
+        .plan_frame_work(&extended, &auth)
+        .await
+        .expect("plan extended");
+    assert_eq!(plan.invalidated_count(), 10);
+    assert_eq!(plan.missing_count(), 10);
+    assert_eq!(plan.reused_count(), 0);
+    for frame in 0..10 {
+        assert_eq!(
+            plan.disposition_of(frame),
+            Some(FrameDisposition::Invalidated),
+            "overlapping frame {frame}"
+        );
+    }
+    for frame in 10..20 {
+        assert_eq!(
+            plan.disposition_of(frame),
+            Some(FrameDisposition::Missing),
+            "new frame {frame}"
+        );
+    }
+    assert!(renderer.published_sequence("shot-r").is_none());
+
+    // Shifted range: overlapping frames 5..10 are invalidated, unseen
+    // frames are missing.
+    let shifted = spec("shot-r", 5, 15, 1, "profile-v1", "scene-r");
+    assert_ne!(shifted.input_fingerprint(), small.input_fingerprint());
+    assert_ne!(shifted.input_fingerprint(), extended.input_fingerprint());
+    let plan = renderer
+        .plan_frame_work(&shifted, &auth)
+        .await
+        .expect("plan shifted");
+    assert_eq!(plan.invalidated_count(), 5);
+    assert_eq!(plan.missing_count(), 5);
+    assert_eq!(plan.reused_count(), 0);
+    let _ = std::fs::remove_dir_all(store_root.parent().unwrap());
+}
+
+/// Store wrapper whose `grant` fails with `StorageFailed` while armed:
+/// publication must propagate the outage, not collapse it to `None`.
+#[derive(Clone)]
+struct GrantFailingStore {
+    inner: LocalArtifactStore,
+    armed: Arc<AtomicBool>,
+}
+#[allow(async_fn_in_trait)]
+impl ArtifactStore for GrantFailingStore {
+    async fn put(&self, put: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+        self.inner.put(put).await
+    }
+    async fn verify(&self, artifact: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+        self.inner.verify(artifact).await
+    }
+    async fn read(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<Vec<u8>, ArtifactStoreError> {
+        self.inner.read(artifact, auth).await
+    }
+    async fn grant(
+        &self,
+        artifact: &ArtifactRef,
+        _auth: &ReadAuthorization,
+    ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        if self.armed.load(Ordering::SeqCst) {
+            return Err(ArtifactStoreError::StorageFailed {
+                reason: "simulated grant storage outage".to_string(),
+            });
+        }
+        self.inner.grant(artifact, _auth).await
+    }
+}
+
+#[tokio::test]
+async fn grant_storage_failure_propagates_from_try_publish() {
+    let (store, store_root) = test_store("grant-outage");
+    let project_id = project("proj-grant-outage");
+    let ledger = FrameRenderLedger::new();
+    let auth = auth(&project_id);
+    let small = spec("shot-g", 0, 4, 1, "profile-v1", "scene-g");
+    let renderer =
+        ResumableShotRenderer::new(store.clone(), project_id.clone(), None, ledger.clone());
+    renderer
+        .render_shot(
+            &small,
+            &CountingRenderer::new(),
+            &auth,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("initial render");
+    assert!(renderer.published_sequence("shot-g").is_some());
+
+    let armed = Arc::new(AtomicBool::new(true));
+    let failing = ResumableShotRenderer::new(
+        GrantFailingStore {
+            inner: store,
+            armed,
+        },
+        project_id.clone(),
+        None,
+        ledger,
+    );
+    let err = failing
+        .try_publish(&small, &auth)
+        .await
+        .expect_err("grant outage must propagate");
+    assert!(
+        matches!(err, ResumableRenderError::StorageFailed { .. }),
+        "expected StorageFailed, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("simulated grant storage outage"),
+        "outage reason must survive: {err}"
+    );
+    let _ = std::fs::remove_dir_all(store_root.parent().unwrap());
+}
+
+/// Store wrapper that, on its first `verify`, records a different
+/// artifact for one frame in the shared ledger — simulating a
+/// concurrent ledger update landing while `try_publish` verifies.
+#[derive(Clone)]
+struct MutatingStore {
+    inner: LocalArtifactStore,
+    ledger: FrameRenderLedger,
+    shot_id: String,
+    frame_index: u32,
+    replacement_ref: ArtifactRef,
+    triggered: Arc<AtomicBool>,
+}
+#[allow(async_fn_in_trait)]
+impl ArtifactStore for MutatingStore {
+    async fn put(&self, put: PutArtifact) -> Result<ArtifactRef, ArtifactStoreError> {
+        self.inner.put(put).await
+    }
+    async fn verify(&self, artifact: &ArtifactRef) -> Result<VerifiedArtifact, ArtifactStoreError> {
+        let result = self.inner.verify(artifact).await;
+        if !self.triggered.swap(true, Ordering::SeqCst) {
+            if let Some(mut entry) = self.ledger.entry(&self.shot_id, self.frame_index) {
+                entry.artifact_ref = self.replacement_ref.clone();
+                self.ledger.record(entry);
+            }
+        }
+        result
+    }
+    async fn read(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<Vec<u8>, ArtifactStoreError> {
+        self.inner.read(artifact, auth).await
+    }
+    async fn grant(
+        &self,
+        artifact: &ArtifactRef,
+        auth: &ReadAuthorization,
+    ) -> Result<ArtifactGrant, ArtifactStoreError> {
+        self.inner.grant(artifact, auth).await
+    }
+}
+
+#[tokio::test]
+async fn concurrent_ledger_update_during_publish_is_not_published() {
+    let (store, store_root) = test_store("concurrent");
+    let project_id = project("proj-concurrent");
+    let ledger = FrameRenderLedger::new();
+    let auth = auth(&project_id);
+    let small = spec("shot-c", 0, 4, 1, "profile-v1", "scene-c");
+    let renderer =
+        ResumableShotRenderer::new(store.clone(), project_id.clone(), None, ledger.clone());
+    renderer
+        .render_shot(
+            &small,
+            &CountingRenderer::new(),
+            &auth,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("initial render");
+    let original_ref = entry_for(&ledger, "shot-c", 1).artifact_ref.clone();
+
+    // A distinct verified artifact becomes the concurrent replacement.
+    let replacement_ref = store
+        .put(PutArtifact {
+            content: minimal_png(small.width, small.height, "concurrent-replacement"),
+            media_type: FRAME_ARTIFACT_MEDIA_TYPE.to_string(),
+            grant: NewArtifactGrant {
+                project_id: project_id.clone(),
+                run_id: None,
+                producing_stage: StageId::new(FRAME_RENDER_STAGE.to_string()).expect("stage"),
+            },
+        })
+        .await
+        .expect("replacement put");
+    assert_ne!(replacement_ref.hash, original_ref.hash);
+
+    let mutating = ResumableShotRenderer::new(
+        MutatingStore {
+            inner: store,
+            ledger: ledger.clone(),
+            shot_id: "shot-c".to_string(),
+            frame_index: 1,
+            replacement_ref: replacement_ref.clone(),
+            triggered: Arc::new(AtomicBool::new(false)),
+        },
+        project_id,
+        None,
+        ledger.clone(),
+    );
+    let result = mutating
+        .try_publish(&small, &auth)
+        .await
+        .expect("try_publish");
+    assert_eq!(
+        entry_for(&ledger, "shot-c", 1).artifact_ref.hash,
+        replacement_ref.hash,
+        "concurrent update landed during verification"
+    );
+    assert_eq!(result, None, "stale snapshot must not publish");
+    let published = mutating.published_sequence("shot-c");
+    assert!(
+        published.is_none()
+            || published
+                .as_ref()
+                .is_some_and(|p| p.frame_ref(1) != Some(&original_ref)),
+        "stale sequence must not be the published one: {published:?}"
+    );
+    let _ = std::fs::remove_dir_all(store_root.parent().unwrap());
+}
+
+/// Non-PNG, truncated, and wrong-dimension renderer bytes are rejected
+/// before storage: `RendererFailed`, nothing ledgered or published.
+#[tokio::test]
+async fn non_png_and_wrong_dimension_frames_rejected_before_storage() {
+    let small = spec("shot-p", 0, 3, 1, "profile-v1", "scene-p");
+    let valid = minimal_png(small.width, small.height, "valid");
+    let mut truncated = valid.clone();
+    truncated.truncate(valid.len() / 2);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("not-an-image", b"not an image".to_vec()),
+        ("truncated", truncated),
+        ("wrong-dimensions", minimal_png(8, 8, "tiny")),
+    ];
+    for (tag, bytes) in cases {
+        let (store, store_root) = test_store(tag);
+        let project_id = project("proj-png");
+        let renderer = ResumableShotRenderer::with_fresh_ledger(store, project_id.clone(), None);
+        let err = renderer
+            .render_shot(
+                &small,
+                &BadRenderer { bytes },
+                &auth(&project_id),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect_err("invalid PNG bytes must be rejected");
+        assert!(
+            matches!(
+                err,
+                ResumableRenderError::RendererFailed {
+                    frame_index: 0,
+                    completed_this_call: 0,
+                    ..
+                }
+            ),
+            "{tag}: expected RendererFailed at frame 0, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("PNG"),
+            "{tag}: reason must name PNG validation: {err}"
+        );
+        assert_eq!(
+            renderer.ledger().total_entries(),
+            0,
+            "{tag}: nothing ledgered"
+        );
+        assert!(
+            renderer.published_sequence("shot-p").is_none(),
+            "{tag}: nothing published"
+        );
+        let _ = std::fs::remove_dir_all(store_root.parent().unwrap());
+    }
 }
