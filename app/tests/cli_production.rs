@@ -158,6 +158,28 @@ fn run_flags(args: &[String], envs: &[(&str, &str)]) -> Output {
     run(&refs, envs)
 }
 
+/// Replaces the value following `--flag` in a start-args vector.
+fn replace_flag(args: &mut [String], flag: &str, value: &str) {
+    let index = args.iter().position(|a| a == flag).unwrap() + 1;
+    args[index] = value.to_string();
+}
+
+/// Path of the durable production state file for one run.
+fn state_file(ws: &Workspace, run_id: &str) -> PathBuf {
+    ws.storage
+        .join("runs")
+        .join(format!("{run_id}.production.json"))
+}
+
+/// Combined stdout and stderr text of one invocation.
+fn combined(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
 #[test]
 fn happy_path_start_then_inspect() {
     let ws = Workspace::new("happy");
@@ -523,6 +545,300 @@ fn assert_no_leak(out: &Output, sentinel: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(!combined.contains(sentinel), "secret leaked in: {combined}");
+}
+
+#[test]
+fn non_string_identity_fields_are_rejected_with_exit_2() {
+    let ws = Workspace::new("nonstring-id");
+    // Snapshot: numeric project_id.
+    for (label, snapshot_text) in [
+        ("snap-num", "{\"project_id\": 123}"),
+        ("snap-bool", "{\"project_id\": true}"),
+        ("snap-arr", "{\"short_id\": []}"),
+        ("snap-id", "{\"id\": 42}"),
+    ] {
+        let snap = ws.path(&format!("{label}.json"));
+        std::fs::write(&snap, snapshot_text).unwrap();
+        let mut args = start_args(&ws, &format!("run-{label}"), &offline_policy());
+        replace_flag(&mut args, "--project-snapshot", snap.to_str().unwrap());
+        let out = run_flags(&args, &[]);
+        assert_eq!(
+            code(&out),
+            2,
+            "{label} snapshot must exit 2: {}",
+            combined(&out)
+        );
+    }
+    // Brief: numeric project_id / short_id.
+    for (label, brief_text) in [
+        ("brief-num", "{\"premise\":\"x\",\"project_id\":123}"),
+        ("brief-short", "{\"premise\":\"x\",\"short_id\":false}"),
+    ] {
+        let brief = ws.path(&format!("{label}.json"));
+        std::fs::write(&brief, brief_text).unwrap();
+        let mut args = start_args(&ws, &format!("run-{label}"), &offline_policy());
+        replace_flag(&mut args, "--brief", brief.to_str().unwrap());
+        let out = run_flags(&args, &[]);
+        assert_eq!(
+            code(&out),
+            2,
+            "{label} brief must exit 2: {}",
+            combined(&out)
+        );
+    }
+    // Explicit null counts as omitted and is allowed.
+    let snap = ws.path("snap-null.json");
+    std::fs::write(&snap, "{\"project_id\": null}").unwrap();
+    let mut args = start_args(&ws, "run-snap-null-ok", &offline_policy());
+    replace_flag(&mut args, "--project-snapshot", snap.to_str().unwrap());
+    let out = run_flags(&args, &[]);
+    assert_eq!(
+        code(&out),
+        0,
+        "null project_id is omitted: {}",
+        combined(&out)
+    );
+}
+
+#[test]
+fn conflicting_brief_and_snapshot_identities_are_rejected_with_exit_2() {
+    let ws = Workspace::new("conflict");
+    // Brief says proj:aaa, snapshot says proj:bbb, no --project-id.
+    let snap = ws.path("snap-b.json");
+    std::fs::write(
+        &snap,
+        "{\"project_id\":\"proj:bbb\",\"short_id\":\"short:last-drop\"}",
+    )
+    .unwrap();
+    let mut args = start_args(&ws, "run-conflict-1", &offline_policy());
+    replace_flag(&mut args, "--project-snapshot", snap.to_str().unwrap());
+    let out = run_flags(&args, &[]);
+    assert_eq!(
+        code(&out),
+        2,
+        "brief vs snapshot project: {}",
+        combined(&out)
+    );
+
+    // Brief vs snapshot short_id conflict.
+    let snap = ws.path("snap-short-b.json");
+    std::fs::write(
+        &snap,
+        "{\"project_id\":\"proj:last-drop-world\",\"short_id\":\"short:other\"}",
+    )
+    .unwrap();
+    let mut args = start_args(&ws, "run-conflict-2", &offline_policy());
+    replace_flag(&mut args, "--project-snapshot", snap.to_str().unwrap());
+    let out = run_flags(&args, &[]);
+    assert_eq!(code(&out), 2, "brief vs snapshot short: {}", combined(&out));
+
+    // --project-id disagrees with brief (snapshot pins nothing).
+    let snap = ws.path("snap-empty.json");
+    std::fs::write(&snap, "{}").unwrap();
+    let mut args = start_args(&ws, "run-conflict-3", &offline_policy());
+    replace_flag(&mut args, "--project-snapshot", snap.to_str().unwrap());
+    args.push("--project-id".to_string());
+    args.push("proj:someone-else".to_string());
+    let out = run_flags(&args, &[]);
+    assert_eq!(code(&out), 2, "flag vs brief project: {}", combined(&out));
+
+    // --short-id disagrees with snapshot (brief pins nothing relevant
+    // beyond its matching short, here snapshot short differs).
+    let snap = ws.path("snap-short-c.json");
+    std::fs::write(
+        &snap,
+        "{\"project_id\":\"proj:last-drop-world\",\"short_id\":\"short:other\"}",
+    )
+    .unwrap();
+    let mut args = start_args(&ws, "run-conflict-4", &offline_policy());
+    replace_flag(&mut args, "--project-snapshot", snap.to_str().unwrap());
+    args.push("--short-id".to_string());
+    args.push("short:last-drop".to_string());
+    let out = run_flags(&args, &[]);
+    assert_eq!(
+        code(&out),
+        2,
+        "flag/snapshot short conflict: {}",
+        combined(&out)
+    );
+}
+
+#[test]
+fn missing_or_corrupt_state_on_existing_run_fails_closed_with_changed_inputs() {
+    // Missing state file.
+    let ws = Workspace::new("missing-state");
+    let mut args = start_args(&ws, "run-missing-state", &offline_policy());
+    args.push("--fail-at-stage".to_string());
+    args.push("render".to_string());
+    assert_eq!(code(&run_flags(&args, &[])), 10);
+    let state = state_file(&ws, "run-missing-state");
+    assert!(state.exists(), "state written at start");
+    std::fs::remove_file(&state).unwrap();
+    // Changed brief premise (same identities and policy).
+    std::fs::write(
+        &ws.brief,
+        "{\"title\":\"The Last Drop\",\"premise\":\"A changed premise.\",\"project_id\":\"proj:last-drop-world\",\"short_id\":\"short:last-drop\"}",
+    )
+    .unwrap();
+    let out = run_flags(
+        &start_args(&ws, "run-missing-state", &offline_policy()),
+        &[],
+    );
+    assert_eq!(
+        code(&out),
+        2,
+        "missing state with changed inputs must fail closed: {}",
+        combined(&out)
+    );
+    assert!(!state.exists(), "refused start must not recreate state");
+
+    // Corrupted state file.
+    let ws = Workspace::new("corrupt-state");
+    let mut args = start_args(&ws, "run-corrupt-state", &offline_policy());
+    args.push("--fail-at-stage".to_string());
+    args.push("render".to_string());
+    assert_eq!(code(&run_flags(&args, &[])), 10);
+    let state = state_file(&ws, "run-corrupt-state");
+    std::fs::write(&state, "not json at all").unwrap();
+    std::fs::write(
+        &ws.brief,
+        "{\"title\":\"The Last Drop\",\"premise\":\"Another changed premise.\",\"project_id\":\"proj:last-drop-world\",\"short_id\":\"short:last-drop\"}",
+    )
+    .unwrap();
+    let out = run_flags(
+        &start_args(&ws, "run-corrupt-state", &offline_policy()),
+        &[],
+    );
+    assert_eq!(
+        code(&out),
+        2,
+        "corrupt state with changed inputs must fail closed: {}",
+        combined(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&state).unwrap(),
+        "not json at all",
+        "refused start must not overwrite corrupt state"
+    );
+}
+
+#[test]
+fn oversized_state_file_and_oversized_json_are_rejected_cleanly() {
+    let ws = Workspace::new("oversized");
+    // Oversized brief input rejected with exit 2.
+    let big_brief = ws.path("big-brief.json");
+    std::fs::write(
+        &big_brief,
+        format!("{{\"premise\":\"{}\"}}", "x".repeat(2 * 1024 * 1024 + 1)),
+    )
+    .unwrap();
+    let mut args = start_args(&ws, "run-big-brief", &offline_policy());
+    replace_flag(&mut args, "--brief", big_brief.to_str().unwrap());
+    let out = run_flags(&args, &[]);
+    assert_eq!(code(&out), 2, "oversized brief: {}", combined(&out));
+
+    // Oversized <run-id>.production.json on an existing run fails
+    // cleanly (bounded read) instead of exhausting memory.
+    let mut args = start_args(&ws, "run-big-state", &offline_policy());
+    args.push("--fail-at-stage".to_string());
+    args.push("render".to_string());
+    assert_eq!(code(&run_flags(&args, &[])), 10);
+    let state = state_file(&ws, "run-big-state");
+    std::fs::write(&state, "x".repeat(2 * 1024 * 1024 + 1)).unwrap();
+    let out = run_flags(&start_args(&ws, "run-big-state", &offline_policy()), &[]);
+    assert_eq!(
+        code(&out),
+        2,
+        "oversized state file must fail cleanly: {}",
+        combined(&out)
+    );
+    // Resume on the oversized state also fails closed, never OOMs.
+    let resumed = run(
+        &[
+            "resume",
+            "--run-id",
+            "run-big-state",
+            "--storage-dir",
+            ws.storage.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_ne!(code(&resumed), 0, "oversized state resume refused");
+}
+
+#[test]
+fn duplicate_key_error_does_not_echo_the_key() {
+    let ws = Workspace::new("dup-key");
+    let brief = ws.path("dup-brief.json");
+    std::fs::write(
+        &brief,
+        "{\"premise\":\"x\",\"dup-secret-key\":1,\"dup-secret-key\":2}",
+    )
+    .unwrap();
+    let mut args = start_args(&ws, "run-dup-key", &offline_policy());
+    replace_flag(&mut args, "--brief", brief.to_str().unwrap());
+    let out = run_flags(&args, &[]);
+    assert_eq!(code(&out), 2, "duplicate key brief: {}", combined(&out));
+    assert!(
+        !combined(&out).contains("dup-secret-key"),
+        "error must not echo the duplicate key: {}",
+        combined(&out)
+    );
+}
+
+#[test]
+fn repeated_start_on_cancelled_run_preserves_cancel_reason() {
+    let ws = Workspace::new("cancel-preserve");
+    let mut args = start_args(&ws, "run-cancel-keep", &offline_policy());
+    args.push("--fail-at-stage".to_string());
+    args.push("audio".to_string());
+    assert_eq!(code(&run_flags(&args, &[])), 10);
+
+    let cancelled = run(
+        &[
+            "cancel",
+            "--run-id",
+            "run-cancel-keep",
+            "--storage-dir",
+            ws.storage.to_str().unwrap(),
+            "--reason",
+            "operator stopped the run",
+        ],
+        &[],
+    );
+    assert_eq!(code(&cancelled), 0, "cancel: {}", combined(&cancelled));
+
+    // Repeated start with the same inputs reports the cancelled run
+    // and must not erase the persisted cancel reason.
+    let out = run_flags(&start_args(&ws, "run-cancel-keep", &offline_policy()), &[]);
+    assert_eq!(
+        code(&out),
+        4,
+        "repeated start on cancelled run: {}",
+        combined(&out)
+    );
+    let text = stdout(&out);
+    assert_field(&text, "status", "Cancelled");
+    assert_field(&text, "cancel_reason", "operator stopped the run");
+
+    let insp = run(
+        &[
+            "inspect",
+            "--run-id",
+            "run-cancel-keep",
+            "--storage-dir",
+            ws.storage.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code(&insp), 0);
+    assert_field(&stdout(&insp), "status", "Cancelled");
+    assert_field(&stdout(&insp), "cancel_reason", "operator stopped the run");
+    let persisted = std::fs::read_to_string(state_file(&ws, "run-cancel-keep")).unwrap();
+    assert!(
+        persisted.contains("operator stopped the run"),
+        "persisted state keeps cancel reason: {persisted}"
+    );
 }
 
 #[test]

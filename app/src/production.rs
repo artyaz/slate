@@ -11,7 +11,7 @@
 //! artifact store after every stage, and `resume` re-verifies every
 //! committed artifact before reusing it.
 
-use crate::json::{parse as parse_json, serialize as serialize_json, Json};
+use crate::json::{parse as parse_json, serialize as serialize_json, Json, MAX_JSON_BYTES};
 use slate_domain::*;
 use slate_ports::*;
 use slate_storage::{
@@ -35,7 +35,7 @@ pub const EXIT_NOT_FOUND: u8 = 5;
 pub const EXIT_RECOVERABLE: u8 = 10;
 
 /// Hard bound on raw JSON/text input files (brief, snapshot, policy).
-const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INPUT_BYTES: usize = MAX_JSON_BYTES;
 /// Pinned skill recorded on every run manifest.
 const SKILL_ID: &str = "slate.creative-director";
 const SKILL_VERSION: &str = "1.0.0";
@@ -329,6 +329,50 @@ fn first_string<'a>(value: &'a Json, keys: &[&str]) -> Option<&'a str> {
         .find_map(|key| value.get(key).and_then(Json::as_str))
 }
 
+/// Returns the first present string among `keys`, validating every
+/// listed key: a present non-string, non-null value is a usage error
+/// rather than being silently treated as omitted. Absent keys and
+/// explicit `null` values count as omitted.
+fn identity_field<'a>(
+    value: &'a Json,
+    keys: &[&str],
+    field: &str,
+) -> Result<Option<&'a str>, Failure> {
+    let mut found: Option<&'a str> = None;
+    for key in keys {
+        if let Some(item) = value.get(key) {
+            match item {
+                Json::Str(text) => {
+                    if found.is_none() {
+                        found = Some(text.as_str());
+                    }
+                }
+                Json::Null => {}
+                _ => {
+                    return Err(Failure::usage(format!("{field} must be a string")));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Reads an identity from a nested object (`project.id`, `short.id`).
+/// A present non-object, non-null parent or a non-string identity
+/// value inside it is a usage error.
+fn nested_identity(
+    value: &Json,
+    parent: &str,
+    keys: &[&str],
+    field: &str,
+) -> Result<Option<String>, Failure> {
+    match value.get(parent) {
+        None | Some(Json::Null) => Ok(None),
+        Some(obj @ Json::Object(_)) => Ok(identity_field(obj, keys, field)?.map(str::to_string)),
+        Some(_) => Err(Failure::usage(format!("{field} must be a string"))),
+    }
+}
+
 /// A validated brief: content hash plus any identity it pins.
 struct Brief {
     hash: String,
@@ -372,11 +416,11 @@ fn load_brief(path: &Path) -> Result<Brief, Failure> {
             ));
         }
     }
-    let project_id = match first_string(&value, &["project_id", "projectId"]) {
+    let project_id = match identity_field(&value, &["project_id", "projectId"], "project id")? {
         Some(id) => Some(validate_id(id, "project id")?),
         None => None,
     };
-    let short_id = match first_string(&value, &["short_id", "shortId"]) {
+    let short_id = match identity_field(&value, &["short_id", "shortId"], "short id")? {
         Some(id) => Some(validate_id(id, "short id")?),
         None => None,
     };
@@ -410,41 +454,51 @@ fn strip_ref_suffix(value: &str) -> &str {
     }
 }
 
-fn snapshot_project_id(value: &Json) -> Option<String> {
-    if let Some(id) = first_string(value, &["project_id", "projectId", "id"]) {
-        return Some(id.to_string());
-    }
-    if let Some(project) = value.get("project") {
-        if let Some(id) = project.get("id").and_then(Json::as_str) {
-            return Some(id.to_string());
-        }
-    }
-    if let Some(reference) = first_string(value, &["projectRef", "ref"]) {
-        return Some(strip_ref_suffix(reference).to_string());
-    }
-    None
+fn snapshot_project_id(value: &Json) -> Result<Option<String>, Failure> {
+    // Validate every alias before picking one, so a non-string value
+    // on any identity key is an error even when another key is usable.
+    let direct = identity_field(value, &["project_id", "projectId", "id"], "project id")?;
+    let nested = nested_identity(value, "project", &["id"], "project id")?;
+    let reference = identity_field(value, &["projectRef", "ref"], "project id")?;
+    Ok(direct
+        .map(str::to_string)
+        .or(nested)
+        .or_else(|| reference.map(|r| strip_ref_suffix(r).to_string())))
 }
 
-fn snapshot_short_id(value: &Json) -> Option<String> {
-    if let Some(id) = first_string(value, &["short_id", "shortId"]) {
-        return Some(id.to_string());
-    }
-    if let Some(short) = value.get("short") {
-        if let Some(id) = short.get("id").and_then(Json::as_str) {
-            return Some(id.to_string());
-        }
-    }
-    if let Some(pinned) = value.get("pinnedShorts").and_then(Json::as_array) {
-        if let Some(first) = pinned.first() {
-            if let Some(id) = first.get("id").and_then(Json::as_str) {
-                return Some(id.to_string());
+fn pinned_short_id(value: &Json) -> Result<Option<String>, Failure> {
+    match value.get("pinnedShorts") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Array(items)) => {
+            let mut found: Option<String> = None;
+            for item in items {
+                match item {
+                    Json::Object(_) => {
+                        let id = identity_field(item, &["id"], "short id")?;
+                        let reference = identity_field(item, &["ref"], "short id")?;
+                        if found.is_none() {
+                            found = id
+                                .map(str::to_string)
+                                .or_else(|| reference.map(|r| strip_ref_suffix(r).to_string()));
+                        }
+                    }
+                    Json::Null => {}
+                    _ => {
+                        return Err(Failure::usage("short id must be a string"));
+                    }
+                }
             }
-            if let Some(reference) = first.get("ref").and_then(Json::as_str) {
-                return Some(strip_ref_suffix(reference).to_string());
-            }
+            Ok(found)
         }
+        Some(_) => Err(Failure::usage("short id must be a string")),
     }
-    None
+}
+
+fn snapshot_short_id(value: &Json) -> Result<Option<String>, Failure> {
+    let direct = identity_field(value, &["short_id", "shortId"], "short id")?;
+    let nested = nested_identity(value, "short", &["id"], "short id")?;
+    let pinned = pinned_short_id(value)?;
+    Ok(direct.map(str::to_string).or(nested).or(pinned))
 }
 
 /// Loads and validates a project snapshot JSON file. Missing,
@@ -461,11 +515,11 @@ fn load_snapshot(path: &Path) -> Result<Snapshot, Failure> {
     if !matches!(value, Json::Object(_)) {
         return Err(Failure::usage("project snapshot JSON must be an object"));
     }
-    let project_id = match snapshot_project_id(&value) {
+    let project_id = match snapshot_project_id(&value)? {
         Some(id) => Some(validate_id(&id, "project id")?),
         None => None,
     };
-    let short_id = match snapshot_short_id(&value) {
+    let short_id = match snapshot_short_id(&value)? {
         Some(id) => Some(validate_id(&id, "short id")?),
         None => None,
     };
@@ -589,6 +643,7 @@ struct RunState {
     policy_mode: String,
     brief_hash: String,
     snapshot_hash: String,
+    policy_hash: String,
     output_dir: String,
     failed_stage: Option<String>,
     cancel_reason: Option<String>,
@@ -605,6 +660,7 @@ impl RunState {
             ("policy_mode", Json::Str(self.policy_mode.clone())),
             ("brief_hash", Json::Str(self.brief_hash.clone())),
             ("snapshot_hash", Json::Str(self.snapshot_hash.clone())),
+            ("policy_hash", Json::Str(self.policy_hash.clone())),
             ("output_dir", Json::Str(self.output_dir.clone())),
             ("failed_stage", opt_str(&self.failed_stage)),
             ("cancel_reason", opt_str(&self.cancel_reason)),
@@ -622,6 +678,7 @@ impl RunState {
             policy_mode: text("policy_mode").unwrap_or_default(),
             brief_hash: text("brief_hash").unwrap_or_default(),
             snapshot_hash: text("snapshot_hash").unwrap_or_default(),
+            policy_hash: text("policy_hash").unwrap_or_default(),
             output_dir: text("output_dir").unwrap_or_default(),
             failed_stage: text("failed_stage"),
             cancel_reason: text("cancel_reason"),
@@ -678,10 +735,62 @@ fn save_state(stores: &Stores, state: &RunState) -> Result<(), Failure> {
     )
 }
 
+/// Reads a state file with a hard size bound (metadata check plus a
+/// `take(MAX_JSON_BYTES + 1)` read), so an oversized
+/// `<run-id>.production.json` fails cleanly instead of exhausting
+/// memory. A missing file is `Ok(None)`; oversized, non-UTF-8, or
+/// malformed content is an error.
+fn load_state_strict(stores: &Stores, run_id: &str) -> Result<Option<RunState>, Failure> {
+    let path = state_path(&stores.runs_dir(), run_id);
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(Failure::usage(format!(
+                "production state file cannot be read: {}",
+                path.display()
+            )));
+        }
+    };
+    let metadata = file.metadata().map_err(|_| {
+        Failure::usage(format!(
+            "production state file cannot be read: {}",
+            path.display()
+        ))
+    })?;
+    if metadata.len() > MAX_JSON_BYTES as u64 {
+        return Err(Failure::usage(format!(
+            "production state file exceeds the {MAX_JSON_BYTES}-byte limit"
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_JSON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| {
+            Failure::usage(format!(
+                "production state file cannot be read: {}",
+                path.display()
+            ))
+        })?;
+    if bytes.len() > MAX_JSON_BYTES {
+        return Err(Failure::usage(format!(
+            "production state file exceeds the {MAX_JSON_BYTES}-byte limit"
+        )));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Failure::usage("production state file is malformed (not valid UTF-8)"))?;
+    let value = parse_json(&text)
+        .map_err(|e| Failure::usage(format!("production state file is malformed: {e}")))?;
+    match RunState::from_json(&value) {
+        Some(state) => Ok(Some(state)),
+        None => Err(Failure::usage(
+            "production state file is malformed (missing identity fields)",
+        )),
+    }
+}
+
 fn load_state(stores: &Stores, run_id: &str) -> Option<RunState> {
-    let text = std::fs::read_to_string(state_path(&stores.runs_dir(), run_id)).ok()?;
-    let value = parse_json(&text).ok()?;
-    RunState::from_json(&value)
+    load_state_strict(stores, run_id).ok().flatten()
 }
 
 fn save_policy_copy(stores: &Stores, run_id: &str, raw: &str) -> Result<(), Failure> {
@@ -694,7 +803,18 @@ fn save_policy_copy(stores: &Stores, run_id: &str, raw: &str) -> Result<(), Fail
 }
 
 fn load_policy_copy(stores: &Stores, run_id: &str) -> Option<String> {
-    std::fs::read_to_string(policy_copy_path(&stores.runs_dir(), run_id)).ok()
+    let file = std::fs::File::open(policy_copy_path(&stores.runs_dir(), run_id)).ok()?;
+    if file.metadata().ok()?.len() > MAX_JSON_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_JSON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_JSON_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn stage_id(spec: &StageSpec) -> Result<StageId, Failure> {
@@ -1341,6 +1461,39 @@ fn validated_fail_stage(flags: &BTreeMap<String, String>) -> Result<Option<Strin
     }
 }
 
+/// Resolves one identity from the flag, brief, and snapshot sources.
+/// Every present pair must agree; any disagreement is a usage error.
+fn resolve_identity(
+    flag: Option<&String>,
+    brief_id: Option<&str>,
+    snapshot_id: Option<&str>,
+    field: &str,
+    default: &str,
+) -> Result<String, Failure> {
+    let sources: [(&str, Option<&str>); 3] = [
+        ("--flag", flag.map(|v| v.as_str())),
+        ("brief", brief_id),
+        ("snapshot", snapshot_id),
+    ];
+    let mut resolved: Option<&str> = None;
+    for (_label, value) in sources {
+        if let Some(value) = value {
+            if let Some(existing) = resolved {
+                if existing != value {
+                    return Err(Failure::usage(format!(
+                        "conflicting {field} values supplied by flag, brief, and snapshot"
+                    )));
+                }
+            } else {
+                resolved = Some(value);
+            }
+        }
+    }
+    Ok(resolved
+        .map(str::to_string)
+        .unwrap_or_else(|| default.to_string()))
+}
+
 #[allow(clippy::too_many_lines)]
 async fn cmd_start(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failure> {
     let brief = load_brief(Path::new(required(flags, "brief")?))?;
@@ -1349,48 +1502,22 @@ async fn cmd_start(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failure
     let output_dir = validate_output_dir(required(flags, "output")?)?;
     let fail_at = validated_fail_stage(flags)?;
 
-    // Resolve identities: explicit flag wins, then brief/snapshot pins,
-    // with cross-project mismatches rejected before any dispatch.
-    let project_text = match (
+    // Resolve identities: every present source (flag, brief, snapshot)
+    // must agree, otherwise it is a usage error before any dispatch.
+    let project_text = resolve_identity(
         flags.get("project-id"),
         brief.project_id.as_deref(),
         snapshot.project_id.as_deref(),
-    ) {
-        (Some(flag), _, Some(pinned)) if flag != pinned => {
-            return Err(Failure::usage(format!(
-                "project id '{flag}' does not match snapshot project '{pinned}'"
-            )));
-        }
-        (Some(_), Some(brief_id), Some(pinned)) if brief_id != pinned => {
-            return Err(Failure::usage(
-                "brief project id does not match snapshot project id",
-            ));
-        }
-        (Some(flag), _, _) => flag.clone(),
-        (None, Some(id), _) => id.to_string(),
-        (None, None, Some(id)) => id.to_string(),
-        (None, None, None) => "proj:fixture".to_string(),
-    };
-    let short_text = match (
+        "project id",
+        "proj:fixture",
+    )?;
+    let short_text = resolve_identity(
         flags.get("short-id"),
         brief.short_id.as_deref(),
         snapshot.short_id.as_deref(),
-    ) {
-        (Some(flag), _, Some(pinned)) if flag != pinned => {
-            return Err(Failure::usage(format!(
-                "short id '{flag}' does not match snapshot short '{pinned}'"
-            )));
-        }
-        (Some(_), Some(brief_id), Some(pinned)) if brief_id != pinned => {
-            return Err(Failure::usage(
-                "brief short id does not match snapshot short id",
-            ));
-        }
-        (Some(flag), _, _) => flag.clone(),
-        (None, Some(id), _) => id.to_string(),
-        (None, None, Some(id)) => id.to_string(),
-        (None, None, None) => "short:fixture".to_string(),
-    };
+        "short id",
+        "short:fixture",
+    )?;
     let project_id = ProjectId::new(validate_id(&project_text, "project id")?)
         .map_err(|e| Failure::usage(format!("invalid project id: {e}")))?;
     let short_id = ShortId::new(validate_id(&short_text, "short id")?)
@@ -1408,22 +1535,40 @@ async fn cmd_start(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failure
 
     let stores = Stores::open(resolve_storage_dir(flags))?;
 
-    // Pinned inputs rule: an existing run with different brief or
-    // snapshot content is never silently continued under new inputs.
-    if let Some(existing_state) = load_state(&stores, run_id.as_str()) {
-        if existing_state.brief_hash != brief.hash
-            || existing_state.snapshot_hash != snapshot.hash
-            || existing_state.project_id != project_id.as_str()
-            || existing_state.short_id != short_id.as_str()
+    let policy_id = guard.policy().policy_id().to_string();
+    let policy_mode = guard.policy().mode().as_str().to_string();
+    let policy_hash = sha256_hex(policy_raw.as_bytes());
+
+    // Pinned inputs rule: an existing run is never silently continued
+    // under unverifiable or different inputs. If a run record already
+    // exists, its persisted state must be present, well-formed, and
+    // match the supplied brief/snapshot/policy hashes; a missing or
+    // malformed state file fails closed instead of permitting reuse
+    // of old checkpoints under new manifest hashes.
+    let existing_record = match load_run_record(&stores, &run_id).await {
+        Ok(record) => Some(record),
+        Err(failure) if failure.code == EXIT_NOT_FOUND => None,
+        Err(failure) => return Err(failure),
+    };
+    let existing_state = load_state_strict(&stores, run_id.as_str())?;
+    if existing_record.is_some() {
+        let Some(existing) = existing_state.clone() else {
+            return Err(Failure::usage(format!(
+                "run {run_id} already exists but its persisted production state is missing or malformed; refusing to reuse it with unverifiable pinned inputs"
+            )));
+        };
+        if existing.brief_hash != brief.hash
+            || existing.snapshot_hash != snapshot.hash
+            || existing.project_id != project_id.as_str()
+            || existing.short_id != short_id.as_str()
+            || (!existing.policy_hash.is_empty() && existing.policy_hash != policy_hash)
+            || (!existing.policy_id.is_empty() && existing.policy_id != policy_id)
         {
             return Err(Failure::usage(format!(
                 "run {run_id} already exists with different pinned inputs"
             )));
         }
     }
-
-    let policy_id = guard.policy().policy_id().to_string();
-    let policy_mode = guard.policy().mode().as_str().to_string();
     let mut ctx = ExecCtx {
         guard,
         run_id: run_id.clone(),
@@ -1439,23 +1584,35 @@ async fn cmd_start(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failure
             policy_mode: policy_mode.clone(),
             brief_hash: brief.hash.clone(),
             snapshot_hash: snapshot.hash.clone(),
+            policy_hash: policy_hash.clone(),
             output_dir: output_dir.to_string_lossy().into_owned(),
-            failed_stage: None,
-            cancel_reason: None,
-            manifest_path: None,
+            // Preserve terminal-run fields from any existing state so a
+            // repeated start never erases them (e.g. a cancelled run's
+            // reason) before the lifecycle check below.
+            failed_stage: existing_state.as_ref().and_then(|s| s.failed_stage.clone()),
+            cancel_reason: existing_state
+                .as_ref()
+                .and_then(|s| s.cancel_reason.clone()),
+            manifest_path: existing_state
+                .as_ref()
+                .and_then(|s| s.manifest_path.clone()),
         },
     };
 
+    let _ = &existing_record;
     let record = create_or_load_run(&stores, &ctx, snapshot.revision.unwrap_or(1)).await?;
-    pin_manifest(&stores, &project_id, &short_id, &run_id)?;
-    save_policy_copy(&stores, run_id.as_str(), &policy_raw)?;
-    save_state(&stores, &ctx.state)?;
 
+    // Check the lifecycle before overwriting any persisted state: a
+    // cancelled run reports its preserved state untouched.
     if record.lifecycle() == RunLifecycle::Cancelled {
-        let report = build_report(&stores, &record, Some(&ctx.state)).await?;
+        let report_state = existing_state.as_ref().unwrap_or(&ctx.state);
+        let report = build_report(&stores, &record, Some(report_state)).await?;
         emit_json(&report);
         return Ok(ExitCode::from(EXIT_CANCELLED));
     }
+    pin_manifest(&stores, &project_id, &short_id, &run_id)?;
+    save_policy_copy(&stores, run_id.as_str(), &policy_raw)?;
+    save_state(&stores, &ctx.state)?;
     let already_succeeded = record.lifecycle() == RunLifecycle::Succeeded;
     if record.lifecycle() == RunLifecycle::ResumableStop {
         transition(&stores, &run_id, RunLifecycle::Active).await?;
@@ -1494,6 +1651,7 @@ async fn cmd_cancel(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failur
         policy_mode: String::new(),
         brief_hash: String::new(),
         snapshot_hash: String::new(),
+        policy_hash: String::new(),
         output_dir: String::new(),
         failed_stage: None,
         cancel_reason: None,
@@ -1533,7 +1691,7 @@ async fn cmd_cancel(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failur
 
 async fn cmd_resume(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failure> {
     let (stores, run_id, record) = open_run(flags).await?;
-    let state = load_state(&stores, run_id.as_str()).ok_or_else(|| {
+    let mut state = load_state(&stores, run_id.as_str()).ok_or_else(|| {
         Failure::storage(format!(
             "durable production state for run {run_id} is missing; cannot resume"
         ))
@@ -1563,6 +1721,7 @@ async fn cmd_resume(flags: &BTreeMap<String, String>) -> Result<ExitCode, Failur
             (load_policy_text(&raw)?, raw)
         }
     };
+    state.policy_hash = sha256_hex(policy_raw.as_bytes());
 
     let output_dir = match flags.get("output") {
         Some(raw) => validate_output_dir(raw)?,

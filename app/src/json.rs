@@ -10,6 +10,11 @@ use std::collections::HashSet;
 /// Maximum nesting depth accepted by the parser.
 pub(crate) const MAX_DEPTH: usize = 64;
 
+/// Maximum input size accepted by the parser, enforced on the byte
+/// length before any `Vec<char>` conversion so oversized input is
+/// rejected without allocating in proportion to its size.
+pub(crate) const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
+
 /// A JSON value. Object entries keep document order.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Json {
@@ -63,19 +68,17 @@ impl Json {
             _ => None,
         }
     }
-
-    pub(crate) fn as_array(&self) -> Option<&[Json]> {
-        match self {
-            Self::Array(items) => Some(items),
-            _ => None,
-        }
-    }
 }
 
 /// Parses `text` as one JSON value. Rejects malformed input, duplicate
 /// object keys, trailing characters, and nesting deeper than
 /// [`MAX_DEPTH`]. Error strings never echo input content.
 pub(crate) fn parse(text: &str) -> Result<Json, String> {
+    if text.len() > MAX_JSON_BYTES {
+        return Err(format!(
+            "JSON input exceeds the {MAX_JSON_BYTES}-byte limit"
+        ));
+    }
     let chars: Vec<char> = text.chars().collect();
     let mut parser = Parser {
         chars: &chars,
@@ -296,7 +299,7 @@ impl Parser<'_> {
             }
             let key = self.parse_string()?;
             if !seen.insert(key.clone()) {
-                return Err(format!("duplicate JSON key '{key}'"));
+                return Err(self.error("duplicate object key"));
             }
             self.skip_ws();
             if self.peek() != Some(':') {
@@ -406,9 +409,26 @@ mod tests {
         let reparsed = parse(&text).unwrap();
         assert_eq!(value, reparsed);
         assert!(parse("{\"a\":1,\"a\":2}").is_err());
+        let dup_err = parse("{\"dup-secret-key\":1,\"dup-secret-key\":2}").unwrap_err();
+        assert!(
+            !dup_err.contains("dup-secret-key"),
+            "duplicate-key error must not echo the key: {dup_err}"
+        );
+        assert!(dup_err.contains("duplicate object key"), "{dup_err}");
         assert!(parse("{\"a\":}").is_err());
         assert!(parse("[1,2").is_err());
         let deep = format!("{}1{}", "[".repeat(80), "]".repeat(80));
         assert!(parse(&deep).is_err());
+    }
+
+    #[test]
+    fn oversized_input_is_rejected_before_parsing() {
+        let big = format!("\"{}\"", "a".repeat(MAX_JSON_BYTES + 1));
+        let err = parse(&big).unwrap_err();
+        assert!(err.contains("exceeds"), "{err}");
+        assert!(!err.contains("aaaa"), "error must not echo input: {err}");
+        // Exactly at the cap still parses.
+        let at_cap = format!("\"{}\"", "a".repeat(MAX_JSON_BYTES - 2));
+        assert!(parse(&at_cap).is_ok());
     }
 }
