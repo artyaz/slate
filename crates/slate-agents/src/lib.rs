@@ -1,13 +1,20 @@
-//! Agent adapters: offline recorded `RoleRunner`, default-deny policy, and
-//! pinned skill validation. No live framework is wired in this bootstrap
-//! slice; the recorded runner proves containment with zero paid calls.
+//! Agent adapters: offline recorded `RoleRunner`, the ADK-Rust 3.0.0
+//! typed production `RoleRunner` (SLA-46), default-deny policy, and
+//! pinned skill validation. The ADK runner runs the exact same role
+//! through a configured `Arc<dyn Llm>` provider or the deterministic
+//! offline [`RecordedLlm`]; tests stay fully offline either way.
 
 #![deny(warnings)]
 
+pub mod adk_runner;
 pub mod policy;
 pub mod role_runner;
 pub mod skill_loader;
 
+pub use adk_runner::{
+    AdkRoleRunner, ConfiguredProviderConfig, RecordedLlm, RecordedTurn, RoleOutputValidator,
+    TokenPricing, DEFAULT_MAX_REPAIR_ATTEMPTS, MAX_REPAIR_ATTEMPTS_CAP,
+};
 pub use policy::{check_tool_policy, enforce_default_deny};
 pub use role_runner::OfflineRecordedRoleRunner;
 pub use skill_loader::{

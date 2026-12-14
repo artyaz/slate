@@ -10,6 +10,18 @@ description = "Offline recorded RoleRunner adapter and default-deny policy for S
 slate-domain.workspace = true
 slate-ports.workspace = true
 sha2.workspace = true
+# SLA-46: ADK-Rust 3.0.0 (selected in SLA-32), modular crates only — no
+# provider clients are compiled in. Real providers plug in as Arc<dyn Llm>.
+adk-core = "=3.0.0"
+adk-agent = "=3.0.0"
+adk-runner = "=3.0.0"
+adk-session = "=3.0.0"
+async-trait = "0.1"
+futures = "0.3"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 tokio.workspace = true
