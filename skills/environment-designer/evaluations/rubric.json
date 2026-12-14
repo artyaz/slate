@@ -1,0 +1,21 @@
+{
+  "rubricVersion": "1.0.0",
+  "package": "slate.environment-designer@1.0.0",
+  "hardFailChecks": [
+    {"id": "chunk-zero-timed", "condition": "Hard-fail Chunk 0 if chunkId is missing or anything other than exactly \"chunk:0\", timing is not untimed, durationFrames or screenTimeFrames is missing or anything other than numeric 0, frameRange is missing or anything other than null, or any speech, dialogue, caption, displayed timed action, nonzero screen time, or frame range is present.", "result": "reject"},
+    {"id": "canon-conflict", "condition": "Hard-fail if a required pinned location canon reference is missing, unresolved, or absent from canonUsed (including canonUsed missing or empty), if any other reference is unresolved, or if an environment fact contradicts pinned location, asset, camera, lighting, or action-direction canon.", "result": "reject"},
+    {"id": "contradictory-lighting", "condition": "Angles of the same continuous moment reverse the key direction or materially change Kelvin temperature, fill ratio, rim direction, or shadow regime without an explicit justified time-of-day or practical-light transition.", "result": "reject"},
+    {"id": "blocked-primary-action", "condition": "Reject if any primary-action anchor lies outside any permitted camera's 9:16 framing frustum or any camera-to-anchor sightline is obstructed; also reject if an opaque set or foreground volume intersects a sightline, collides with a clearance volume, or blocks the physical action path.", "result": "reject"},
+    {"id": "geography-discontinuity", "condition": "Camera views alter shared anchor coordinates, reverse pinned left-to-right geography, or cross the declared 180-degree axis without an explicit justified reverse setup.", "result": "reject"},
+    {"id": "invalid-spatial-frame", "condition": "The set map omits a bounded volume, meters, handedness, axes, or anchors with exact coordinates, facing, and clearance radius.", "result": "reject"},
+    {"id": "unknown-canon-ref", "condition": "canonUsed contains a dangling or unpinned reference.", "result": "reject"}
+  ],
+  "scoredQualityDimensions": [
+    {"id": "spatial-precision", "weight": 0.3, "scale": {"min": 0, "max": 4}, "anchors": {"0": "No usable spatial map or anchors.", "1": "Approximate locations without consistent units or orientation.", "2": "Most placements are usable but some clearances or extents are vague.", "3": "The bounded frame and named anchors are precise and action clearances are credible.", "4": "Every relevant set and action volume is precise, economical, and immediately buildable."}},
+    {"id": "camera-continuity", "weight": 0.3, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Views describe incompatible spaces.", "1": "Angles exist but target and axis continuity are unclear.", "2": "Two angles mostly agree but some sightline or framing intent is vague.", "3": "Angles share geography and clearly show action anchors.", "4": "All camera setups preserve spatial logic while making the action maximally legible."}},
+    {"id": "layer-and-material-readability", "weight": 0.2, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Depth, materials, and silhouette separation are absent.", "1": "Decorative choices compete with the hero action.", "2": "Layers and broad material intent are present.", "3": "9:16 layers and PBR bands support clear silhouettes.", "4": "Depth, palette, and material response create strong hierarchy without obscuring action."}},
+    {"id": "lighting-specificity", "weight": 0.2, "scale": {"min": 0, "max": 4}, "anchors": {"0": "Lighting is absent or self-contradictory.", "1": "Only generic mood is specified.", "2": "Most physical light parameters are present.", "3": "Rig direction, ratio, Kelvin values, and shadow quality are coherent.", "4": "A precise physical rig reinforces materials and subjects while remaining continuous across all angles."}}
+  ],
+  "scoringThresholds": {"minimumPerDimension": 2, "minimumWeightedTotal": 2.5, "scaleMaximum": 4, "appliesAfter": "hard-fail checks pass"},
+  "decision": "Run hard-fail checks first and reject on any failure. Score only after all hard-fail checks pass. Accept only when every dimension is at least 2 and the weighted total is at least 2.5."
+}
