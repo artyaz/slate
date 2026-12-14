@@ -98,10 +98,9 @@
         "candidateScores": {
           "pitchA": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"},
           "pitchB": {"clarity": "5", "originality": "3", "visualStorytelling": "5", "feasibility": "5", "continuity": "5", "weightedTotal": "4.6"},
-          "pitchC": {"clarity": "not-scored", "originality": "not-scored", "visualStorytelling": "not-scored", "feasibility": "not-scored", "continuity": "not-scored", "weightedTotal": "not-scored"}
+          "pitchC": {"clarity": "2", "originality": "2", "visualStorytelling": "2", "feasibility": "3", "continuity": "2", "weightedTotal": "2.2"}
         },
         "weightedTotal": "4.6",
-        "weightedTotal": "4.65",
         "beatNotes": ["pitch-a beat [120,240): explicit right-to-left travel contradicts motion-ltr@1; replace with left-to-right travel and show contact at frame 228.", "pitch-a beat [240,360): narration violates the wordless brief and asserted bloom has no visible action; depict flower@1 opening after contact and hold it.", "pitch-c beat [0,360): 'somewhere nearby' does not stage contact, cause, or payoff; split into timed arrival and post-contact bloom beats."],
         "unsupportedClaims": [],
         "revisionDirectives": ["pitch-a: remove narration, restore left-to-right travel and frame-228 click, and show the post-contact bloom.", "pitch-c: make bead, chute, basin, contact, and flower response readable in separate timed beats."],
