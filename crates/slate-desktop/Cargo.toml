@@ -30,7 +30,7 @@ unicode-segmentation = "1"
 wgpu = { version = "24.0.5", default-features = false, features = ["wgsl", "metal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 
 [lints]
 workspace = true
