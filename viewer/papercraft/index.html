@@ -1,0 +1,1054 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Potted Plant · Papercraft</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#232c26;--green:#25654c;--muted:#69746e;--line:#e4e6df;--gap:clamp(20px,3vw,54px)}
+body{margin:0;height:100dvh;overflow:hidden;background:radial-gradient(ellipse at 42% 44%,#fffef9,#f2f1e9)}
+body:before{content:"";position:absolute;inset:0;background:radial-gradient(circle,#706e5330 .8px,transparent 1px) center/21px 21px;mask-image:radial-gradient(ellipse at 43% 48%,#0002 8%,#000 85%);pointer-events:none}
+[hidden]{display:none!important}
+button,a,input{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+button,a{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:550;white-space:nowrap;letter-spacing:-.02em;background:none;text-decoration:none;border:0;border-radius:10px;padding:0;transition:background .16s,color .16s,box-shadow .16s}
+button:hover{background:#edf1eb}
+button:active,a:active{transform:translateY(1px)}
+:focus-visible{outline:3px solid #6fb199;outline-offset:3px}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header,footer{position:absolute;left:var(--gap);right:var(--gap);display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+header{top:28px;z-index:2}
+header>*,footer>*{pointer-events:auto}
+.brand{display:flex;align-items:center;gap:10px;font-size:23px;font-weight:670;letter-spacing:-1.05px}
+.brand svg{width:36px;height:38px;stroke:none}
+.surface{background:#fffffff5;border:1px solid #30392818;box-shadow:0 2px 4px #34321d06,0 6px 24px #34321d09,0 1px 2px #34321d06}
+nav,.tools{position:absolute;display:flex;left:50%;transform:translateX(-50%);align-items:center;padding:5px;border-radius:15px;gap:3px}
+nav button{padding:0 16px;height:36px;color:#636c66;font-size:13px}
+nav button[aria-pressed=true]{color:#1b5b40;background:#e4f1e8}
+#download{background:#215e46;color:white;box-shadow:0 2px 4px #19352315;padding:0 17px;height:43px;border-radius:12px;font-size:13px}
+#download:hover,.play:hover{background:#164632}
+#stage,#map{position:absolute;inset:0}
+#stage canvas{width:100%;height:100%;display:block;cursor:grab}
+#stage canvas:active{cursor:grabbing}
+#map{display:grid;place-content:center}
+#map img{display:block;width:min(78dvh,90vw);border-radius:8px;box-shadow:0 8px 36px #302c1925}
+#panel{position:absolute;right:var(--gap);top:50%;transform:translateY(-50%);width:272px;padding:21px 22px 23px;border-radius:20px}
+h2{display:flex;align-items:center;gap:9px;font-size:16px;letter-spacing:-.4px;margin:0;font-weight:620}
+h2 svg{color:#376952}
+#fold{margin-left:auto;width:28px;height:28px;color:var(--muted);margin-right:-6px}
+#fold[aria-expanded=false] svg{transform:rotate(180deg)}
+.clip{display:flex;align-items:center;gap:13px;margin-top:21px}
+.play{background:var(--green);color:white;width:37px;height:37px;border-radius:50%;flex:none}
+.play svg{width:17px;height:17px;stroke:none;fill:currentColor}
+.play[aria-pressed=false]{background:#e5f1e9;color:#25654c}
+.play[aria-pressed=false]:hover{background:#d1e8d9}
+.clip>div{flex:1}
+.row{display:flex;align-items:center;gap:9px;font-weight:530;font-size:14px;letter-spacing:-.2px}
+.row svg{color:var(--muted);width:17px;height:17px}
+.row span,.row output,.row input{margin-left:auto}
+.row span,.row output{font-variant-numeric:tabular-nums;font-weight:450;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px}
+.row span svg{width:14px;height:14px}
+.row output{color:var(--green);font-weight:550;font-size:13px}
+hr{margin:22px 0;border:none;border-top:1px solid var(--line)}
+input[type=range]{display:block;appearance:none;width:100%;margin:12px 0 0;height:16px;background:linear-gradient(to right,#428567 var(--fill,0%),#e6e9e3 var(--fill,0%)) no-repeat center/100% 5px;clip-path:inset(0 round 5px)}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;border:2px solid white;background:var(--green);border-radius:50%;box-shadow:0 0 0 1px #26674a33,0 1px 3px #16271933}
+input[type=range]::-moz-range-thumb{width:11px;height:11px;border:2px solid #fff;background:var(--green);border-radius:50%}
+input[type=range]:focus-visible{outline:none;box-shadow:inset 0 0 0 2px #7bb296}
+.clip input[type=range]{height:12px;margin:6px 0 -3px;background-size:100% 3px}
+.clip input::-webkit-slider-thumb{width:7px;height:7px;border:0;box-shadow:none;opacity:0}
+.clip input:hover::-webkit-slider-thumb,.clip input:focus::-webkit-slider-thumb{opacity:1}
+.clip input::-moz-range-thumb{width:6px;height:6px;border:0}
+.setting{margin-top:19px}
+input[type=checkbox]{appearance:none;width:35px;height:21px;background:#d8ddd8;border-radius:15px;position:relative;margin:0 0 0 auto;transition:background .18s}
+input[type=checkbox]:checked{background:var(--green)}
+input[type=checkbox]:before{content:"";position:absolute;left:3px;top:3px;width:15px;height:15px;border-radius:50%;background:white;box-shadow:0 1px 3px #0002;transition:transform .18s}
+input[type=checkbox]:checked:before{transform:translateX(14px)}
+footer{bottom:30px}
+h1{font-size:21px;margin:0 0 5px;font-weight:610;letter-spacing:-.65px}
+#stats,.hint{font-size:13px;color:var(--muted);letter-spacing:-.1px}
+.hint{display:flex;align-items:center;gap:8px;font-size:12px}
+.hint svg{width:16px}
+.tools button{width:38px;height:36px}
+.tools i{height:19px;border-left:1px solid var(--line);margin:0 3px}
+#status{position:absolute;inset:45% 15% auto;text-align:center;color:var(--muted);pointer-events:none}
+@media(min-width:881px) and (max-height:595px){#panel{max-height:calc(100dvh - 180px);overflow:auto}}
+@media(max-width:880px){
+ :root{--gap:18px}
+ header{top:16px}.brand{font-size:19px;gap:6px}.brand svg{width:29px;height:31px}
+ #download{height:37px;padding:0 12px;font-size:12px}
+ nav{top:52px}nav button{height:31px;padding:0 12px}
+ #stage{top:112px;bottom:264px}
+ #panel{width:min(475px,calc(100% - 32px));left:50%;transform:translateX(-50%);top:auto;bottom:15px;padding:12px 18px 17px;border-radius:17px}
+ #body{display:grid;grid-template-columns:1fr 1fr;gap:14px 20px}
+ #body[hidden]{display:none}
+ .clip,.setting{margin-top:0}.clip{gap:7px}.clip>div{min-width:0}.clip .row{gap:3px}
+ .clip .row svg,hr,.hint{display:none}.play{width:30px;height:30px}
+ .row{font-size:13px}.row span{font-size:11px}.row output{font-size:12px}
+ input[type=range]{margin-top:5px}
+ h2{font-size:14px;margin-bottom:10px}
+ #panel:has(#body[hidden]) h2{margin-bottom:0}
+ #autoRow{grid-column:1/-1}
+ footer{bottom:225px;justify-content:center}
+ .tools{padding:3px;position:static;transform:none}.tools button{height:31px;width:35px}
+ #info{display:none}
+ body:has(#body[hidden]) footer{bottom:85px}
+ body:has(#body[hidden]) #stage{bottom:125px}
+ body:has(#stage[hidden]) footer{bottom:25px}
+ body:has(#stage[hidden]) #info{display:block;text-align:center}
+ #map img{width:min(90vw,calc(100dvh - 214px))}
+}
+@media(max-width:880px) and (max-height:620px){
+ nav{top:0}#stage{top:64px;bottom:65px}#panel{left:auto;right:12px;width:235px;transform:none;max-height:calc(100dvh - 85px);overflow:auto}#body{display:block}.setting,.clip{margin:12px 0 0}
+ footer,body:has(#body[hidden]) footer{bottom:12px;justify-content:flex-start}body:has(#body[hidden]) #stage{bottom:65px}
+}
+@media(max-width:600px) and (max-height:620px){nav{top:45px}#stage{top:100px}#panel{max-height:calc(100dvh - 112px)}}
+.actions,.bar{display:flex;align-items:center;gap:9px}
+.bar{flex-wrap:wrap}
+#import,.btn{height:42px;padding:0 15px;border:1px solid #dce3db;border-radius:12px;background:white;color:#234e3c;font-size:13px}
+#import:hover,.btn:hover{background:#edf5ee}
+.btn.primary{background:#215e46;color:white;border-color:#215e46}
+.btn.primary:hover{background:#164632}
+button:disabled{opacity:.55;cursor:progress}
+dialog{background:white;border:1px solid #263d2b20;border-radius:22px;width:min(560px,calc(100vw - 28px));max-height:92dvh;box-shadow:0 25px 96px #17291e33;padding:26px;color:inherit}
+dialog::backdrop{background:#1b2c2350;backdrop-filter:blur(5px)}
+dialog h2{font-size:21px;letter-spacing:-.7px;margin:0}
+.close{margin-left:auto;width:32px;height:32px;font-size:24px;color:var(--muted);font-weight:400}
+dialog p{margin:8px 0 18px;font-size:14px;color:#5a675e;line-height:1.55}
+dialog .bar{justify-content:space-between}
+.smallLink{font-size:13px;color:var(--green);height:30px;padding:0 5px}
+.smallLink:hover{text-decoration:underline;background:none}
+textarea{display:block;width:100%;margin:7px 0 12px;padding:14px;background:#f8faf6;border:1px solid #ced8cf;color:#26362d;border-radius:12px;font:12px/1.6 ui-monospace,Menlo,monospace;resize:vertical;height:clamp(125px,29dvh,290px);white-space:pre;tab-size:2}
+.dialogEnd{border-top:1px solid var(--line);margin-top:20px;padding-top:18px}
+.error{color:#a03921;line-height:1.45;font-size:13px;overflow-wrap:anywhere}
+.error:not(:empty){margin:12px 0}
+#textureDrop{display:flex;flex-direction:column;gap:10px;width:100%;min-height:180px;padding:18px;white-space:normal;border:1px dashed #88ae97;border-radius:14px;background:#f4f9f4;color:#215e46}
+#textureDrop svg{width:30px;height:30px}
+#textureDrop span{font-size:13px;font-weight:400;color:#647669}
+#textureDrop img{max-height:25dvh;max-width:90%;border-radius:8px}
+dialog #notice{position:sticky;bottom:0;left:auto;transform:none;margin:10px auto 0}dialog.over,#textureDrop:hover{background:#edf6ed}
+#notice{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);border-radius:12px;padding:11px 18px;background:#183c2e;color:white;z-index:5;pointer-events:none;max-width:88vw;width:max-content;text-align:center}
+#map{align-content:center;justify-items:center;gap:20px;top:88px;bottom:88px}
+#map img{width:min(calc(100dvh - 262px),90vw);min-width:80px}
+#uvActions{padding:5px;border-radius:16px;justify-content:center;gap:3px}
+#uvActions .btn{border:none;height:36px;font-size:13px;padding:0 13px}
+#uvActions svg{width:16px;height:16px}
+#uvActions .btn:not(.primary){background:transparent}
+#uvActions .btn:not(.primary):hover{background:#edf5ee}
+#uvActions .btn:not(.primary){color:#344e41}
+#uvActions .btn.primary{border-radius:11px}
+@media(min-width:881px) and (max-width:1000px){#download span{display:none}#download{padding:0 13px}}
+@media(max-width:880px){
+ #import{height:37px;font-size:12px;padding:0 11px}
+ #map{top:122px;bottom:85px;gap:15px}
+ #map img{width:min(calc(100dvh - 287px),91vw)}
+ #uvActions .btn{font-size:12px;padding:0 9px;gap:5px}
+}
+@media(max-width:660px){
+ #download span{display:none}#download{padding:0 10px}
+ #uvActions{display:grid;grid-template-columns:1fr 1fr;width:min(91vw,355px)}
+ #map img{width:min(calc(100dvh - 330px),91vw)}
+ dialog{padding:19px}
+ .btn{padding:0 11px}
+ dialog p{font-size:13px}
+ .smallLink{font-size:12px}
+ .bar{gap:5px}
+}
+@media(max-width:365px){.brand{font-size:16px}.brand svg{width:25px}#import svg{display:none}.actions{gap:5px}}
+@media(min-width:601px) and (max-width:880px) and (max-height:620px){
+ nav{top:45px}#stage{top:100px}#panel{max-height:calc(100dvh - 112px)}
+}
+@media(max-height:540px){#map{overflow:auto;align-content:start}#map img{width:clamp(100px,35dvh,180px)}}
+#reviewDialog{width:min(720px,calc(100vw - 24px))}
+#reviewDialog p{margin-bottom:12px}
+#sheet{display:block;width:100%;border-radius:14px;background:#f6f5ee}
+#reviewDialog label,#includeLabel{display:flex;align-items:center;gap:12px;font-weight:550;font-size:13px}
+#reviewDialog label{margin:14px 0}
+#omission{min-width:0;flex:1;padding:8px 10px;border:1px solid #d5dfd5;color:#255941;background:#fafbf8;font:inherit;border-radius:8px}
+#observations{padding-left:18px;margin:12px 0;line-height:1.55;font-size:13px}
+#observations li+li{margin-top:7px}
+#reviewDialog small{color:#69746e}
+#map{gap:12px}
+#map img{width:min(calc(100dvh - 304px),90vw)}
+#includeLabel{cursor:pointer;color:#395847}
+#panel{max-height:calc(100dvh - 176px);overflow:auto}
+.clip .row{min-width:0}.clip b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:540}
+.clip>div{min-width:0}
+#panel .clip[hidden]{display:none}
+@media(min-width:881px) and (max-width:1120px){#download span{display:none}#download{padding:0 12px}nav button{padding:0 10px}}
+@media(max-width:880px){
+ nav button{padding:0 10px}
+ #panel{max-height:205px}
+ #map img{width:min(calc(100dvh - 326px),91vw)}
+}
+@media(max-width:660px){#map img{width:min(calc(100dvh - 370px),91vw)}}
+@media(max-width:395px){nav button{padding:0 8px;gap:4px;font-size:12px}nav button svg{display:none}#reviewDialog .btn{font-size:12px;padding:0 8px}}
+@media(max-height:540px){#map img{width:clamp(100px,35dvh,180px)}}
+#create{gap:5px}
+#createDialog label{display:block;font-weight:600;letter-spacing:-.2px}
+#createDialog textarea{height:clamp(92px,15dvh,160px);white-space:pre-wrap;overflow-wrap:anywhere}
+#createDialog #description{font:inherit;line-height:1.55}
+#createDialog summary{cursor:pointer;font-size:13px;font-weight:550;color:var(--green)}
+#createDialog .bar:has(details[open]) details{flex-basis:100%}
+#createDialog details[open] textarea{font-size:11px}
+#createDialog button:disabled{cursor:default}
+#createDialog hr{margin:18px 0}
+#createDialog .caption{margin:5px 0 9px;font-size:13px}
+#mapHelp{text-align:center;margin:0;color:#46584e;font-size:13px;max-width:90vw}
+#map{overflow:auto;align-content:safe center}
+@media(min-width:881px) and (max-width:1360px){#download span{display:none}}
+@media(min-width:881px) and (max-width:1100px),(max-width:540px){
+ #import span{display:none}#import svg{display:block}#import{padding:0 10px}
+}
+@media(max-width:880px){#create{height:37px;padding:0 10px;font-size:12px}}
+@media(max-width:365px){#create svg{display:none}.brand{font-size:15px;gap:3px}}
+@media(max-width:660px){#mapHelp{font-size:12px}#map{gap:8px}}
+.studioLink{position:absolute;left:168px;background:#eee9ff;color:#6045b8;font-size:13px;padding:10px 12px}
+.studioLink:hover{background:#e2d9ff}
+@media(min-width:881px) and (max-width:1150px),(max-width:740px){.studioLink{top:50px;left:0}}
+@media(max-width:740px){.studioLink{top:104px;font-size:12px;padding:7px 9px}body:has(#stage[hidden]) .studioLink{display:none}}
+@media(min-width:741px) and (max-width:880px){.studioLink{left:142px}}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.182.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.182.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">
+<defs>
+<symbol id="play" viewBox="0 0 24 24"><path d="M6.5 4.6a1.4 1.4 0 0 1 2.1-1.2l12 7.4a1.4 1.4 0 0 1 0 2.4l-12 7.4a1.4 1.4 0 0 1-2.1-1.2z"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></symbol>
+</defs>
+</svg>
+<div id="stage"></div>
+<div id="map" hidden>
+ <img src="uv_template.png" alt="Labeled UV template">
+ <p id="mapHelp">Send the PNG and image prompt together to your image model. Paste the painted PNG here.</p>
+ <div class="bar surface" id="uvActions">
+  <button id="copyPng" class="btn"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>Copy PNG</button>
+  <button id="copyPaint" class="btn">Copy image prompt</button>
+  <a id="saveMap" class="btn" href="uv_map.json" download="uv_map.json">Save UV map</a>
+  <button id="texture" class="btn primary">Apply texture</button>
+ </div>
+ <label id="includeLabel"><input type="checkbox" id="includeJson">Include full JSON in image prompt</label>
+</div>
+
+<dialog id="reviewDialog" aria-labelledby="reviewHeading">
+ <h2 id="reviewHeading">Design review<button class="close" aria-label="Close">×</button></h2>
+ <p id="intent"></p>
+ <canvas id="sheet" aria-label="Front, three-quarter and side silhouettes"></canvas>
+ <label>Hide one surface<select id="omission"></select></label>
+ <small>Compare the outline with and without a piece. Children and joints stay in place. Measurements use the full pose and are approximate.</small>
+ <p id="difference" aria-live="polite" hidden></p>
+ <ul id="observations"></ul>
+ <div class="bar dialogEnd"><button id="copySheet" class="btn">Copy silhouettes</button><button id="reviewCopy" class="btn primary">Copy critique prompt</button></div>
+</dialog>
+<dialog id="createDialog" aria-labelledby="createHeading">
+ <h2 id="createHeading">Create a model<button class="close" aria-label="Close">×</button></h2>
+ <a class="btn primary" style="margin-top:14px" href="./studio.html" target="_blank" rel="noopener">Open Character Studio ↗</a>
+ <p>Describe your idea, then send the prepared prompt to a chat that can write JSON.</p>
+ <label for="description">Model name or description</label>
+ <textarea id="description" placeholder="Include a subject, pose or mood. A name alone works too." maxlength="8000" autofocus></textarea>
+ <div class="bar">
+  <details id="previewGuide"><summary>Preview prompt</summary>
+   <textarea id="guideText" readonly aria-label="JSON prompt" placeholder="Enter a name or description first."></textarea>
+  </details>
+  <button id="copyGuide" class="btn primary" disabled>Copy JSON prompt</button>
+ </div>
+ <hr>
+ <label for="response">Paste the JSON response</label>
+ <p class="caption">Pasting opens the UV map and prepares your image prompt. Save any current work first.</p>
+ <textarea id="response" placeholder="Paste the complete JSON here" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+ <div class="error" role="alert"></div>
+ <div class="bar dialogEnd"><button class="btn dismiss">Cancel</button><button id="showMap" class="btn" disabled>Show UV map</button></div>
+</dialog>
+<dialog id="importDialog" aria-labelledby="importHeading">
+ <h2 id="importHeading">Import JSON<button class="close" aria-label="Close">×</button></h2>
+ <p>Paste a Papercraft specification or choose a file. Save your work before reloading. Files are processed locally.</p>
+ <div class="bar">
+  <button class="btn" id="browse"><svg viewBox="0 0 24 24"><path d="M3 19V5h6l3 3h9v11z"/></svg>Choose file</button>
+  <input id="specFile" type="file" accept=".json,application/json" hidden>
+  <button class="smallLink" id="example">Load example</button>
+ </div>
+ <textarea id="json" aria-label="Model JSON" placeholder='{"title":"My model","parts":[…]}' spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+ <div class="bar">
+  <button id="saveSpec" class="smallLink">Save JSON</button>
+ </div>
+ <div class="error" role="alert"></div>
+ <div class="bar dialogEnd"><button class="btn dismiss">Cancel</button><button id="generate" class="btn primary">Generate UV template</button></div>
+</dialog>
+<dialog id="textureDialog" aria-labelledby="textureHeading">
+ <h2 id="textureHeading">Apply texture<button class="close" aria-label="Close">×</button></h2>
+ <p>Paste or drop the painted square PNG here. Keep the same island layout as the UV template.</p>
+ <input id="pngFile" type="file" accept="image/png" hidden>
+ <button id="textureDrop">
+  <svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+  <img hidden alt="Selected texture">
+  <strong>Choose PNG</strong><span>Recommended size 1024 × 1024</span>
+ </button>
+ <div class="error" role="alert"></div>
+ <div class="bar dialogEnd"><button class="btn dismiss">Cancel</button><button id="apply" class="btn primary" disabled>Apply to model</button></div>
+</dialog>
+<dialog id="copyDialog" aria-labelledby="copyHeading">
+ <h2 id="copyHeading">Copy prompt<button class="close" aria-label="Close">×</button></h2>
+ <p>Clipboard access is unavailable. Select and copy the text below.</p>
+ <textarea readonly aria-label="Prompt"></textarea>
+</dialog>
+<div id="notice" hidden role="status"></div>
+
+<header>
+ <div class="brand">
+ <svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#215e46" d="M1 7 19 13 22 33 6 25z"/><path fill="#74ad7a" d="m1 7 18 6 3 20z"/><path fill="#438762" d="M21 13 39 2 34 24 22 33z"/><path fill="#a2c884" d="M21 13 39 2 22 33z"/></svg> Papercraft
+ </div>
+ <a class="studioLink" href="./studio.html" target="_blank" rel="noopener">Character Studio ↗</a>
+ <nav class="surface" aria-label="View">
+ <button id="modelTab" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>3D Model</button>
+ <button id="uvTab" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 11h18M11 3v8m4 0v10"/></svg>UV Template</button>
+ <button id="review" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Review</button>
+ </nav>
+ <div class="actions">
+ <button id="create" class="btn primary" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Create</button>
+ <button id="import" aria-label="Import JSON" title="Import JSON" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Import JSON</span></button>
+ <a href="model.glb" download="model.glb" id="download" aria-label="Download GLB" title="Download GLB"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Download GLB</span></a>
+ </div>
+</header>
+<div id="status" role="status">Loading model…</div>
+<aside id="panel" class="surface">
+ <h2><svg viewBox="0 0 24 24"><path d="M3 12v1m4-6v10m5-14v18m5-14v10m4-7v4" stroke-width="2.2"/></svg><span id="panelTitle">Animations</span>
+ <button id="fold" aria-expanded="true" aria-controls="body" aria-label="Toggle controls"><svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button></h2>
+ <div id="body">
+ <template id="clipTemplate">
+ <div class="clip">
+  <button class="play"><svg><use href="#play"/></svg></button>
+  <div><label class="row"><b></b><span></span></label>
+  <input type="range" min="0" step="0.001" value="0"></div>
+ </div>
+ </template>
+ <hr>
+ <div><label class="row" for="speed"><svg viewBox="0 0 24 24"><path d="M3.3 18a10 10 0 1 1 17.4 0ZM12 14l5-6"/><circle cx="12" cy="14" r="1"/></svg>Speed<output id="rate">1.0×</output></label>
+ <input id="speed" type="range" min=".25" max="2" step=".05" value="1"></div>
+ <div class="setting"><label class="row" for="light"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.3"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4"/></svg>Lighting<output id="level">80%</output></label>
+ <input id="light" type="range" min="0" max="100" value="80"></div>
+ <label id="autoRow" class="row setting"><svg viewBox="0 0 24 24"><path d="M8 16c-4-.7-6-2-6-4 0-3 4-5 10-5s10 2 10 5c0 2.4-3 4-8 4.7m2-3.7-3 4 4 3"/></svg>Auto-orbit<input id="orbit" type="checkbox" role="switch"></label>
+ </div>
+</aside>
+<footer>
+ <div id="info"><h1>Potted Plant</h1><div id="stats"></div></div>
+ <div class="tools surface">
+ <button id="minus" aria-label="Zoom out" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+ <button id="plus" aria-label="Zoom in" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button><i></i>
+ <button id="home" aria-label="Reset camera" title="Reset camera"><svg viewBox="0 0 24 24"><path d="M3 10V4m0 6h6m-6 0a9 9 0 1 1 1.7 8"/></svg></button>
+ <button id="full" aria-label="Toggle fullscreen" title="Toggle fullscreen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+ </div>
+ <div class="hint"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg>Drag to orbit &nbsp;·&nbsp; Scroll to zoom</div>
+</footer>
+<script type="module">
+const $ = selector => document.querySelector(selector);
+const stage = $('#stage'), panel = $('#panel'), status = $('#status');
+let modelStats = '', resize = () => {};
+// Uploaded files are processed by the same Rust library as the native CLI.
+const importBox=$('#importDialog'), textureBox=$('#textureDialog'), editor=$('#json');
+const decoder=new TextDecoder(), encoder=new TextEncoder();
+let current={title:'Potted Plant', spec:null, count:11, png:'uv_template.png', map:'uv_map.json', glb:'model.glb'};
+let engine, pendingTexture, replaceModel, messageTimer;
+function notify(text) {
+  const toast=$('#notice');
+  (document.querySelector('dialog[open]') || document.body).append(toast);
+  toast.hidden=false;
+  toast.textContent=text;
+  clearTimeout(messageTimer);
+  messageTimer=setTimeout(()=>toast.hidden=true,2700);
+}
+function report(box,error='') {
+  box.querySelector('.error').textContent=error.message || String(error);
+}
+function download(blob,name) {
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+async function generator(){
+  if(!engine) {
+    engine=fetch('generator.wasm').then(async response=>{
+      if(!response.ok) throw Error('Could not load generator.wasm. Check the local server.');
+      const {instance:{exports:w}}=await WebAssembly.instantiate(await response.arrayBuffer());
+      // An export can grow memory, so read the buffer after obtaining offsets.
+      const bytes=index=>{
+        const offset=w.address(index), length=w.length(index);
+        return new Uint8Array(w.memory.buffer,offset,length).slice();
+      };
+      return {w, bytes, example:decoder.decode(bytes(5)), guide:decoder.decode(bytes(6))};
+    }).catch(error=>{engine=null;throw error});
+  }
+  return engine;
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify('Prompt copied');
+  } catch {
+    const field=$('#copyDialog textarea');
+    field.value=text;
+    $('#copyDialog').showModal();
+    field.select();
+  }
+}
+function parseSpec(raw){
+  const text=raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+  if(!text) throw Error('Paste a model, choose a JSON file or load the example.');
+  if(text.length>1000000) throw Error('Choose a JSON file smaller than 1 MB.');
+  const spec=JSON.parse(text);
+  if(!Array.isArray(spec?.parts) || !spec.parts.length) throw Error('Paste the complete model JSON, including a nonempty “parts” array.');
+  return {text, title:typeof spec.title==='string' && spec.title.trim() ? spec.title.trim().slice(0,60) : spec.parts[0]?.name==='Pot_Root'?'Potted Plant':'Paper Model'};
+}
+async function build(raw, texture) {
+  const {text,title}=parseSpec(raw);
+  const {w,bytes}=await generator();
+  const data=encoder.encode(text);
+  const n=data.length+(texture?.length || 0);
+  const start=w.reserve(n);
+  const input=new Uint8Array(w.memory.buffer,start,n);
+  input.set(data);
+  if(texture) input.set(texture,data.length);
+  if(!w.generate(data.length)) throw Error(decoder.decode(bytes(4)));
+  const png=new Blob([bytes(1)],{type:'image/png'});
+  const map=bytes(2);
+  const glb=bytes(3);
+  if (replaceModel) await replaceModel(glb.buffer);
+  for(const key of ['png','map','glb']) if(current[key].startsWith('blob:')) URL.revokeObjectURL(current[key]);
+  current={spec:text,title,count:Object.keys(JSON.parse(decoder.decode(map))).length,
+    png:URL.createObjectURL(png),map:URL.createObjectURL(new Blob([map],{type:'application/json'})),
+    glb:URL.createObjectURL(new Blob([glb],{type:'model/gltf-binary'}))};
+  if(!texture) $('#includeJson').checked=false;
+  $('#map img').src=current.png;
+  $('#saveMap').href=current.map;
+  document.title=title+' · Papercraft';
+}
+async function submit(box,button,make){
+  const label=button.textContent;
+  report(box);
+  button.disabled=true;
+  button.textContent='Generating…';
+  box.querySelectorAll('button').forEach(b=>b.disabled=true);
+  box.oncancel=e=>e.preventDefault();
+  try{
+    await make();
+    box.close();
+    view(box!==textureBox);
+    if(box===createBox){
+      description.value=responseField.value='';
+      $('#previewGuide').open=false;
+      $('#copyPaint').focus({preventScroll:true});
+    }
+    if(box===textureBox) notify('Texture applied. Download GLB to keep this model.');
+  }catch(e){ report(box,e); }
+  finally{
+    box.oncancel=null;
+    box.querySelectorAll('button').forEach(b=>b.disabled=false);
+    if(box===createBox){
+      description.readOnly=responseField.readOnly=false;
+      updateCreate();
+    }
+    button.textContent=label;
+  }
+}
+for(const button of document.querySelectorAll('.close,.dismiss')) button.onclick=()=>button.closest('dialog').close();
+$('#import').onclick=()=>{
+  report(importBox);
+  if(current.spec) editor.value=current.spec;
+  importBox.showModal();
+  editor.focus();
+  editor.select();
+  generator().catch(e=>report(importBox,e));
+};
+$('#example').onclick=async()=>{
+  try {editor.value=(await generator()).example;editor.setSelectionRange(0,0);editor.scrollTo(0,0);report(importBox);}
+  catch(e){ report(importBox,e); }
+};
+const createBox=$('#createDialog'), description=$('#description'), responseField=$('#response');
+let workflow='';
+function updateCreate(){
+  const subject=description.value.trim();
+  const prompt=subject && workflow ? workflow+'\nSubject and preferences\n'+subject : '';
+  $('#guideText').value=prompt;
+  $('#copyGuide').disabled=!prompt;
+  $('#showMap').disabled=!responseField.value.trim();
+}
+$('#create').onclick=async()=>{
+  report(createBox);
+  updateCreate();
+  createBox.showModal();
+  description.focus();
+  try{
+    workflow=(await generator()).guide;
+    if(!description.readOnly) updateCreate();
+  }catch(e){report(createBox,e);}
+};
+description.oninput=updateCreate;
+$('#copyGuide').onclick=async()=>{
+  await copyText($('#guideText').value);
+  if(!$('#copyDialog').open) responseField.focus();
+};
+$('#showMap').onclick=()=>{
+  description.readOnly=responseField.readOnly=true;
+  return submit(createBox,$('#showMap'),()=>build(responseField.value));
+};
+responseField.oninput=e=>{
+  report(createBox);
+  updateCreate();
+  if(e.inputType==='insertFromPaste' && responseField.value.trim()) $('#showMap').click();
+};
+$('#saveSpec').onclick=()=>{
+  try {download(new Blob([parseSpec(editor.value).text],{type:'application/json'}),'model.json');report(importBox);}
+  catch(e){report(importBox,e);}
+};
+$('#browse').onclick=()=>$('#specFile').click();
+editor.oninput=()=>report(importBox);
+async function readSpec(file) {
+  if(!file) return;
+  try {
+    if(file.size>1000000) throw Error('Choose a JSON file smaller than 1 MB.');
+    editor.value=await file.text();
+    editor.setSelectionRange(0,0);editor.scrollTo(0,0);
+    parseSpec(editor.value);
+    report(importBox);
+  }catch(e){report(importBox,e);}
+}
+$('#generate').onclick=()=>submit(importBox,$('#generate'),()=>build(editor.value));
+$('#copyPng').onclick=async()=>{
+  try{
+    const blob=fetch(current.png).then(r=>r.blob());
+    await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
+    notify('UV template copied');
+  }catch{
+    $('#download').click();
+    notify('Clipboard unavailable. Use the downloaded PNG.');
+  }
+};
+function paintBrief(spec,map,includeJSON){
+  const mapping = {
+    box:'same swatch on all six faces, seamless material only',
+    card:'upright face, center artwork, same image visible from reverse',
+    leaf:'pointed crop, veins from bottom center to tip',
+    petal:'single petal crop, inner base at bottom center, tip at top',
+    pot:'side wraps horizontally with rear seam, base reuses swatch',
+    rim:'narrow horizontal wrap, repeat across the seam',
+    oval:'horizontal wrap pinched at poles, avoid recognizable symbols',
+    capsule:'horizontal wrap, rounded ends, material only',
+    loft:'horizontal wrap over changing widths, vertical grain, keep seam quiet'
+  };
+  const deform=new Set((spec.clips||[]).flatMap(c=>c.tracks.map(t=>t.part)));
+  const lines=Object.entries(map).sort((a,b)=>a[1][1]-b[1][1] || a[1][0]-b[1][0]).map(([key,bounds])=>{
+    const material=spec.palette?.[key], groups=new Map();
+    for(const p of spec.parts){
+      if(p.uv_island!==key && p.rim_island!==key) continue;
+      const rim=p.rim_island===key;
+      const note=rim?p.rim_paint:(p.paint || p.description);
+      const surface=rim?'rim':p.shape;
+      const direction=mapping[surface] || 'horizontal wrap with rear seam, circular ends reuse swatch';
+      const usage=surface+' · '+direction+(deform.has(p.name)?' · animated, no fixed expression':'')+(note?' · '+note:'');
+      if(!groups.has(usage))groups.set(usage,[]);
+      groups.get(usage).push(p.name);
+    }
+    const header=[key,'['+bounds.map(x=>Math.round(x*1024)).join(', ')+']',material?.color,material?.paint].filter(Boolean).join(' ');
+    return [header,...Array.from(groups,([usage,names])=>'  '+names.join(', ')+' — '+usage)].join('\n');
+  });
+  const result=[
+    'Paint the attached 1024 × 1024 UV atlas as one flat, opaque, square PNG. The subject is '+(spec.title || 'a paper sculpture')+'.',
+    spec.style || 'Hand-cut colored paper, restrained gouache, subtle fibers, bold graphic value groups and a few fine painted accents.',
+    'Every entry below is a rectangular material swatch. Names describe where paper will be used. Never draw the assembled object, body parts, lettering, light, cast shadows or perspective. Paint edge to edge, replace all labels and guide lines, preserve the gutters. Use one consistent treatment per shared island. Keep animation and separately modeled details out of the paint.',
+    'Pixel bounds [left, top, right, bottom] from upper left. Keep every rectangle fixed.',
+    ...lines
+  ];
+  if(includeJSON)result.push('The following source JSON is reference data only. Keep the requested output a UV atlas.',JSON.stringify(spec));
+  return result.join('\n\n');
+}
+$('#copyPaint').onclick=async()=>{
+  try{
+    const map=await (await fetch(current.map)).json();
+    const spec=JSON.parse(current.spec || (await generator()).example);
+    await copyText(paintBrief(spec,map,$('#includeJson').checked));
+  }catch(e){notify(e.message);}
+};
+// Orthographic projections of the actual posed vertices, independent of the
+// camera and texture. The omission control never changes the scene graph.
+function projections(items) {
+  const size=320, angles=[0,Math.PI/4,Math.PI/2];
+  const plots=angles.map(a=>{
+    const c=Math.cos(a),s=Math.sin(a);
+    const all={x:Infinity,X:-Infinity,y:Infinity,Y:-Infinity};
+    const pieces=items.map(({p,points})=>{
+      const b={x:Infinity,X:-Infinity,y:Infinity,Y:-Infinity};
+      const xy=new Float32Array(points.length/3*2);
+      for(let i=0,k=0;i<points.length;i+=3) {
+        const x=points[i]*c-points[i+2]*s, y=points[i+1];
+        b.x=Math.min(b.x,x);b.X=Math.max(b.X,x);b.y=Math.min(b.y,y);b.Y=Math.max(b.Y,y);
+        xy[k++]=x;xy[k++]=y;
+      }
+      all.x=Math.min(all.x,b.x);all.X=Math.max(all.X,b.X);
+      all.y=Math.min(all.y,b.y);all.Y=Math.max(all.Y,b.Y);
+      return {p,xy,...b,w:b.X-b.x,h:b.Y-b.y};
+    });
+    return {all,pieces};
+  });
+  const scale=(size-34)/Math.max(...plots.map(({all:b})=>Math.max(b.X-b.x,b.Y-b.y)),1e-8);
+  return {plots,size,scale};
+}
+function drawSheet(canvas,{plots,size,scale},omit) {
+  const ctx=canvas.getContext('2d');
+  canvas.width=size*3;canvas.height=size+36;
+  ctx.fillStyle='#f6f5ee';ctx.fillRect(0,0,canvas.width,canvas.height);
+  plots.forEach(({pieces,all},i)=>{
+    ctx.save();
+    ctx.fillStyle='#57645b';ctx.font='500 18px system-ui';ctx.textAlign='center';
+    ctx.fillText(['Front','Three-quarter','Side'][i],size*(i+.5),size+17);
+    ctx.translate(size*(i+.5)-(all.x+all.X)*scale/2,size/2+(all.y+all.Y)*scale/2);
+    ctx.scale(scale,-scale);
+    ctx.fillStyle=ctx.strokeStyle='#203a31';ctx.lineWidth=.6/scale;
+    for(const {p,xy} of pieces){
+      if(p.name===omit) continue;
+      ctx.beginPath();
+      for(let j=0;j<xy.length;j+=6){
+        const [x,y,a,b,c,d]=xy.subarray(j,j+6);
+        // Use the same winding for both sides so overlapping triangles add.
+        ctx.moveTo(x,y);
+        if((a-x)*(d-y)>(b-y)*(c-x)){ctx.lineTo(a,b);ctx.lineTo(c,d);}
+        else {ctx.lineTo(c,d);ctx.lineTo(a,b);}
+        ctx.closePath();
+      }
+      ctx.fill();ctx.stroke();
+    }
+    ctx.restore();
+  });
+}
+function evaluateDesign(spec,front) {
+  const notes=[], parts=front.pieces;
+  const matches=(p,re)=>re.test(String(p.role || p.name).toLowerCase().replace(/[_ -]/g,''));
+  const group=re=>parts.filter(({p})=>matches(p,re));
+  const bounds=list=>{
+    if(!list.length) return null;
+    const min=k=>Math.min(...list.map(b=>b[k])),max=k=>Math.max(...list.map(b=>b[k]));
+    return {w:max('X')-min('x'),h:max('Y')-min('y')};
+  };
+  const names=list=>list.slice(0,4).map(b=>b.p.name).join(', ')+(list.length>4?'…':'');
+  const skull=bounds(group(/^(head|cranium|skull|chin|jaw|forehead|scalp|cheeks|face|headmain|headbase)$/));
+  const body=bounds(parts.filter(({p})=>!matches(p,/pedestal|plinth|platform|standbase|baseplate|prop|accessory|hat|hair|^base$/)));
+  const human=spec.design?.kind==='human' || (!spec.design?.kind && skull && group(/torso|chest|jacket|hip|leg/).length && group(/arm|sleeve|hand/).length);
+  const height=Math.max(body?.h || 0,1e-8);
+  if(human){
+    if(skull?.h && body?.h){
+      const ratio=body.h/skull.h, chosen=Number(spec.design?.headsTall);
+      const target=chosen>0?' The brief calls for '+chosen+' heads.':'';
+      notes.push('Approx. '+ratio.toFixed(1)+' heads tall in this pose.'+target+' Check whether the head, trunk and legs have distinct visual weights. Recheck with the limbs lowered if they extend above the crown.');
+      const hands=group(/hand|palm|mitten/);
+      if(hands.length && skull.w){
+        const extent=Math.max(...hands.map(b=>Math.max(b.h,b.w)));
+        notes.push('The largest hand spans about '+Math.round(100*extent/skull.w)+'% of head width. Can you tell an open gesture from a fist at thumbnail size? Let the thumb and palm carry the pose.');
+      }
+    }
+    const block=group(/torso|chest|hip|jacket|arm|sleeve|leg|thigh|calf|hand|shoe|foot/).filter(b=>b.p.shape==='box');
+    if(block.length>=2) notes.push('Repeated flat ends on '+names(block)+'. Decide which masses should taper into one another and which deserve a crisp break.');
+    const sockets=group(/shoulder|deltoid|upperarm|sleeve/);
+    if(sockets.length) notes.push('Follow the neck through the arm on '+names(sockets)+'. Compare the outline without one piece. A bend may need only a pivot. A padded costume may need a distinct outer edge.');
+    const eyes=group(/eye$|eyewhite|sclera|^eye[lr]$/);
+    if(eyes.length) notes.push('At 128 px tall the largest eye is about '+(128*Math.max(...eyes.map(b=>b.h))/height).toFixed(1)+' px high. Check that the gaze, lids and mouth can carry the expression at that size.');
+    const tracks=(spec.clips||[]).flatMap(c=>c.tracks);
+    const targets=tracks.map(t=>spec.parts.find(p=>p.name===t.part)).filter(Boolean);
+    if(!targets.some(p=>matches(p,/arm|elbow|spine|hip|chest|wrist|torso|leg|shoulder|body/))) notes.push('No obvious body gesture track. Check the weight shift and follow-through between the torso and the acting limb.');
+    if(!targets.some(p=>matches(p,/eye|brow|lid|mouth|lip|jaw|cheek|face/))) notes.push('No obvious expression track. Pick a feeling and coordinate brows, eye aperture and mouth around one change of thought.');
+  }
+  const tiny=parts.filter(b=>Math.max(b.w,b.h)*128/height<2);
+  if(tiny.length)notes.push(tiny.length+' pieces span less than 2 px at 128 px tall, including '+names(tiny)+'. Keep tiny pieces that move or change a contour. Try painting the others.');
+  const missing=parts.filter(({p})=>!p.paint && !p.description && !spec.palette?.[p.uv_island]?.paint);
+  if(missing.length)notes.push(missing.length+' pieces have no paint description. The paint prompt will use their names, shapes and UV mapping.');
+  return notes;
+}
+let inspectPose;
+const review=$('#reviewDialog'), omission=$('#omission');
+$('#review').onclick=async()=>{
+  try{
+    if(!inspectPose) throw Error('Wait for a 3D preview before reviewing.');
+    const spec=JSON.parse(current.spec || (await generator()).example);
+    const sheet=projections(inspectPose(spec));
+    const notes=evaluateDesign(spec,sheet.plots[0]);
+    const intent=spec.design || {};
+    $('#intent').textContent=[intent.silhouette,intent.pose,intent.focal].filter(v=>typeof v==='string').join(' · ') || 'Read the pose at a glance. Look for a clear focal point, support and space between the main forms.';
+    $('#observations').replaceChildren(...notes.map(text=>{
+      const li=document.createElement('li');li.textContent=text;return li;
+    }));
+    omission.replaceChildren(new Option('All visible parts',''),...sheet.plots[0].pieces.map(b=>new Option(b.p.name,b.p.name)));
+    const canvas=$('#sheet');
+    const ink=()=>{
+      const visible=[0,0,0], ctx=canvas.getContext('2d');
+      const pixels=ctx.getImageData(0,0,canvas.width,sheet.size).data;
+      for(let i=0;i<pixels.length;i+=4){
+        if(pixels[i]<128) visible[Math.floor((i/4%canvas.width)/sheet.size)]++;
+      }
+      return visible;
+    };
+    drawSheet(canvas,sheet,'');
+    const original=ink(), difference=$('#difference');
+    difference.hidden=true;
+    omission.onchange=()=>{
+      drawSheet(canvas,sheet,omission.value);
+      difference.hidden=!omission.value;
+      const loss=ink().map((n,i)=>Math.max(0,100*(original[i]-n)/Math.max(original[i],1)).toFixed(1)+'%');
+      difference.textContent='Silhouette area lost · '+loss.join(' / ')+' (front, turn, side). A small change can still matter for movement or expression.';
+    };
+    $('#reviewCopy').onclick=async()=>{
+      const omit=omission.value?'\nOne surface is hidden for comparison: '+omission.value+'. Descendants are still visible. '+difference.textContent:'';
+      await copyText('Review this papercraft design before painting. Use the attached front, three-quarter and side silhouettes if present.'+omit+
+        '\nRead the gesture, weight distribution, hierarchy of large and small masses, and negative spaces. Which joins need a continuous contour, which need a hinge only, and which deserve a separate shape? Describe the visual consequence of each choice. For characters check the head-to-body rhythm, support foot, torso and pelvis counter-tilt, elbow and wrist reach, hand gesture, gaze and facial motion. Respect intentional exaggeration. For objects examine load paths and how their parts function.'+
+        '\nGive the three most consequential changes in priority order, citing part names and the visual test for each. Do not output new geometry or JSON. Approximate measurements from one pose follow.\n'+notes.join('\n')+'\nDesign intent: '+JSON.stringify(intent)+'\nParts: '+spec.parts.map(p=>p.name+' ('+p.shape+', '+(p.role||p.parent||'root')+')').join(', '));
+    };
+    review.showModal();
+  }catch(e){notify(e.message);}
+};
+$('#copySheet').onclick=async()=>{
+  const png=new Promise(resolve=>$('#sheet').toBlob(resolve,'image/png'));
+  try{
+    await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
+    notify('Silhouettes copied');
+  }catch{download(await png,'silhouettes.png');notify('Saved silhouettes as a PNG');}
+};
+function openTexture(){
+  pendingTexture=null;
+  $('#apply').disabled=true;
+  $('#textureDrop img').hidden=true;
+  $('#textureDrop svg').removeAttribute('hidden');
+  $('#textureDrop strong').textContent='Choose PNG';
+  report(textureBox);
+  textureBox.showModal();
+}
+async function readTexture(file) {
+  if(!file) return;
+  $('#apply').disabled=true;
+  pendingTexture=null;
+  try {
+    if(file.size>24*1024*1024) throw Error('Use a PNG smaller than 24 MB.');
+    const data=new Uint8Array(await file.arrayBuffer());
+    if(data.length<24 || ![137,80,78,71,13,10,26,10].every((v,i)=>data[i]===v)) throw Error('Choose a PNG image.');
+    const header=new DataView(data.buffer);
+    const size=header.getUint32(16);
+    if(size<1 || size>4096 || header.getUint32(20)!==size) throw Error('Choose a square PNG up to 4096 × 4096.');
+    const img=$('#textureDrop img');
+    URL.revokeObjectURL(img.src);
+    img.src=URL.createObjectURL(file);
+    await img.decode();
+    img.hidden=false;
+    $('#textureDrop svg').setAttribute('hidden','');
+    $('#textureDrop strong').textContent=size+' × '+size+' · Choose another PNG';
+    pendingTexture=data;
+    $('#apply').disabled=false;
+    report(textureBox);
+  }catch(e){ report(textureBox,e); }
+}
+$('#texture').onclick=openTexture;
+$('#textureDrop').onclick=()=>$('#pngFile').click();
+textureBox.onclose=()=>{URL.revokeObjectURL($('#textureDrop img').src);pendingTexture=null;};
+$('#apply').onclick=()=>submit(textureBox,$('#apply'),async()=>{
+  await build(current.spec || (await generator()).example,pendingTexture);
+});
+for(const [box,input,read] of [[importBox,$('#specFile'),readSpec],[textureBox,$('#pngFile'),readTexture]]) {
+  input.onchange=()=>{read(input.files[0]);input.value='';};
+  box.ondragover=e=>{e.preventDefault();box.classList.add('over');};
+  box.ondragleave=()=>box.classList.remove('over');
+  box.ondrop=e=>{e.preventDefault();box.classList.remove('over');read(e.dataTransfer.files[0]);};
+}
+document.addEventListener('paste',e=>{
+  if(importBox.open || createBox.open || review.open || $('#copyDialog').open) return;
+  const file=e.clipboardData.files[0];
+  if(file && (textureBox.open || stage.hidden)){
+    e.preventDefault();
+    if(!textureBox.open) openTexture();
+    readTexture(file);
+  }
+});
+
+function view(uv) {
+  $('#map').hidden = !uv;
+  for (const element of [stage, panel, $('.tools'), $('.hint'), status]) element.hidden = uv;
+  $('#modelTab').setAttribute('aria-pressed', !uv);
+  $('#uvTab').setAttribute('aria-pressed', uv);
+  $('#download').href = uv ? current.png : current.glb;
+  $('#download').download = uv ? 'uv_template.png' : 'model.glb';
+  $('#download').title = uv ? 'Download PNG' : 'Download GLB';
+  $('#download').setAttribute('aria-label',$('#download').title);
+  $('#download span').textContent = uv ? 'Download PNG' : 'Download GLB';
+  $('h1').textContent = uv ? 'UV Template' : current.title;
+  $('#stats').textContent = uv ? '1,024 × 1,024 px  ·  '+current.count+(current.count===1?' island':' islands') : modelStats;
+  if (!uv) resize();
+}
+$('#uvTab').onclick = () => view(true);
+$('#modelTab').onclick = () => view(false);
+$('#fold').onclick = () => {
+  $('#body').hidden = !$('#body').hidden;
+  $('#fold').setAttribute('aria-expanded', !$('#body').hidden);
+  resize();
+};
+if (matchMedia('(max-width:880px) and (max-height:620px)').matches) $('#fold').click();
+$('#full').hidden = !document.fullscreenEnabled;
+$('#full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+
+function fill(el) {
+  el.style.setProperty('--fill', (el.valueAsNumber - el.min) / (el.max - el.min) * 100 + '%');
+}
+document.querySelectorAll('input[type=range]').forEach(fill);
+
+async function init() {
+  const [THREE, {GLTFLoader}, {OrbitControls}] = await Promise.all([
+    import('three'), import('three/addons/loaders/GLTFLoader.js'), import('three/addons/controls/OrbitControls.js')
+  ]);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(26, 1, .05, 100);
+  const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+  renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  stage.append(renderer.domElement);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = .09;
+  controls.enablePan = false;
+  controls.minDistance = 3;
+  controls.maxDistance = 28;
+  controls.autoRotateSpeed = 1.3;
+  const target = new THREE.Vector3(0, 2.19, 0);
+  let distance = 12;
+  const reset = () => {
+    $('#orbit').checked = controls.autoRotate = false;
+    controls.target.copy(target);
+    camera.position.set(0,.306,1).setLength(distance).add(target);
+    controls.update();
+  };
+  resize = () => {
+    if (stage.hidden) return;
+    const w=stage.clientWidth, h=stage.clientHeight, desktop=w>880;
+    const available = desktop ? w-panel.offsetWidth-parseFloat(getComputedStyle(panel).right) : w;
+    const cx = desktop ? Math.min(w*.46,available*.55) : w/2;
+    const height = Math.max(desktop ? Math.max(6.12, 4.7*h/Math.max(1,h-192)) : 5.36, 5.25*h/Math.min(2*cx,2*(available-cx)));
+    const next = height / (2*Math.tan(THREE.MathUtils.degToRad(camera.fov/2)));
+    camera.position.sub(controls.target).multiplyScalar(next/distance).add(controls.target);
+    distance = next;
+    controls.maxDistance = Math.max(28, distance*2);
+    camera.setViewOffset(w,h,w/2-cx,0,w,h);
+    renderer.setSize(w,h,false);
+  };
+  window.addEventListener('resize',resize);
+  resize();
+  reset();
+  $('#home').onclick = reset;
+  $('#orbit').onchange = e => controls.autoRotate = e.target.checked;
+  function zoom(scale) {
+    camera.position.sub(controls.target).multiplyScalar(scale).add(controls.target);
+    controls.update();
+  }
+  $('#plus').onclick = () => zoom(.82);
+  $('#minus').onclick = () => zoom(1/.82);
+
+  const ambient = new THREE.HemisphereLight(0xfffcf7,0xffeee0,1.9);
+  const sun = new THREE.DirectionalLight(0xfff8ec,2.1);
+  sun.position.set(-4,7,5);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048,2048);
+  Object.assign(sun.shadow.camera,{left:-4,right:4,bottom:-4,top:5,near:.5,far:20});
+  sun.shadow.normalBias = .008;
+  sun.shadow.bias = -.00012;
+  sun.shadow.radius = 4;
+  const side = new THREE.DirectionalLight(0xfffaff,.7);
+  side.position.set(3,3,-4);
+  scene.add(ambient, sun, side);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30,30),
+    new THREE.ShadowMaterial({opacity:.1,color:0x594328}));
+  floor.rotation.x = -Math.PI/2;
+  floor.position.y = -.01;
+  floor.receiveShadow = true;
+  scene.add(floor);
+  const shade = document.createElement('canvas');
+  shade.width = shade.height = 256;
+  const ctx=shade.getContext('2d'), gradient=ctx.createRadialGradient(128,128,0,128,128,128);
+  gradient.addColorStop(0,'rgba(77,51,28,.32)');
+  gradient.addColorStop(.35,'rgba(77,51,28,.21)');
+  gradient.addColorStop(.62,'rgba(77,51,28,.065)');
+  gradient.addColorStop(1,'rgba(77,51,28,0)');
+  ctx.fillStyle=gradient;
+  ctx.fillRect(0,0,256,256);
+  const contact = new THREE.Mesh(new THREE.PlaneGeometry(3.9,3.55),
+    new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(shade),transparent:true,depthWrite:false}));
+  contact.rotation.x=-Math.PI/2;
+  contact.position.set(.13,-.005,-.05);
+  scene.add(contact);
+  $('#light').oninput = ({target:el}) => {
+    fill(el);
+    $('#level').value = el.value+'%';
+    sun.intensity = el.valueAsNumber*.02625;
+    ambient.intensity = .7 + el.valueAsNumber*.015;
+    floor.material.opacity = el.valueAsNumber*.00125;
+  };
+
+  const loader=new GLTFLoader();
+  let active=null, mixer, tracks=[];
+  const timer = new THREE.Timer();
+  timer.connect(document);
+  function display(gltf,fit) {
+    if(active){
+      mixer.stopAllAction();
+      mixer.uncacheRoot(active);
+      scene.remove(active);
+      const materials=new Set();
+      active.traverse(obj=>{
+        if(!obj.isMesh) return;
+        obj.geometry.dispose();
+        materials.add(obj.material);
+      });
+      for(const material of materials){
+        material.map?.source.data.close?.();
+        material.map?.dispose();
+        material.dispose();
+      }
+    }
+    active=gltf.scene;
+    if(fit) {
+      // Normalize only the displayed scene. The exported pivots and dimensions stay exact.
+      const box=new THREE.Box3().setFromObject(active,true);
+      const size=box.getSize(new THREE.Vector3());
+      const center=box.getCenter(new THREE.Vector3());
+      const scale=4.4/Math.max(size.x,size.y,size.z);
+      active.scale.setScalar(scale);
+      active.position.set(-center.x,-box.min.y,-center.z).multiplyScalar(scale);
+      target.set(0,size.y*scale/2,0);
+      reset();
+    }
+    inspectPose=spec=>{
+      const byName=new Map(spec.parts.map(p=>[p.name,p])), items=[];
+      const v=new THREE.Vector3();
+      active.updateMatrixWorld(true);
+      active.traverse(obj=>{
+        if(!obj.isMesh)return;
+        const geo=obj.geometry,n=geo.index?.count ?? geo.attributes.position.count;
+        const points=new Float32Array(n*3);
+        for(let i=0;i<n;i++){
+          obj.getVertexPosition(geo.index?geo.index.getX(i):i,v);
+          v.applyMatrix4(obj.matrixWorld).toArray(points,i*3);
+        }
+        items.push({p:byName.get(obj.name) || {name:obj.name,shape:'unknown'},points});
+      });
+      return items;
+    };
+    document.querySelectorAll('#body .clip').forEach(row=>row.remove());
+    const noClips=gltf.animations.length===0;
+    $('#panelTitle').textContent=noClips?'Scene':'Animations';
+    $('#speed').parentElement.hidden=noClips;
+    $('#body hr').hidden=noClips;
+    let parts=0, triangles=0;
+    gltf.scene.traverse(obj => {
+      if (!obj.isMesh) return;
+      obj.castShadow = true;
+      obj.receiveShadow = obj.name === 'Pot_Root' || obj.name === 'Soil';
+      obj.material.map.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(),8);
+      parts++;
+      triangles += (obj.geometry.index ?? obj.geometry.attributes.position).count/3;
+    });
+    scene.add(gltf.scene);
+    modelStats = parts+(parts===1?' part  ·  ':' parts  ·  ')+triangles.toLocaleString('en-US')+' triangles';
+    if (!stage.hidden) $('#stats').textContent = modelStats;
+    mixer = new THREE.AnimationMixer(gltf.scene);
+    mixer.timeScale=$('#speed').valueAsNumber;
+    tracks=[];
+    tracks = gltf.animations.map((clip,i) => {
+      const row=$('#clipTemplate').content.firstElementChild.cloneNode(true);
+      $('#body hr').before(row);
+      const bloom=clip.name==='Bloom_Open';
+      const loop=gltf.parser.json.animations[i].extras?.loop ?? !bloom;
+      const bar=row.querySelector('input'), button=row.querySelector('button');
+      bar.id=bloom?'bloom':clip.name==='Sway_Idle'?'sway':'motion'+i;
+      row.querySelector('label').htmlFor=bar.id;
+      row.querySelector('b').textContent=clip.name;
+      row.title=clip.name;
+      row.querySelector('span').textContent=(loop?'↻ ':'')+clip.duration.toFixed(1)+'s';
+      const action=mixer.clipAction(clip);
+      const engage=()=>{
+        // Only clips with disjoint channels can run independently.
+        for(const other of tracks){
+          if(other.action===action || !other.action.isScheduled()) continue;
+          if(!other.action.getClip().tracks.some(t=>clip.tracks.some(u=>u.name===t.name))) continue;
+          other.play(false);
+          other.action.stop();
+          other.bar.value=0;
+          fill(other.bar);
+        }
+        action.play();
+      };
+      if(!loop){
+        action.setLoop(THREE.LoopOnce,1);
+        action.clampWhenFinished=true;
+      }
+      const play=running=>{
+        if(running && action.time>=clip.duration) action.reset();
+        if(running && !action.isScheduled()) engage();
+        action.paused=!running;
+        button.setAttribute('aria-pressed',running);
+        button.setAttribute('aria-label',(running?'Pause ':'Play ')+clip.name);
+        button.querySelector('use').setAttribute('href',running?'#pause':'#play');
+      };
+      // Leave untouched clips unbound until played, avoiding unwanted pose blending.
+      play(i===0 && loop);
+      button.onclick=()=>play(action.paused);
+      bar.max=clip.duration;
+      bar.value=bloom?clip.duration:0;
+      fill(bar);
+      bar.oninput=()=>{
+        engage();
+        play(false);
+        action.time=bar.valueAsNumber;
+        mixer.update(0);
+        fill(bar);
+      };
+      return {action,bar,play};
+    });
+    mixer.addEventListener('finished', e => tracks.find(t=>t.action===e.action).play(false));
+    $('#speed').oninput = ({target:el}) => {
+      fill(el);
+      mixer.timeScale = el.valueAsNumber;
+      $('#rate').value = mixer.timeScale.toFixed(2).replace(/(\.\d)0$/,'$1')+'×';
+    };
+    status.textContent = '';
+  }
+  replaceModel=async buffer=>{
+    const gltf=await loader.parseAsync(buffer,'');
+    if(!gltf.scene.getObjectByProperty('isMesh',true)) throw Error('This model has no visible parts.');
+    display(gltf,true);
+  };
+  if(current.spec) await replaceModel(await (await fetch(current.glb)).arrayBuffer());
+  else {
+    try {
+      const first=await loader.loadAsync('model.glb');
+      if(!active) display(first,false);
+    } catch(e) { if(!active) status.textContent='Import JSON to preview a model.'; }
+  }
+  renderer.setAnimationLoop(time => {
+    timer.update(time);
+    if (stage.hidden || !active || review.open) return;
+    const dt = Math.min(.25,timer.getDelta());
+    mixer.update(dt);
+    for (const {action,bar} of tracks) {
+      if (action.isScheduled() && bar.valueAsNumber!==action.time) {
+        bar.value = action.time;
+        fill(bar);
+      }
+    }
+    controls.update(dt);
+    renderer.render(scene,camera);
+  });
+}
+init().catch(error => {
+  console.error(error);
+  status.textContent = 'Could not load preview. Check WebGL, the Three.js CDN and model.glb.';
+});
+</script>
+</body>
+</html>

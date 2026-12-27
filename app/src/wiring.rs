@@ -5,12 +5,17 @@
 //! but not executed in this bootstrap slice.
 
 use crate::config::{Config, RunMode};
-use slate_agents::OfflineRecordedRoleRunner;
+use slate_agents::{
+    OfflineRecordedRoleRunner, OpenAiCompatibleConfig, OpenAiCompatibleLlm, PapercraftStudio,
+    TokenPricing,
+};
 use slate_domain::*;
-use slate_media::OfflineMediaAdapters;
+use slate_media::{OfflineMediaAdapters, PapercraftRenderer};
 use slate_ports::*;
 use slate_storage::{sha256_hex, LocalArtifactStore, LocalRunStore};
 use slate_workflow::{smoke_request_key_for_premise, SmokeOutput, SmokeRequest};
+use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Debug)]
 pub enum WiringError {
@@ -132,4 +137,80 @@ pub async fn wire_offline(config: &Config) -> Result<Services, WiringError> {
         roles,
         media: OfflineMediaAdapters::new(),
     })
+}
+
+/// Construct a validated OpenAI-compatible LLM client from `config` (using
+/// `model_override` when a sub-agent overrides the default model).
+#[allow(clippy::result_large_err)]
+pub fn wire_openai_llm(
+    config: &Config,
+    model_override: Option<&str>,
+) -> Result<Arc<OpenAiCompatibleLlm>, WiringError> {
+    if config.run_mode != RunMode::LiveCapped {
+        return Err(WiringError::Message(
+            "OpenAI-compatible AI calls require SLATE_RUN_MODE=live-capped \
+             (set SLATE_PROVIDER_ENDPOINT, SLATE_PROVIDER_MODEL, and \
+             SLATE_PROVIDER_API_KEY for remote HTTPS endpoints)"
+                .to_string(),
+        ));
+    }
+    let model = model_override.unwrap_or(&config.provider_model);
+    let mut openai_cfg = OpenAiCompatibleConfig::new(&config.provider_endpoint, model)
+        .with_timeout(Duration::from_secs(config.provider_timeout_secs))
+        .with_pricing(TokenPricing::free_offline());
+    if let Some(key) = config.provider_api_key() {
+        openai_cfg = openai_cfg
+            .with_api_key(key)
+            .with_api_key_env("SLATE_PROVIDER_API_KEY");
+    }
+    let llm = OpenAiCompatibleLlm::new(openai_cfg).map_err(|e| {
+        WiringError::Message(format!("OpenAI-compatible endpoint config error: {e}"))
+    })?;
+    Ok(Arc::new(llm))
+}
+
+/// Wire the multi-agent [`PapercraftStudio`] (Designer, Builder, Critic, and
+/// Scene Director sub-agents) against the configured OpenAI-compatible
+/// endpoint, honoring any per-subagent model overrides in `config`.
+#[allow(clippy::result_large_err)]
+pub fn wire_papercraft_studio(config: &Config) -> Result<PapercraftStudio, WiringError> {
+    let builder_llm = wire_openai_llm(config, None)?;
+    let designer_llm = match config.designer_model.as_deref() {
+        Some(m) => wire_openai_llm(config, Some(m))?,
+        None => builder_llm.clone(),
+    };
+    let critic_llm = match config.critic_model.as_deref() {
+        Some(m) => wire_openai_llm(config, Some(m))?,
+        None => builder_llm.clone(),
+    };
+    let scene_llm = match config.scene_model.as_deref() {
+        Some(m) => wire_openai_llm(config, Some(m))?,
+        None => builder_llm.clone(),
+    };
+    let character_designer_llm = match config.character_model.as_deref() {
+        Some(m) => wire_openai_llm(config, Some(m))?,
+        None => builder_llm.clone(),
+    };
+    let facial_acting_llm = match config.facial_model.as_deref() {
+        Some(m) => wire_openai_llm(config, Some(m))?,
+        None => builder_llm.clone(),
+    };
+    let choreography_llm = match config.choreography_model.as_deref() {
+        Some(m) => wire_openai_llm(config, Some(m))?,
+        None => builder_llm.clone(),
+    };
+    Ok(PapercraftStudio {
+        designer_llm,
+        builder_llm,
+        critic_llm,
+        scene_llm,
+        character_designer_llm,
+        facial_acting_llm,
+        choreography_llm,
+    })
+}
+
+/// Wire the native Rust Papercraft 3D renderer (replaces Blender).
+pub fn wire_papercraft_renderer() -> PapercraftRenderer {
+    PapercraftRenderer::new()
 }

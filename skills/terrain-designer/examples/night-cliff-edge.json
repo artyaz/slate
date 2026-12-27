@@ -1,0 +1,98 @@
+{
+  "format": "slate-terrain-v1",
+  "id": "windswept-night-cliff",
+  "title": "Windswept Moonlit Sea Cliff",
+  "seed": 42,
+  "size_x": 40.0,
+  "size_z": 48.0,
+  "resolution_x": 96,
+  "resolution_z": 112,
+  "base_height": 0.0,
+  "noise_layers": [
+    {
+      "kind": "fbm",
+      "frequency": 0.09,
+      "amplitude": 0.85,
+      "octaves": 4,
+      "lacunarity": 2.05,
+      "gain": 0.48,
+      "domain_warp": 0.35
+    },
+    {
+      "kind": "ridged",
+      "frequency": 0.22,
+      "amplitude": 0.42,
+      "octaves": 3,
+      "lacunarity": 2.2,
+      "gain": 0.5,
+      "domain_warp": 0.0
+    }
+  ],
+  "terrace_steps": 0,
+  "features": [
+    {
+      "kind": "slope",
+      "direction_xz": [0.0, 1.0],
+      "grade": 0.06,
+      "origin_xz": [0.0, -8.0]
+    },
+    {
+      "kind": "path",
+      "points": [[0.0, -14.0], [-0.8, -8.0], [0.4, -2.5], [0.0, 3.2]],
+      "width": 2.2,
+      "blend_width": 2.8,
+      "flatten": 0.82,
+      "depth": -0.08
+    },
+    {
+      "kind": "cliff_edge",
+      "axis": "z",
+      "direction": 1,
+      "edge_coord": 4.2,
+      "drop_depth": 18.0,
+      "steepness": 2.4,
+      "edge_noise_amp": 1.35,
+      "edge_noise_freq": 0.24,
+      "lip_lift": 0.35
+    },
+    {
+      "kind": "crag",
+      "center": [-4.8, 1.8],
+      "radius": 2.6,
+      "height": 2.4,
+      "roughness": 0.55
+    }
+  ],
+  "biome": {
+    "flat_color": "#243028",
+    "path_color": "#5c5244",
+    "slope_color": "#414954",
+    "cliff_color": "#252c36",
+    "low_color": "#121b2b",
+    "high_color": "#6a7684",
+    "slope_threshold": 0.45,
+    "low_elevation": -4.0,
+    "high_elevation": 3.5
+  },
+  "scatter": {
+    "rock_count": 36,
+    "tuft_count": 55,
+    "min_scale": 0.22,
+    "max_scale": 1.15,
+    "avoid_path": true,
+    "max_slope": 0.62,
+    "rock_color": "#4b5360",
+    "tuft_color": "#2c4031"
+  },
+  "atmosphere": {
+    "sky_top_hex": "#060b18",
+    "sky_horizon_hex": "#243a59",
+    "fog_hex": "#18273f",
+    "fog_density": 0.02,
+    "moon_direction": [-0.35, 0.52, 0.78],
+    "moon_color_hex": "#d0e2ff",
+    "moon_intensity": 1.65,
+    "rim_color_hex": "#86b8ff",
+    "star_density": 0.85
+  }
+}

@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slate Wardrobe Renderer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #f5efe6;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #2b2230;
+    overflow: hidden;
+  }
+  #stage { width: 100vw; height: 100vh; display: flex; flex-direction: column; padding: 18px 22px 16px; gap: 12px; }
+  #header {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+    border-bottom: 1.5px solid #e1d5c6; padding-bottom: 10px;
+  }
+  #titleWrap { display: flex; flex-direction: column; gap: 3px; }
+  #title { font-size: 23px; font-weight: 800; letter-spacing: -0.02em; color: #261d2c; }
+  #subtitle { font-size: 13px; color: #675b6d; font-weight: 500; }
+  #badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 44%; }
+  .badge {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
+    padding: 4px 9px; border-radius: 999px; background: #e8ded0; color: #44374b;
+    border: 1px solid #d5c7b4;
+  }
+  .badge.era { background: #30243a; color: #fff6e8; border-color: #30243a; }
+  .badge.anchor { background: #fff9f0; color: #a34636; border-color: #e4b5aa; }
+  #grid { flex: 1; display: grid; gap: 14px; min-height: 0; }
+  .panel {
+    position: relative; background: radial-gradient(circle at 50% 38%, #fffdf9 0%, #f3ece2 78%, #eadfd0 100%);
+    border: 1.5px solid #dfd3c2; border-radius: 16px; overflow: hidden;
+    display: flex; flex-direction: column;
+    box-shadow: 0 4px 16px rgba(48, 34, 56, 0.06);
+  }
+  .panel.blueprint {
+    background: radial-gradient(circle at 50% 38%, #f8fbff 0%, #eef2f7 80%, #e2e8f0 100%);
+    border-color: #c5d1e0;
+  }
+  .panel canvas { width: 100% !important; height: 100% !important; display: block; }
+  .pill {
+    position: absolute; top: 10px; left: 10px;
+    background: rgba(38, 29, 44, 0.86); color: #fff8ee;
+    font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    letter-spacing: 0.01em;
+  }
+  .panel.blueprint .pill { background: rgba(36, 86, 138, 0.90); }
+  .subpill {
+    position: absolute; bottom: 10px; left: 10px; right: 10px;
+    background: rgba(255, 252, 247, 0.86); color: #4b3f52;
+    font-size: 11px; font-weight: 600; padding: 5px 9px; border-radius: 9px;
+    border: 1px solid rgba(190, 175, 158, 0.55); text-align: center;
+  }
+  #errorBox {
+    position: fixed; inset: 20px; background: #fff0f0; color: #900; padding: 20px;
+    border: 2px solid #c00; border-radius: 12px; font-family: monospace; white-space: pre-wrap;
+    display: none; z-index: 999;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="header">
+    <div id="titleWrap">
+      <div id="title">Loading…</div>
+      <div id="subtitle"></div>
+    </div>
+    <div id="badges"></div>
+  </div>
+  <div id="grid"></div>
+</div>
+<pre id="errorBox"></pre>
+<script type="module">
+import * as T from '../studio/vendor/three.module.min.js';
+import { character } from '../studio/character.mjs';
+import { pose } from '../studio/motion.mjs';
+import { dispose } from '../studio/mesh.mjs';
+import { BODY_ARCHETYPES } from '../studio/wardrobe/bodies.mjs';
+import { compileGarmentSpec } from '../studio/wardrobe/garment_compiler.mjs';
+
+const params = new URLSearchParams(location.search);
+const mode = params.get('mode') || 'bodies';
+const itemUrl = params.get('item');
+const specUrl = params.get('spec');
+const bodiesParam = params.get('bodies');
+
+function showError(err) {
+  const box = document.getElementById('errorBox');
+  box.style.display = 'block';
+  box.textContent = String(err?.stack || err);
+  console.error(err);
+  window.__RENDER_DONE__ = 'error';
+}
+
+function makeStudioScene() {
+  const scene = new T.Scene();
+  const hemi = new T.HemisphereLight(0xfffaff, 0xffdac8, 1.62);
+  const key = new T.DirectionalLight(0xfff4e8, 2.0);
+  key.position.set(-2.8, 7.2, 4.8);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  Object.assign(key.shadow.camera, { left: -3.2, right: 3.2, bottom: -2, top: 5.5, near: 0.1, far: 18 });
+  key.shadow.bias = -0.0003;
+  key.shadow.normalBias = 0.018;
+  key.shadow.radius = 5;
+  const rim = new T.DirectionalLight(0xffeede, 2.05);
+  rim.position.set(1.6, 3.4, -4.4);
+  const fill = new T.DirectionalLight(0xf6f3ff, 0.62);
+  fill.position.set(4.0, 2.2, 3.8);
+  scene.add(hemi, key, rim, fill);
+
+  const floor = new T.Mesh(
+    new T.PlaneGeometry(16, 16),
+    new T.ShadowMaterial({ opacity: 0.22, color: 0x43263e })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -0.01;
+  floor.receiveShadow = true;
+  scene.add(floor);
+  return scene;
+}
+
+let sharedRenderer = null;
+function getSharedRenderer(w, h) {
+  if (!sharedRenderer) {
+    sharedRenderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    sharedRenderer.setPixelRatio(1.5);
+    sharedRenderer.shadowMap.enabled = true;
+    sharedRenderer.shadowMap.type = T.PCFShadowMap;
+    sharedRenderer.toneMapping = T.ACESFilmicToneMapping;
+    sharedRenderer.toneMappingExposure = 1.03;
+  }
+  sharedRenderer.setSize(w, h, false);
+  return sharedRenderer;
+}
+
+function renderPanel(container, cfg) {
+  const rect = container.getBoundingClientRect();
+  const w = Math.max(200, Math.round(rect.width));
+  const h = Math.max(240, Math.round(rect.height));
+
+  const renderer = getSharedRenderer(w, h);
+  const scene = makeStudioScene();
+  const camera = new T.PerspectiveCamera(25, w / h, 0.05, 60);
+
+  const archetype = BODY_ARCHETYPES[cfg.bodyId] || BODY_ARCHETYPES.studio_neutral;
+  const settings = { ...archetype.settings, ...(cfg.settingsPatch || {}) };
+
+  const rig = character(settings, undefined, {
+    anatomical: true,
+    undergarment: cfg.undergarment ?? 'minimal',
+    undergarmentColor: cfg.undergarmentColor ?? '#28252d',
+    wardrobe: cfg.wardrobe || null,
+  });
+  scene.add(rig.root);
+
+  const action = cfg.action || 'Idle';
+  const tSec = cfg.tSec ?? 0.0;
+  pose(rig, tSec, action, false, rig.p);
+  rig.root.updateMatrixWorld(true);
+
+  // Compute exact world bounding box for crisp, consistent framing across heights!
+  const box = new T.Box3().setFromObject(rig.root);
+  const size = new T.Vector3();
+  const center = new T.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  let aimY = center.y;
+  let spanY = size.y * 1.12;
+  if (cfg.focus === 'garment_top') {
+    aimY = rig.hipY + rig.trunk * 0.48;
+    spanY = Math.max(rig.trunk * 2.15, size.y * 0.62);
+  } else if (cfg.focus === 'garment_bottom') {
+    aimY = rig.hipY * 0.68;
+    spanY = Math.max(rig.hipY * 1.38, size.y * 0.65);
+  } else if (cfg.focus === 'garment_dress') {
+    aimY = rig.hipY + rig.trunk * 0.14;
+    spanY = size.y * 0.78;
+  }
+
+  const fovRad = (camera.fov * Math.PI) / 180;
+  const distV = spanY / (2 * Math.tan(fovRad / 2));
+  const distH = (size.x * 1.35) / (2 * Math.tan(fovRad / 2) * camera.aspect);
+  const dist = Math.max(distV, distH) * (cfg.zoom || 1.0);
+
+  const yawDeg = cfg.yawDeg ?? 20;
+  const pitchDeg = cfg.pitchDeg ?? 5;
+  const yaw = (yawDeg * Math.PI) / 180;
+  const pitch = (pitchDeg * Math.PI) / 180;
+
+  camera.position.set(
+    Math.sin(yaw) * Math.cos(pitch) * dist,
+    aimY + Math.sin(pitch) * dist,
+    Math.cos(yaw) * Math.cos(pitch) * dist
+  );
+  camera.lookAt(0, aimY, 0);
+  camera.updateProjectionMatrix();
+
+  renderer.clear();
+  renderer.render(scene, camera);
+
+  const dataUrl = renderer.domElement.toDataURL('image/png');
+  const img = new Image();
+  img.src = dataUrl;
+  img.style.width = '100%';
+  img.style.height = '100%';
+  img.style.objectFit = 'contain';
+  container.replaceChildren(img);
+
+  dispose(rig.root);
+}
+
+function addCard(grid, { pill, subpill, blueprint = false }) {
+  const el = document.createElement('div');
+  el.className = 'panel' + (blueprint ? ' blueprint' : '');
+  const canvasHost = document.createElement('div');
+  canvasHost.style.cssText = 'position:absolute;inset:0;';
+  el.appendChild(canvasHost);
+  if (pill) {
+    const p = document.createElement('div');
+    p.className = 'pill';
+    p.textContent = pill;
+    el.appendChild(p);
+  }
+  if (subpill) {
+    const s = document.createElement('div');
+    s.className = 'subpill';
+    s.textContent = subpill;
+    el.appendChild(s);
+  }
+  grid.appendChild(el);
+  return canvasHost;
+}
+
+async function main() {
+  try {
+    const titleEl = document.getElementById('title');
+    const subEl = document.getElementById('subtitle');
+    const badgesEl = document.getElementById('badges');
+    const gridEl = document.getElementById('grid');
+
+    if (mode === 'bodies') {
+      titleEl.textContent = 'Sculpted Cartoon Base Body Archetypes (Anatomical Surface Foundation)';
+      subEl.textContent = '6 contrasting proportions sharing one unified parametric torso, bust, waist, hip, belly, arm & leg fitting model';
+      gridEl.style.gridTemplateColumns = 'repeat(6, 1fr)';
+      const ids = ['petite_slim', 'curvy_hourglass', 'broad_athletic', 'plus_soft', 'tall_lanky', 'studio_neutral'];
+      for (const id of ids) {
+        const a = BODY_ARCHETYPES[id];
+        const host = addCard(gridEl, { pill: a.label, subpill: 'Front 3/4 · Base Body' });
+        renderPanel(host, { bodyId: id, yawDeg: 22, pitchDeg: 4, undergarment: 'minimal' });
+      }
+      window.__RENDER_DONE__ = 'ok';
+      return;
+    }
+
+    let item;
+    if (specUrl) {
+      const resp = await fetch(specUrl);
+      if (!resp.ok) throw new Error(`Failed to fetch garment spec ${specUrl}: HTTP ${resp.status}`);
+      const rawSpec = await resp.json();
+      item = compileGarmentSpec(rawSpec);
+    } else if (itemUrl) {
+      const mod = await import(itemUrl);
+      item = mod.default || mod.item;
+    } else {
+      throw new Error('Missing ?item=<url> or ?spec=<url> query parameter');
+    }
+    if (!item) throw new Error('Garment module/spec produced no valid item object');
+
+    titleEl.textContent = item.title || item.id;
+    subEl.textContent = [
+      item.materialSummary || Object.values(item.zones || {}).map(z => z.label).join(' · '),
+      item.fitProfile?.summary || (item.fitProfile?.mode ? `Fit: ${item.fitProfile.mode}` : ''),
+    ].filter(Boolean).join('  —  ');
+
+    if (item.subcultureEra) {
+      const b = document.createElement('span');
+      b.className = 'badge era';
+      b.textContent = item.subcultureEra;
+      badgesEl.appendChild(b);
+    }
+    const anchorLabels = Object.values(item.anchors || {}).slice(0, 4).map(a => a.label || a.type);
+    for (const al of anchorLabels) {
+      const b = document.createElement('span');
+      b.className = 'badge anchor';
+      b.textContent = al;
+      badgesEl.appendChild(b);
+    }
+
+    const bodyList = bodiesParam
+      ? bodiesParam.split(',').map(s => s.trim()).filter(Boolean)
+      : (item.showcaseBodies || ['petite_slim', 'curvy_hourglass', 'broad_athletic']);
+
+    const companionRise = item.companionRise || 'mid';
+    const companionTopVBottom = item.companionTopVBottom ?? 0.34;
+    const under = item.undergarment ?? 'briefs';
+    const underCol = item.undergarmentColor ?? '#242129';
+
+    if (mode === 'qa') {
+      gridEl.style.gridTemplateColumns = 'repeat(3, 1fr)';
+      gridEl.style.gridTemplateRows = 'repeat(2, 1fr)';
+      const focus = item.slot === 'bottom' ? 'garment_bottom' : (item.slot === 'dress' ? 'garment_dress' : 'garment_top');
+      const panels = [
+        { pill: '1. Base Cloth + Anchor Blueprint', subpill: 'Unpainted shape & print/stripe zones', bodyId: 'studio_neutral', renderMode: 'blueprint', yawDeg: 18, blueprint: true },
+        { pill: `2. ${BODY_ARCHETYPES[bodyList[0]]?.label || bodyList[0]} (Front)`, subpill: 'Painted · Front view', bodyId: bodyList[0], renderMode: 'painted', yawDeg: 8 },
+        { pill: `3. ${BODY_ARCHETYPES[bodyList[1]]?.label || bodyList[1]} (3/4 Detail)`, subpill: 'Painted · Close 3/4 view', bodyId: bodyList[1], renderMode: 'painted', yawDeg: 28, focus, zoom: 1.06 },
+        { pill: `4. ${BODY_ARCHETYPES[bodyList[2] || 'plus_soft']?.label || 'Plus-Size'} (Front 3/4)`, subpill: 'Painted · Contrasting build', bodyId: bodyList[2] || 'plus_soft', renderMode: 'painted', yawDeg: -22 },
+        { pill: '5. Back 3/4 Inspection', subpill: 'Back neckline, seams, hem & straps', bodyId: bodyList[1], renderMode: 'painted', yawDeg: 152 },
+        { pill: '6. Walk Animation Check', subpill: 'Zero clipping during limb motion', bodyId: bodyList[0], renderMode: 'painted', yawDeg: 32, action: 'Walk', tSec: 0.20 },
+      ];
+      for (const p of panels) {
+        const host = addCard(gridEl, p);
+        const wideArmBoost = (item.slot === 'bottom' && (p.bodyId === 'curvy_hourglass' || p.bodyId === 'plus_soft'))
+          ? { armAngle: Math.min(80, (BODY_ARCHETYPES[p.bodyId]?.settings?.armAngle ?? 22) + 12) }
+          : null;
+        renderPanel(host, {
+          bodyId: p.bodyId,
+          settingsPatch: wideArmBoost,
+          yawDeg: p.yawDeg,
+          pitchDeg: 5,
+          focus: p.focus,
+          zoom: p.zoom || 1.0,
+          action: p.action || 'Idle',
+          tSec: p.tSec || 0,
+          undergarment: under,
+          undergarmentColor: underCol,
+          wardrobe: {
+            items: [item],
+            renderMode: p.renderMode,
+            companionBasics: true,
+            companionRise,
+            companionTopVBottom,
+          },
+        });
+      }
+      window.__RENDER_DONE__ = 'ok';
+      return;
+    }
+
+    // Default: 'showcase' — 4-panel clean editorial presentation card!
+    gridEl.style.gridTemplateColumns = 'repeat(4, 1fr)';
+    const b0 = bodyList[0] || 'petite_slim';
+    const b1 = bodyList[1] || 'curvy_hourglass';
+    const b2 = bodyList[2] || 'plus_soft';
+    const panels = [
+      {
+        pill: 'Base Cloth + Zone Blueprint',
+        subpill: 'Unpainted silhouette & customizable print / stripe slots',
+        bodyId: 'studio_neutral',
+        renderMode: 'blueprint',
+        yawDeg: 18,
+        blueprint: true,
+      },
+      {
+        pill: BODY_ARCHETYPES[b0]?.label || b0,
+        subpill: 'Painted · Front 3/4',
+        bodyId: b0,
+        renderMode: 'painted',
+        yawDeg: 20,
+      },
+      {
+        pill: BODY_ARCHETYPES[b1]?.label || b1,
+        subpill: 'Painted · Opposite 3/4',
+        bodyId: b1,
+        renderMode: 'painted',
+        yawDeg: -22,
+      },
+      {
+        pill: `${BODY_ARCHETYPES[b2]?.label || b2} · Back 3/4`,
+        subpill: 'Painted · 360° Fit & Tailoring',
+        bodyId: b2,
+        renderMode: 'painted',
+        yawDeg: item.showcaseBackYaw ?? 150,
+      },
+    ];
+    for (const p of panels) {
+      const host = addCard(gridEl, p);
+      const wideArmBoost = (item.slot === 'bottom' && (p.bodyId === 'curvy_hourglass' || p.bodyId === 'plus_soft'))
+        ? { armAngle: Math.min(80, (BODY_ARCHETYPES[p.bodyId]?.settings?.armAngle ?? 22) + 12) }
+        : null;
+      renderPanel(host, {
+        bodyId: p.bodyId,
+        settingsPatch: wideArmBoost,
+        yawDeg: p.yawDeg,
+        pitchDeg: 5,
+        undergarment: under,
+        undergarmentColor: underCol,
+        wardrobe: {
+          items: [item],
+          renderMode: p.renderMode,
+          companionBasics: true,
+          companionRise,
+          companionTopVBottom,
+        },
+      });
+    }
+    window.__RENDER_DONE__ = 'ok';
+  } catch (err) {
+    showError(err);
+  }
+}
+
+main();
+</script>
+</body>
+</html>

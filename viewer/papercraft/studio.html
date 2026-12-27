@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Character Studio · Papercraft</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="studio/style.css">
+<script type="importmap">{"imports":{"three":"./studio/vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<header>
+ <a href="./" class="brand" title="Papercraft model viewer">
+  <svg class="logo" viewBox="0 0 42 39"><path fill="#9475fd" d="M1 4 22 12 18 30Z"/><path fill="#532cc0" d="M1 4 18 30 5 23Z"/><path fill="#794bea" d="M22 12 41 2 34 25 18 30Z"/><path fill="#b9a5ff" d="M41 2 28 31 18 30Z"/><path fill="#5737b8" d="M18 30 28 31 23 37Z"/></svg>
+  <span>Papercraft</span>
+ </a>
+ <span class="crumb">Character Studio</span>
+ <div class="grow"></div>
+ <a href="./" class="back"><i data-icon="box"></i> Model viewer</a>
+ <div class="history"><button id="undo" data-icon="undo" aria-label="Undo" title="Undo" disabled></button><button id="redo" data-icon="redo" aria-label="Redo" title="Redo" disabled></button></div>
+ <button id="load" title="Open character settings" aria-label="Open character settings" data-icon="folder"></button>
+ <input id="file" type="file" accept=".json,application/json" hidden>
+ <div class="menuWrap">
+ <button class="primary" id="export" popovertarget="saveMenu"><i data-icon="download"></i>Export<i data-icon="down"></i></button>
+ <div id="saveMenu" popover>
+  <button id="settings"><i data-icon="sliders"></i>Character settings <small>JSON</small></button>
+  <button id="glb"><i data-icon="box"></i>Animated model <small>GLB</small></button>
+  <button id="png"><i data-icon="camera"></i>Transparent image <small>PNG</small></button>
+ </div>
+ </div>
+</header>
+<main>
+ <section id="stage" aria-label="3D preview">
+  <div id="viewport"></div>
+  <div id="status" role="status">Preparing the studio…</div>
+  <div id="titleBar">
+   <div id="nameBox"><input id="name" value="Milo" maxlength="24" aria-label="Character name" spellcheck="false"><button data-icon="edit" aria-label="Rename character" id="rename"></button></div>
+   <button id="random"><i data-icon="dice"></i>Randomize</button>
+  </div>
+  <div class="cameraTools card">
+   <button data-icon="plus" id="plus" title="Zoom in" aria-label="Zoom in"></button>
+   <button data-icon="minus" id="minus" title="Zoom out" aria-label="Zoom out"></button>
+   <hr>
+   <button data-icon="focus" id="focus" title="Focus on face" aria-label="Focus on face"></button>
+   <button data-icon="resetView" id="home" title="Reset view" aria-label="Reset view"></button>
+  </div>
+  <div id="playback" class="card">
+   <button id="play" aria-label="Pause"></button>
+   <div class="selectWrap"><select id="animation" aria-label="Animation"></select><i data-icon="down"></i></div>
+   <div class="divider"></div>
+   <label id="tempo"><input type="range" min="0" max="100" step="1" aria-label="Speed" id="speed"><output id="rate"></output></label>
+   <div class="divider"></div>
+   <label id="improv"><input type="checkbox" checked id="live"><span>Improvise</span></label>
+  </div>
+ </section>
+ <aside class="card">
+  <div id="panelHead"><h1>Customize</h1><button id="reset" aria-label="Reset" title="Restore initial character"><i data-icon="reset"></i> Reset</button></div>
+  <nav aria-label="Character controls"></nav>
+  <div id="fields"></div>
+  <button id="shuffle"><i data-icon="shuffle"></i><span>Shuffle body</span></button>
+ </aside>
+</main>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="studio/app.mjs"></script>
+</body></html>

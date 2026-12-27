@@ -1,0 +1,25 @@
+const paths={
+ box:'M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10',
+ undo:'M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2',
+ redo:'M15 5l6 6-6 6m6-6H10a6 6 0 0 0-6 6v2',
+ plus:'M4 12h16M12 4v16',minus:'M4 12h16',down:'m6 9 6 6 6-6',
+ folder:'M4 20a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 9H4',
+ download:'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
+ camera:'M3 7h4l2-3h6l2 3h4v13H3ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+ sliders:'M3 7h5m5 0h8M3 17h9m5 0h4M8 5h5v4H8ZM12 15h5v4h-5Z',
+ edit:'m4 15 12-12a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 2L9 19l-6 2 1-6ZM14 5l5 5',
+ dice:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM7 7h.5M16.5 7h.5M12 12h.5M7 17h.5M16.5 17h.5',
+ focus:'M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M8 10v1m8-1v1m-7 4q3 3 6 0',
+ resetView:'m3 11 9-8 9 8m-16-2v11h5v-6h4v6h5V9',
+ reset:'M3 5v6h6M3 11a9 9 0 1 1 2 7',
+ shuffle:'M3 6h2c6 0 8 12 13 12h3l-3-3m3 3-3 3M3 18h2q3 0 5-4m4-5q2-3 4-3h3l-3-3m3 3-3 3',
+ pause:'M5 4h5v16H5ZM14 4h5v16h-5Z',play:'M6 3l15 9-15 9Z',
+ Body:'M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM3 9q9 3 18 0m-12 1 1 5-3 7m8-12-1 5 3 7M10 15h4',
+ Acting:'M3 4Q12 8 21 4V12Q20 19 12 22Q4 19 3 12Z M6 11Q8 9 10 11 M14 11Q16 9 18 11 M8 15Q12 19 16 15',
+ Face:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM9 10v1m6-1v1m-6 4q3 3 6 0',
+ Hair:'M5 14C0 10 5 3 9 4q6-5 10 1c3 2 3 7 0 9m-14-2q5 0 7-5 2 4 7 5m-14 0q1 10 7 10t7-10',
+ Outfit:'m9 3-7 4 3 6 2-1v9h10v-9l2 1 3-6-7-4a3 3 0 0 1-6 0Z',
+ Shoes:'M3 8q3 1 6-3l6 7 5 1q2 .5 2 3v3H2v-8ZM2 16h20M12 9l-2 2m4 0-2 2',
+ Motion:'M17 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM5 11l3-4 5 1 4 4 4-1M13 8l-3 6 5 2-2 6M10 14l-3 4H2'
+};
+export const icon=id=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[id]+'"/></svg>';

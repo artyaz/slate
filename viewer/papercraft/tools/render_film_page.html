@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slate Film Shot Renderer</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/papercraft/studio/vendor/three.module.min.js",
+    "three/OrbitControls": "/papercraft/studio/vendor/OrbitControls.js",
+    "three/GLTFLoader": "/papercraft/studio/vendor/GLTFLoader.js",
+    "three/GLTFExporter": "/papercraft/studio/vendor/GLTFExporter.js"
+  }
+}
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0a0f1c;
+    color: #eaf0ff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  body.single #chrome { display: none; }
+  body.single #singleWrap { display: block; width: 100vw; height: 100vh; }
+  #singleWrap { display: none; }
+  #chrome {
+    width: 100vw; height: 100vh; display: flex; flex-direction: column;
+    padding: 16px 20px 18px; gap: 12px;
+    background: linear-gradient(180deg, #0b1120 0%, #070b15 100%);
+  }
+  #header {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+    border-bottom: 1px solid rgba(138, 172, 238, 0.22); padding-bottom: 10px;
+  }
+  #title { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: #f2f6ff; }
+  #subtitle { font-size: 12.5px; color: #9ab0d9; margin-top: 2px; }
+  #badges { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .badge {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(110, 160, 255, 0.16); color: #cde0ff;
+    border: 1px solid rgba(110, 160, 255, 0.34);
+  }
+  #grid {
+    flex: 1; display: grid; gap: 12px; min-height: 0;
+  }
+  .cell {
+    position: relative; border-radius: 12px; overflow: hidden;
+    border: 1px solid rgba(145, 178, 240, 0.24);
+    background: #070b14;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  .cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pill {
+    position: absolute; top: 8px; left: 8px;
+    background: rgba(8, 13, 24, 0.84); color: #eef4ff;
+    font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 999px;
+    border: 1px solid rgba(145, 178, 240, 0.28);
+  }
+  .note {
+    position: absolute; bottom: 8px; left: 8px; right: 8px;
+    background: rgba(8, 13, 24, 0.78); color: #c9d9f6;
+    font-size: 11px; font-weight: 500; padding: 4px 9px; border-radius: 8px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #offscreen {
+    position: fixed; left: -9999px; top: -9999px;
+    width: 960px; height: 540px; pointer-events: none;
+  }
+  #errorBox {
+    position: fixed; inset: 20px; background: #260d14; color: #ffb4c2; padding: 20px;
+    border: 2px solid #f0526c; border-radius: 12px; font-family: monospace; white-space: pre-wrap;
+    display: none; z-index: 999;
+  }
+</style>
+</head>
+<body>
+<div id="singleWrap"></div>
+<div id="chrome">
+  <div id="header">
+    <div>
+      <div id="title">Loading Film Shot…</div>
+      <div id="subtitle"></div>
+    </div>
+    <div id="badges"></div>
+  </div>
+  <div id="grid"></div>
+</div>
+<div id="offscreen"></div>
+<pre id="errorBox"></pre>
+
+<script type="module">
+import { FilmStage } from '/studio-app/stage3d.mjs';
+import { NIGHT_CLIFF_TERRAIN, evaluateTerrainHeight } from '/studio-app/terrain.mjs';
+import { defaults as defaultCharSettings } from '/papercraft/studio/design.mjs';
+
+const params = new URLSearchParams(location.search);
+const mode = params.get('mode') || 'sheet';
+const shotIdParam = params.get('shot') || '';
+const frameParam = params.get('frame');
+const framesParam = params.get('frames');
+const demoNightCliff = params.get('demo') === 'night-cliff';
+const panelW = Number(params.get('pw')) || 640;
+const panelH = Number(params.get('ph')) || 360;
+
+function showError(err) {
+  const box = document.getElementById('errorBox');
+  box.style.display = 'block';
+  box.textContent = String(err?.stack || err);
+  console.error(err);
+  window.__RENDER_DONE__ = 'error';
+}
+
+function buildNightCliffDemoProject() {
+  const terrain = NIGHT_CLIFF_TERRAIN;
+  const h = (x, z) => evaluateTerrainHeight(terrain, x, z);
+
+  // Dark nocturnal jacket + crisp moonlit contrast runner
+  const runnerSettings = {
+    ...defaultCharSettings,
+    height: 54,
+    head: 52,
+    build: 44,
+    legs: 56,
+    skin: '#e79b6a',
+    hair: '#1f1924',
+    length: 44,
+    volume: 62,
+    rough: 72,
+    shirt: '#2a3d5f',
+    shirt2: '#1b263d',
+    gradient: 65,
+    hood: 68,
+    zip: 55,
+    text: '',
+    emblem: 0,
+    pants: '#222836',
+    shoe: '#d8d4cb',
+    accent: '#c24d3b',
+    sole: '#f5ebd8',
+    smile: 15,
+    browTilt: 38,
+    energy: 86,
+    swing: 82,
+    bounce: 68,
+  };
+
+  const shot = {
+    id: 'shot-night-cliff-qa',
+    title: 'Windswept Night Cliff — Sprint, Look-Back, Edge Halt & Abyss Peer',
+    duration_frames: 168,
+    background_hex: '#080e1d',
+    notes: 'Nocturnal cliffside chase QA showcasing procedural terrain, Run sprint cycle, look-back while running, cliff-edge stop, look-down, and look-back.',
+    cast_character_ids: ['char-runner'],
+    prop_placements: [],
+    choreography: {
+      shot_id: 'shot-night-cliff-qa',
+      fps: 24,
+      frame_start: 0,
+      frame_end: 168,
+      staging_summary: 'Runner sprints along the moonlit cliff trail toward +Z, glances over shoulder while running, skids to a halt at the jagged cliff lip (z=3.0), peers down into the sheer abyss, then whips head back toward the dark trail.',
+      actors: [
+        {
+          actor_id: 'char-runner',
+          role_note: 'Fleeing runner',
+          waypoints: [
+            {
+              frame: 0,
+              position: [-0.45, 0.0, -9.8],
+              facing_deg: 6,
+              action: 'Run',
+              energy: 1.05,
+              speed: 1.15,
+              pose_offsets: { torso_lean_deg: 8 },
+              note: 'Full sprint along moonlit trail',
+            },
+            {
+              frame: 44,
+              position: [0.18, 0.0, -3.4],
+              facing_deg: -4,
+              action: 'Run',
+              energy: 1.12,
+              speed: 1.2,
+              pose_offsets: { torso_lean_deg: 6, torso_twist_deg: 32, head_yaw_deg: 54, head_tilt_deg: -6 },
+              note: 'Looks back over shoulder while running!',
+            },
+            {
+              frame: 84,
+              position: [0.05, 0.0, 1.8],
+              facing_deg: 2,
+              action: 'Run',
+              energy: 0.95,
+              speed: 1.05,
+              pose_offsets: { torso_lean_deg: 10 },
+              note: 'Rushes up to cliff lip',
+            },
+            {
+              frame: 104,
+              position: [0.0, 0.0, 2.45],
+              facing_deg: 4,
+              action: 'Gasp',
+              energy: 0.72,
+              speed: 0.9,
+              pose_offsets: { torso_lean_deg: -6, left_arm_raise: 0.42, right_arm_raise: 0.48, left_elbow_bend: 0.55, right_elbow_bend: 0.55, crouch: 0.14 },
+              note: 'Skids to abrupt stop at cliff edge — nowhere left to run',
+            },
+            {
+              frame: 134,
+              position: [0.0, 0.0, 2.55],
+              facing_deg: 4,
+              action: 'Idle',
+              energy: 0.45,
+              speed: 0.85,
+              pose_offsets: { torso_lean_deg: 24, head_pitch_deg: 42, left_arm_raise: 0.18, right_arm_raise: 0.22, crouch: 0.12 },
+              note: 'Leans carefully to peer down into the sheer drop',
+            },
+            {
+              frame: 168,
+              position: [-0.05, 0.0, 2.4],
+              facing_deg: 145,
+              action: 'Gasp',
+              energy: 0.65,
+              speed: 0.9,
+              pose_offsets: { torso_lean_deg: 4, torso_twist_deg: 18, head_yaw_deg: 22, head_pitch_deg: -4, left_arm_raise: 0.35, right_arm_raise: 0.28, left_elbow_bend: 0.65, right_elbow_bend: 0.55 },
+              note: 'Spins back to face whatever is chasing up the trail',
+            },
+          ],
+        },
+      ],
+      prop_interactions: [],
+      prop_tracks: [],
+      camera_cues: [
+        {
+          frame: 0,
+          position: [7.8, h(0, -9.8) + 2.8, -3.5],
+          target: [-0.3, h(0, -9.8) + 2.0, -9.4],
+          lens_mm: 28,
+          shot_size: 'wide_tracking',
+          note: 'Side-front tracking wide revealing moonlit trail & night sky',
+        },
+        {
+          frame: 44,
+          position: [5.2, h(0.18, -3.4) + 2.5, 2.4],
+          target: [0.15, h(0.18, -3.4) + 2.25, -3.4],
+          lens_mm: 32,
+          shot_size: 'medium_tracking',
+          note: 'Tracks closely as runner glances back over shoulder',
+        },
+        {
+          frame: 84,
+          position: [6.8, h(0.05, 1.8) + 3.2, -6.2],
+          target: [0.0, h(0.05, 1.8) + 1.8, 4.5],
+          lens_mm: 24,
+          shot_size: 'wide_cliff_reveal',
+          note: 'Wide behind-shoulder angle revealing moonlit cliff drop ahead',
+        },
+        {
+          frame: 104,
+          position: [9.8, h(0, 2.45) + 3.2, 5.4],
+          target: [-0.3, h(0, 2.45) + 1.4, 2.8],
+          lens_mm: 26,
+          shot_size: 'dramatic_cliff_profile',
+          note: 'Moonlit cliff-edge profile showing sheer drop beyond sneakers',
+        },
+        {
+          frame: 134,
+          position: [4.2, h(0, 2.55) + 7.2, -1.6],
+          target: [0.0, h(0, 2.55) - 1.2, 5.2],
+          lens_mm: 24,
+          shot_size: 'high_angle_lookdown',
+          note: 'High angle peering past runner down sheer rocky abyss',
+        },
+        {
+          frame: 168,
+          position: [4.8, h(0, 2.4) + 2.6, 8.8],
+          target: [-0.1, h(0, 2.4) + 2.1, 2.0],
+          lens_mm: 30,
+          shot_size: 'reverse_over_abyss',
+          note: 'From out over the abyss looking back as runner faces pursuer',
+        },
+      ],
+    },
+    facial_tracks: [
+      {
+        character_id: 'char-runner',
+        shot_id: 'shot-night-cliff-qa',
+        fps: 24,
+        duration_frames: 168,
+        acting_arc: 'Urgent fear while running -> sharp dread glancing back -> shock at cliff edge -> vertigo looking down -> trapped terror looking back.',
+        beats: [
+          {
+            frame: 0,
+            label: 'urgent_sprint',
+            emotion: 'fleeing',
+            expression: { browDownLeft: 0.45, browDownRight: 0.45, eyeWideLeft: 0.35, eyeWideRight: 0.35, jawOpen: 0.32, mouthStretchLeft: 0.25, mouthStretchRight: 0.25 },
+            head_stretch: 0.01,
+            easing: 'ease_in_out',
+          },
+          {
+            frame: 44,
+            label: 'fearful_lookback',
+            emotion: 'fear',
+            expression: { browInnerUp: 0.72, eyeWideLeft: 0.68, eyeWideRight: 0.68, eyeLookOutLeft: 0.65, eyeLookInRight: 0.65, jawOpen: 0.44, mouthFrownLeft: 0.35, mouthFrownRight: 0.35 },
+            head_stretch: 0.03,
+            easing: 'ease_in_out',
+          },
+          {
+            frame: 104,
+            label: 'cliff_shock',
+            emotion: 'shock',
+            expression: { browInnerUp: 0.92, browOuterUpLeft: 0.75, browOuterUpRight: 0.75, eyeWideLeft: 0.92, eyeWideRight: 0.92, jawOpen: 0.74, mouthFunnel: 0.42 },
+            head_stretch: 0.07,
+            easing: 'snap',
+          },
+          {
+            frame: 134,
+            label: 'vertigo_lookdown',
+            emotion: 'dread',
+            expression: { browInnerUp: 0.85, eyeWideLeft: 0.82, eyeWideRight: 0.82, eyeLookDownLeft: 0.85, eyeLookDownRight: 0.85, jawOpen: 0.38, mouthFrownLeft: 0.55, mouthFrownRight: 0.55 },
+            head_stretch: -0.02,
+            easing: 'ease_in_out',
+          },
+          {
+            frame: 168,
+            label: 'trapped_terror',
+            emotion: 'trapped',
+            expression: { browInnerUp: 0.95, browDownLeft: 0.3, browDownRight: 0.3, eyeWideLeft: 0.95, eyeWideRight: 0.95, jawOpen: 0.52, mouthStretchLeft: 0.55, mouthStretchRight: 0.55 },
+            head_stretch: 0.04,
+            easing: 'ease_in_out',
+          },
+        ],
+      },
+    ],
+    dialogue_cues: [],
+  };
+
+  return {
+    project: {
+      id: 'proj-night-cliff-qa',
+      title: 'Midnight Cliff Chase QA',
+      fps: 24,
+      characters: [
+        {
+          id: 'char-runner',
+          role: 'Lead',
+          spec: { format: 'papercraft-character-v1', name: 'Kael', settings: runnerSettings },
+        },
+      ],
+      objects: [],
+      movies: [
+        {
+          id: 'movie-qa',
+          title: 'Night Cliff Chase',
+          fps: 24,
+          acts: [
+            {
+              id: 'act-1',
+              title: 'Act I',
+              scenes: [
+                {
+                  id: 'scene-cliff',
+                  title: 'Windswept Moonlit Cliff',
+                  lighting_mood: 'Moonlit midnight indigo sea cliff with cool rim light and fog',
+                  terrain,
+                  shots: [shot],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    scene: {
+      id: 'scene-cliff',
+      title: 'Windswept Moonlit Cliff',
+      lighting_mood: 'Moonlit midnight indigo sea cliff with cool rim light and fog',
+      terrain,
+      shots: [shot],
+    },
+    shot,
+    fps: 24,
+  };
+}
+
+function findShotEntry(project, wantedShotId) {
+  for (const movie of project.movies || []) {
+    for (const act of movie.acts || []) {
+      for (const scene of act.scenes || []) {
+        for (const shot of scene.shots || []) {
+          if (!wantedShotId || shot.id === wantedShotId) {
+            return { movie, act, scene, shot, fps: movie.fps || project.fps || 24 };
+          }
+        }
+      }
+    }
+  }
+  throw new Error(`Shot ${wantedShotId || '(first)'} not found in project`);
+}
+
+function noteForFrame(shot, frame) {
+  const wps = shot.choreography?.actors?.[0]?.waypoints || [];
+  let best = '';
+  for (const wp of wps) {
+    if (wp.frame <= frame && wp.note) best = wp.note;
+  }
+  const cues = shot.choreography?.camera_cues || [];
+  let camNote = '';
+  for (const c of cues) {
+    if (c.frame <= frame && c.shot_size) camNote = c.shot_size;
+  }
+  return [camNote, best].filter(Boolean).join(' · ');
+}
+
+async function run() {
+  let payload;
+  if (demoNightCliff) {
+    payload = buildNightCliffDemoProject();
+  } else {
+    const resp = await fetch('/__project.json');
+    if (!resp.ok) throw new Error(`Failed to fetch /__project.json: HTTP ${resp.status}`);
+    const project = await resp.json();
+    const entry = findShotEntry(project, shotIdParam);
+    payload = { project, scene: entry.scene, shot: entry.shot, fps: entry.fps };
+  }
+
+  const { project, scene, shot, fps } = payload;
+
+  if (mode === 'frame') {
+    document.body.classList.add('single');
+    const wrap = document.getElementById('singleWrap');
+    const stage = new FilmStage(wrap, false);
+    stage.offline = true;
+    stage.autoCamera = true;
+    await stage.loadShot(project, shot, fps, scene);
+    const f = frameParam !== null ? Number(frameParam) : 0;
+    stage.evaluateFrame(f);
+    window.__RENDER_DONE__ = 'ok';
+    return;
+  }
+
+  // Multi-frame storyboard contact sheet mode
+  const dur = Math.max(1, shot.duration_frames || 120);
+  let frames;
+  if (framesParam) {
+    frames = framesParam.split(',').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n));
+  } else if (demoNightCliff) {
+    frames = [10, 44, 84, 104, 134, 168];
+  } else {
+    frames = [0, 1, 2, 3, 4, 5].map((i) => Math.round((i / 5) * (dur - 1)));
+  }
+
+  document.getElementById('title').textContent = shot.title || shot.id;
+  document.getElementById('subtitle').textContent =
+    `${scene.title || 'Scene'} · ${fps}fps · ${dur} frames` +
+    (scene.terrain ? ` · Terrain: ${scene.terrain.title || scene.terrain.id} (${scene.terrain.size_x}x${scene.terrain.size_z}u)` : '');
+
+  const badges = document.getElementById('badges');
+  const addBadge = (txt) => {
+    const b = document.createElement('span');
+    b.className = 'badge';
+    b.textContent = txt;
+    badges.append(b);
+  };
+  if (scene.terrain) addBadge(`Terrain ${scene.terrain.resolution_x}×${scene.terrain.resolution_z}`);
+  if (scene.lighting_mood) addBadge(scene.lighting_mood.slice(0, 34));
+  addBadge(`${frames.length} Keyframes`);
+
+  const cols = frames.length <= 4 ? 2 : 3;
+  const rows = Math.ceil(frames.length / cols);
+  const grid = document.getElementById('grid');
+  grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+  grid.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
+
+  const off = document.getElementById('offscreen');
+  off.style.width = panelW + 'px';
+  off.style.height = panelH + 'px';
+  const stage = new FilmStage(off, false);
+  stage.offline = true;
+  stage.autoCamera = true;
+  await stage.loadShot(project, shot, fps, scene);
+
+  for (const f of frames) {
+    stage.evaluateFrame(f);
+    const dataUrl = stage.renderer.domElement.toDataURL('image/png');
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    const pill = document.createElement('div');
+    pill.className = 'pill';
+    pill.textContent = `f${f} · ${(f / fps).toFixed(2)}s`;
+    cell.append(img, pill);
+    const noteTxt = noteForFrame(shot, f);
+    if (noteTxt) {
+      const note = document.createElement('div');
+      note.className = 'note';
+      note.textContent = noteTxt;
+      cell.append(note);
+    }
+    grid.append(cell);
+  }
+
+  window.__RENDER_DONE__ = 'ok';
+}
+
+run().catch(showError);
+</script>
+</body>
+</html>

@@ -1,0 +1,723 @@
+{
+  "source_archive": "https://files.catbox.moe/91a8p8.zip",
+  "summary": {
+    "total_page_entries": 381,
+    "excluded_non_clothing_or_placeholder": 50,
+    "total_clothing_entries": 331,
+    "filtered_exact_episode_repeats": 14,
+    "filtered_near_identical_print_or_color_variants": 80,
+    "distinct_unique_clothing_pieces": 237,
+    "first_batch_selected": 10
+  },
+  "selected_10": [
+    {
+      "id": "bondage_harness_hoodie",
+      "title": "Sasha's Y2K Harness Zip Hoodie",
+      "slot": "top",
+      "archive_rel": "page_01/17_heartbreak-high-season-3-episode-8-sashas-bondage-hoodie.png",
+      "subculture_era": "Y2K Punk / Avant-Garde Streetwear",
+      "material": "Ribbed cotton jersey, contrast blue-grey webbing tape, silver zip & metal aglets"
+    },
+    {
+      "id": "sweetheart_denim_corset",
+      "title": "Sweetheart Boned Denim Corset",
+      "slot": "top",
+      "archive_rel": "page_06/05_heartbreak-high-season-3-episode-2-denim-corset.png",
+      "subculture_era": "Y2K / Modern Indie-Pop Denim Revival",
+      "material": "Washed mid-indigo twill denim, raised faded boning channels, contrast double topstitching"
+    },
+    {
+      "id": "leopard_mohair_cardigan",
+      "title": "Ant's Fuzzy Leopard Mohair Cardigan",
+      "slot": "top",
+      "archive_rel": "page_06/14_heartbreak-high-season-3-episode-1-ants-leopard-cardigan.png",
+      "subculture_era": "90s Grunge / Alt-Rock",
+      "material": "Brushed fuzzy golden-tan mohair knit with charcoal leopard rosettes & glossy dark buttons"
+    },
+    {
+      "id": "number13_hockey_sweater",
+      "title": "Darren's #13 Cable-Gusset Knit Hockey Sweater",
+      "slot": "top",
+      "archive_rel": "page_01/01_heartbreak-high-season-3-episode-8-darrens-13-jersey.png",
+      "subculture_era": "90s Retro Sports / Cozy Streetwear",
+      "material": "Chunky plum knit wool, cream cable-knit side panels, red/white chenille 13 numerals, woven jock-tag"
+    },
+    {
+      "id": "monarch_butterfly_dress",
+      "title": "Missy's One-Shoulder Monarch Butterfly Mini Dress",
+      "slot": "dress",
+      "archive_rel": "page_03/28_heartbreak-high-season-3-episode-5-missys-butterfly-top.png",
+      "subculture_era": "Early-2000s Y2K Club / Fairy-Pop",
+      "material": "Stretch satin/jersey with vivid monarch wing print, flutter tie shoulder, ruched hip drawstring bows"
+    },
+    {
+      "id": "diamond_crochet_shirt",
+      "title": "Darren's 70s Granny-Square Diamond Crochet Shirt",
+      "slot": "top",
+      "archive_rel": "page_09/13_heartbreak-high-season-2-episode-1-darrens-green-crochet-top.png",
+      "subculture_era": "70s Retro / Queer Indie Boho",
+      "material": "Hand-crocheted lime-green & cream openwork floral granny squares, dagger collar, jagged diamond hem & cuffs"
+    },
+    {
+      "id": "cropped_tweed_jacket",
+      "title": "Amerie's Emerald Boucl\u00e9 Tweed Cropped Jacket",
+      "slot": "top",
+      "archive_rel": "page_07/11_heartbreak-high-season-2-episode-8-ameries-cropped-tweed-top.png",
+      "subculture_era": "90s Clueless Prep / Parisian Mod",
+      "material": "Emerald & white nubby woven boucl\u00e9 tweed, oversized white satin wide lapel collar, 3 crystal flower buttons"
+    },
+    {
+      "id": "cargo_stripe_track_pants",
+      "title": "Missy's Olive Cargo 3-Stripe Wide Track Pants",
+      "slot": "bottom",
+      "archive_rel": "page_01/05_heartbreak-high-season-3-episode-8-missys-stripes-cargo-pants.png",
+      "subculture_era": "2000s Street-Utility Athleisure",
+      "material": "Matte olive-green technical nylon/twill, ruched elastic waistband, 3D bellows thigh cargo pockets, triple white stripes below pocket"
+    },
+    {
+      "id": "pink_pvc_heart_skirt",
+      "title": "Quinni's Translucent Hot-Pink Belted PVC Mini Skirt",
+      "slot": "bottom",
+      "archive_rel": "page_11/18_heartbreak-high-season-1-episode-4-quinnis-pink-pvc-skirt.jpg",
+      "subculture_era": "Late-90s / Harajuku Cyber-PVC",
+      "material": "Translucent clearcoat glossy hot-pink vinyl PVC, opaque pink bound seams, integrated snap-buckle belt over dark contrast boyshorts"
+    },
+    {
+      "id": "fairy_grunge_asymmetric_skirt",
+      "title": "Sasha's Patchwork Crinkle-Gauze Handkerchief Skirt",
+      "slot": "bottom",
+      "archive_rel": "page_05/08_heartbreak-high-season-3-episode-3-sashas-asymmetric-skirt.png",
+      "subculture_era": "90s/00s Fairy-Grunge / Deconstructed Goth",
+      "material": "Washed sage-grey crinkled cotton gauze & semi-sheer open-knit patchwork panels, diagonal raw seams, plunging pointed tips"
+    }
+  ],
+  "distinct_clothing": [
+    "page_01/01_heartbreak-high-season-3-episode-8-darrens-13-jersey.png",
+    "page_01/02_heartbreak-high-season-3-episode-8-basketball-jersey.png",
+    "page_01/03_heartbreak-high-season-3-episode-8-ameries-blue-ripcurl-lace-up-skirt.png",
+    "page_01/04_heartbreak-high-season-3-episode-8-missys-yellow-t-shirt.png",
+    "page_01/05_heartbreak-high-season-3-episode-8-missys-stripes-cargo-pants.png",
+    "page_01/06_heartbreak-high-season-3-episode-8-tazs-football-jersey.png",
+    "page_01/08_heartbreak-high-season-3-episode-8-heart-tee.png",
+    "page_01/11_heartbreak-high-season-3-episode-8-quinnis-frog-argyle-sweatshirt.png",
+    "page_01/12_heartbreak-high-season-3-episode-8-malakais-vert-jersey.png",
+    "page_01/13_heartbreak-high-season-3-episode-8-missys-navy-and-blue-trousers.png",
+    "page_01/14_heartbreak-high-season-3-episode-8-woodsys-saffron-shirt.png",
+    "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+    "page_01/17_heartbreak-high-season-3-episode-8-sashas-bondage-hoodie.png",
+    "page_01/19_heartbreak-high-season-3-episode-8-sashas-black-lace-top.png",
+    "page_01/20_heartbreak-high-season-3-episode-8-ants-leopard-print-vest.png",
+    "page_01/21_heartbreak-high-season-3-episode-8-malakais-patterned-shirt.png",
+    "page_01/22_heartbreak-high-season-3-episode-8-darrens-palm-tree-print-mini-dress.png",
+    "page_01/24_heartbreak-high-season-3-episode-8-cahs-stripe-knit-shirt.png",
+    "page_01/25_heartbreak-high-season-3-episode-8-sashas-reversible-mesh-tank.png",
+    "page_01/26_heartbreak-high-season-3-episode-8-darrens-board-shorts.png",
+    "page_01/27_heartbreak-high-season-3-episode-8-ameries-halter-neck-top.png",
+    "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+    "page_01/29_heartbreak-high-season-3-episode-8-quinnis-denim-mini-skirt.png",
+    "page_01/31_heartbreak-high-season-3-episode-7-darrens-sailor-top.png",
+    "page_02/03_heartbreak-high-season-3-episode-7-quinni-stamp-dress.png",
+    "page_02/04_heartbreak-high-season-3-episode-7-harpers-ruffled-shorts.png",
+    "page_02/06_heartbreak-high-season-3-episode-7-ants-long-sleeve-top.png",
+    "page_02/07_heartbreak-high-season-3-episode-7-darrens-flower-top.png",
+    "page_02/08_heartbreak-high-season-3-episode-7-darrens-green-shorts.png",
+    "page_02/09_heartbreak-high-season-3-episode-7-cahs-tee.png",
+    "page_02/10_heartbreak-high-season-3-episode-7-zoes-floral-dress.png",
+    "page_02/11_heartbreak-high-season-3-episode-7-cahs-t-shirt.png",
+    "page_02/12_heartbreak-high-season-3-episode-7-sashas-ruffled-skirt.png",
+    "page_02/13_heartbreak-high-season-3-episode-7-quinnis-colorblock-face-print-top.png",
+    "page_02/14_heartbreak-high-season-3-episode-7-quinnis-teal-side-stripe-lace-trim-shorts.png",
+    "page_02/17_heartbreak-high-season-3-episode-7-ants-brown-striped-t-shirt.png",
+    "page_02/20_heartbreak-high-season-3-episode-7-harpers-black-denim-jeans.png",
+    "page_02/22_heartbreak-high-season-3-episode-7-cahs-red-shorts.png",
+    "page_02/23_heartbreak-high-season-3-episode-7-ants-long-sleeve-striped-top.png",
+    "page_02/24_heartbreak-high-season-3-episode-7-ameries-wrap-halterneck-top.png",
+    "page_02/25_heartbreak-high-season-3-episode-7-ameries-tie-front-skirt.png",
+    "page_02/26_heartbreak-high-season-3-episode-7-spiders-blue-jacket.png",
+    "page_02/30_heartbreak-high-season-3-episode-6-missys-white-black-moon-print-bike-shorts.png",
+    "page_02/31_heartbreak-high-season-3-episode-6-harpers-brown-oversized-graphic-tee.png",
+    "page_03/01_heartbreak-high-season-3-episode-6-woodsys-satin-shirt.png",
+    "page_03/02_heartbreak-high-season-3-episode-6-jojos-purple-knit-polo.png",
+    "page_03/03_heartbreak-high-season-3-episode-6-harpers-mini-camo-shorts.png",
+    "page_03/04_heartbreak-high-season-3-episode-6-harpers-cropped-football-jersey.png",
+    "page_03/05_heartbreak-high-season-3-episode-6-spiders-collared-neckline-shirt.png",
+    "page_03/08_heartbreak-high-season-3-episode-6-yellow-embroidered-shirt.png",
+    "page_03/09_heartbreak-high-season-3-episode-6-sashas-low-rise-lace-pants.png",
+    "page_03/11_heartbreak-high-season-3-episode-6-missys-fishing-shirt.png",
+    "page_03/12_heartbreak-high-season-3-episode-6-darrens-blue-floral-top.png",
+    "page_03/13_heartbreak-high-season-3-episode-6-sashas-corset-mini-dress.png",
+    "page_03/14_heartbreak-high-season-3-episode-6-tazs.png",
+    "page_03/15_heartbreak-high-season-3-episode-6-cahs-collared-neck-tee.png",
+    "page_03/17_heartbreak-high-season-3-episode-6-tazs-oversized-denim-shirt.png",
+    "page_03/18_heartbreak-high-season-3-episode-6-ameries-fitted-square-neckline-top.png",
+    "page_03/19_heartbreak-high-season-3-episode-6-harpers-vintage-black-tee.png",
+    "page_03/20_heartbreak-high-season-3-episode-6-quinnis-pink-denim-shorts.png",
+    "page_03/21_heartbreak-high-season-3-episode-6-missys-shirt-jersey.png",
+    "page_03/22_heartbreak-high-season-3-episode-6-sashas-knit-tank-top.png",
+    "page_03/27_heartbreak-high-season-3-episode-6-darrens-colorblock-jeans.png",
+    "page_03/28_heartbreak-high-season-3-episode-5-missys-butterfly-top.png",
+    "page_03/29_heartbreak-high-season-3-episode-5-ameries-white-mini-skirt.png",
+    "page_03/30_heartbreak-high-season-3-episode-5-quinnis-check-top.png",
+    "page_03/31_heartbreak-high-season-3-episode-5-spiders-stussy-shirt.png",
+    "page_04/01_heartbreak-high-season-3-episode-5-malakais-zip-jacket.png",
+    "page_04/03_heartbreak-high-season-3-episode-4-harpers-black-buckle-strap-top.png",
+    "page_04/04_heartbreak-high-season-3-episode-4-darrens-orange-knit-singlet-top.png",
+    "page_04/05_heartbreak-high-season-3-episode-4-quinnis-multicolor-icon-patchwork-top.png",
+    "page_04/06_heartbreak-high-season-3-episode-4-ameries-red-gingham-bikini-top.png",
+    "page_04/07_heartbreak-high-season-3-episode-4-ameries-red-gingham-cardigan.png",
+    "page_04/09_heartbreak-high-season-3-episode-4-douglass-knit-jersey-vest.png",
+    "page_04/10_heartbreak-high-season-3-episode-4-ameries-red-mini-skirt.png",
+    "page_04/12_heartbreak-high-season-3-episode-4-malakais-sheer-polo-shift-tee.png",
+    "page_04/15_heartbreak-high-season-3-episode-4-missys-loose-fit-woven-pants.png",
+    "page_04/16_heartbreak-high-season-3-episode-4-floral-mini-dress.png",
+    "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+    "page_04/20_heartbreak-high-season-3-episode-4-quater-zip-sweater.png",
+    "page_04/22_heartbreak-high-season-3-episode-3-zoes-thou-shall-not-try-me.png",
+    "page_04/23_heartbreak-high-season-3-episode-3-zoes-multicolored-plaid-shirt.png",
+    "page_04/24_heartbreak-high-season-3-episode-3-malakais-green-pants.png",
+    "page_04/25_heartbreak-high-season-3-episode-3-malakais-zip-green-jacket.png",
+    "page_04/26_heartbreak-high-season-3-episode-3-cahs-purple-joggers.png",
+    "page_04/28_heartbreak-high-season-3-episode-3-ameries-black-mini-shorts.png",
+    "page_04/30_heartbreak-high-season-3-episode-3-ameries-blue-denim-jacket.png",
+    "page_04/32_heartbreak-high-season-3-episode-3-darrens-green-tank-top.png",
+    "page_05/01_heartbreak-high-season-3-episode-3-spiders-x-girl-t-shirt.png",
+    "page_05/02_heartbreak-high-season-3-episode-3-zip-bomber-jacket.png",
+    "page_05/03_heartbreak-high-season-3-episode-3-missys-purple-silk-maxi-dress.png",
+    "page_05/04_heartbreak-high-season-3-episode-3-ants-graphic-tank-top.png",
+    "page_05/08_heartbreak-high-season-3-episode-3-sashas-asymmetric-skirt.png",
+    "page_05/11_heartbreak-high-season-3-episode-3-sashas-lace-camisole.png",
+    "page_05/12_heartbreak-high-season-3-episode-3-darrens-lace-blue-top.png",
+    "page_05/15_heartbreak-high-season-3-episode-3-ameries-sweater-vest.png",
+    "page_05/18_heartbreak-high-season-3-episode-2-missys-denim-shorts.png",
+    "page_05/20_heartbreak-high-season-3-episode-2-purple-print-flare-pants.png",
+    "page_05/21_heartbreak-high-season-3-episode-2-darrens-blue-denim-butterfly-jeans.png",
+    "page_05/23_heartbreak-high-season-3-episode-2-blue-yellow-ribbed-tie-dye-top.png",
+    "page_05/25_heartbreak-high-season-3-episode-2-ameries-green-collared-dress.png",
+    "page_05/28_heartbreak-high-season-3-episode-2-missys-pam-butterfly-tee.png",
+    "page_05/29_heartbreak-high-season-3-episode-2-quinnis-pink-patchwork-vest.png",
+    "page_05/30_heartbreak-high-season-3-episode-2-darrens-purple-blue-rose-print-tank.png",
+    "page_05/32_heartbreak-high-season-3-episode-2-ameries-denim-betled-bustier-mini-dress.png",
+    "page_06/02_heartbreak-high-season-3-episode-2-malakai-s-beige-blue-floral-print-jacket.png",
+    "page_06/04_heartbreak-high-season-3-episode-2-sashas-stripe-asymmetric-top.png",
+    "page_06/05_heartbreak-high-season-3-episode-2-denim-corset.png",
+    "page_06/09_heartbreak-high-season-3-episode-1-2-malakais-striped-v-neck-vest.png",
+    "page_06/14_heartbreak-high-season-3-episode-1-ants-leopard-cardigan.png",
+    "page_06/15_heartbreak-high-season-3-episode-1-sashas-ruffled-mini-skirt.png",
+    "page_06/16_heartbreak-high-season-3-episode-1-sashas-floral-trim-detail-top.png",
+    "page_06/17_heartbreak-high-season-3-episode-1-harpers-black-zip-lucky-hoodie.png",
+    "page_06/22_heartbreak-high-season-3-episode-1-ameries-mini-skirt.png",
+    "page_06/23_heartbreak-high-season-3-episode-1-ameries-polo-top.png",
+    "page_06/24_heartbreak-high-season-3-episode-1-sashas-floral-mini-dress.png",
+    "page_06/26_heartbreak-high-season-3-episode-1-quinnis.png",
+    "page_06/27_heartbreak-high-season-3-episode-1-quinnis-mini-skirt.png",
+    "page_06/28_heartbreak-high-season-3-episode-1-ameries-lace-up-top.png",
+    "page_06/30_heartbreak-high-season-3-episode-1-ameries-wave-printed-long-sleeve-top.png",
+    "page_06/31_heartbreak-high-season-3-episode-1-ameries-denim-jeans.png",
+    "page_06/32_heartbreak-high-season-3-episode-1-ameries-pleated-mini-skirt.png",
+    "page_07/02_heartbreak-high-season-2-episode-4-ameries-yellow-windbreaker-jacket.jpg",
+    "page_07/03_heartbreak-high-season-2-episode-4-ameries-cherry-print-tee.jpg",
+    "page_07/04_heartbreak-high-season-2-episode-6-ameries-dress-in-plaid-bristol.jpg",
+    "page_07/05_heartbreak-high-season-2-episode-6-darrens-white-long-sleeve-tee.jpg",
+    "page_07/07_heartbreak-high-season-2-episode-8-ameries-leather-bomber-jacket.png",
+    "page_07/09_heartbreak-high-season-2-episode-8-sashas-lace-pants.png",
+    "page_07/10_heartbreak-high-season-2-episode-8-ameries-tweed-skirt.png",
+    "page_07/11_heartbreak-high-season-2-episode-8-ameries-cropped-tweed-top.png",
+    "page_07/15_heartbreak-high-season-2-episode-8-missys-cut-out-ck-top.png",
+    "page_07/16_heartbreak-high-season-2-episode-8-quinnis-peach-t-shirt.png",
+    "page_07/17_heartbreak-high-season-2-episode-8-malakais-printed-sweater.png",
+    "page_07/18_heartbreak-high-season-2-episode-8-ameries-bow-back-dress.png",
+    "page_07/19_heartbreak-high-season-2-episode-8-missys-purple-midi-dress.png",
+    "page_07/20_heartbreak-high-season-2-episode-8-crop-top-pants-set.png",
+    "page_07/24_heartbreak-high-season-2-episode-7-ameries-short-sleeve-black-top.png",
+    "page_07/26_heartbreak-high-season-2-episode-7-rowans-sherpa-jacket.png",
+    "page_07/27_heartbreak-high-season-2-episode-7-cahs-zip-jacket.png",
+    "page_07/28_heartbreak-high-season-2-episode-7-ameries-denim-pleatd-skirt.png",
+    "page_07/29_heartbreak-high-season-2-episode-7-darrens-ruffled-mini-skirt.png",
+    "page_07/30_heartbreak-high-season-2-episode-7-darrens-one-shoulder-top.png",
+    "page_07/32_heartbreak-high-season-2-episode-7-malakais-printed-block-sweater.png",
+    "page_08/01_heartbreak-high-season-2-episode-7-quinnis-floral-crochet-top.png",
+    "page_08/02_heartbreak-high-season-2-episode-7-quinnis-houndstooth-cardigan.png",
+    "page_08/03_heartbreak-high-season-2-episode-7-quinnis-checkered-skirt.png",
+    "page_08/04_heartbreak-high-season-2-episode-7-cut-out-top.png",
+    "page_08/05_heartbreak-high-season-2-episode-7-ameries-green-tee.png",
+    "page_08/06_heartbreak-high-season-2-episode-7-sashas-zip-ribbed-top.png",
+    "page_08/09_heartbreak-high-season-2-episode-5-ameries-denim-corset-top.png",
+    "page_08/10_heartbreak-high-season-2-episode-5-ameries-denim-mini-dress.png",
+    "page_08/11_heartbreak-high-season-2-episode-5-rowans-crewneck-sweatshirt.png",
+    "page_08/12_heartbreak-high-season-2-episode-5-malakais-crochet-knit-cardigan.png",
+    "page_08/15_heartbreak-high-season-2-episode-5-darrens-green-tie-dye-top.png",
+    "page_08/16_heartbreak-high-season-2-episode-5-harpers-green-joggers.png",
+    "page_08/17_heartbreak-high-season-2-episode-5-harpers-green-hoodie.png",
+    "page_08/20_heartbreak-high-season-2-episode-5-missys-graphic-koi-tee.png",
+    "page_08/22_heartbreak-high-season-2-episode-3-quinnis-checkered-corset-top.png",
+    "page_08/23_heartbreak-high-season-2-episode-3-sashas-floral-bustier-top.png",
+    "page_08/24_heartbreak-high-season-2-episode-3-purple-hoodie.png",
+    "page_08/25_heartbreak-high-season-2-episode-3-cahs-color-block-jacket.png",
+    "page_08/26_heartbreak-high-season-2-episode-3-cahs-color-block-top.png",
+    "page_08/27_heartbreak-high-season-2-episode-3-ameries-pinstriped-mini-skirt.png",
+    "page_08/28_heartbreak-high-season-2-episode-3-ameries-pinstriped-blazer.png",
+    "page_08/29_heartbreak-high-season-2-episode-3-sashas-velvet-corset-top.png",
+    "page_08/30_heartbreak-high-malakais.jpg",
+    "page_08/31_heartbreak-high-season-2-episode-3-quinnis-plaid-mini-skirt.png",
+    "page_09/02_heartbreak-high-season-2-episode-3-spencers-zip-top.png",
+    "page_09/03_heartbreak-high-season-2-episode-3-harpers-printed-top.png",
+    "page_09/04_heartbreak-high-season-2-epsiode-2-malakais-rainbow-knit-patta-sweater.png",
+    "page_09/05_heartbreak-high-season-2-episode-2-harpers-blue-floral-v-neck-dress.png",
+    "page_09/06_heartbreak-high-season-2-episode-2-black-adidas-cut-out-top.png",
+    "page_09/08_heartbreak-high-season-2-episode-2-ameries-green-plaid-blazer.png",
+    "page_09/09_heartbreak-high-season-2-epsiode-2-ameries-pink-black-printed-mesh-skirt.png",
+    "page_09/10_heartbreak-high-season-2-epsiode-2-ameries-pink-black-printed-polo-top.png",
+    "page_09/11_heartbreak-high-season-2-epsiode-2-malakais-blue-denim-floral-zip-jacket.png",
+    "page_09/12_heartbreak-high-season-2-episode-1-ameries-busy-sweater.png",
+    "page_09/13_heartbreak-high-season-2-episode-1-darrens-green-crochet-top.png",
+    "page_09/14_heartbreak-high-season-2-episode-1-quinnis-sweater-vest.png",
+    "page_09/16_heartbreak-high-season-2-episode-1-checkered-jeans.png",
+    "page_09/17_heartbreak-high-season-2-episode-1-sashas-lace-top.png",
+    "page_09/19_heartbreak-high-season-2-episode-1-ameries-graphic-pants.png",
+    "page_09/23_heartbreak-high-season-2-episode-1-ameries-leather-jacket.png",
+    "page_09/24_heartbreak-high-season-2-episode-1-sashas-denim-sheer-dress.png",
+    "page_09/25_heartbreak-high-season-2-episode-1-malakais-short-sleeve-top.png",
+    "page_09/26_heartbreak-high-season-2-episode-1-harpers-icehockey-jersey-top.png",
+    "page_09/27_heartbreak-high-season-2-episode-1-ameries-cropped-layered-sweater.png",
+    "page_09/28_heartbreak-high-season-2-episode-1-quinnis-heart-sweater.png",
+    "page_09/29_heartbreak-high-season-2-episode-1-harpers-cut-out-boxer-jeans.png",
+    "page_09/32_heartbreak-high-season-1-episode-8-flower-printed-maxi-dress.jpg",
+    "page_10/01_heartbreak-high-season-1-episode-8-quinnis-plaid-cardigan.jpg",
+    "page_10/04_heartbreak-high-season-1-episode-8-quinnis-eye-sweater.jpg",
+    "page_10/06_heartbreak-high-season-1-episode-8-ameries-linen-shirt.jpg",
+    "page_10/08_heartbreak-high-season-1-episode-8-ameries-red-bra.jpg",
+    "page_10/09_heartbreak-high-season-1-episode-8-harpers-mock-neck-crop-top.jpg",
+    "page_10/10_heartbreak-high-season-1-episode-7-darrens-mock-neck-long-sleeve-paneled-cutout-top.jpg",
+    "page_10/13_heartbreak-high-season-1-episode-7-sashas-checked-midi-skirt.jpg",
+    "page_10/16_heartbreak-high-season-1-episode-7-sashas-tie-dye-tee.jpg",
+    "page_10/18_heartbreak-high-season-1-episode-7-malakais-zip-sweater.jpg",
+    "page_10/19_heartbreak-high-season-1-episode-7-darrens-star-sweater.jpg",
+    "page_10/22_heartbreak-high-season-1-episode-6-ameries-wavy-jeans.jpg",
+    "page_10/23_heartbreak-high-season-1-episode-6-harpers-black-denim-pants-with-patchwork-effect.jpg",
+    "page_10/24_heartbreak-high-season-1-episode-6-darrens-corset-style-t-shirt.jpg",
+    "page_10/26_heartbreak-high-season-1-episode-6-ameries-cape-dress.jpg",
+    "page_10/29_heartbreak-high-season-1-episode-6-sashas-ruched-floral-midi-skirt.jpg",
+    "page_10/30_heartbreak-high-season-1-episode-6-ameries-wrap-mini-skirt.jpg",
+    "page_10/31_heartbreak-high-season-1-episode-6-malakais-checked-shirt.jpg",
+    "page_10/32_heartbreak-high-season-1-episode-6-missys-printed-shirt.jpg",
+    "page_11/03_heartbreak-high-season-1-episode-5-sashas-ruched-top.jpg",
+    "page_11/04_heartbreak-high-season-1-episode-5-ameries-leather-mini-skirt.jpg",
+    "page_11/05_heartbreak-high-season-1-episode-5-ameries-leather-jacket.jpg",
+    "page_11/09_heartbreak-high-season-1-episode-5-quinnis-daisy-tank-top.jpg",
+    "page_11/12_heartbreak-high-season-1-episode-4-malakais-hawaiian-shirt.jpg",
+    "page_11/13_heartbreak-high-season-1-episode-4-quinnis-crochet-knit-tank-top.jpg",
+    "page_11/17_heartbreak-high-season-1-episode-4-sashas-purple-embellished-dress.jpg",
+    "page_11/18_heartbreak-high-season-1-episode-4-quinnis-pink-pvc-skirt.jpg",
+    "page_11/19_heartbreak-high-season-1-episode-4-quinnis-pink-pvc-bra-top.jpg",
+    "page_11/20_heartbreak-high-season-1-episode-4-harpers-green-pants.jpg",
+    "page_11/21_heartbreak-high-season-1-episode-4-sashas-yin-yang-skirt.jpg",
+    "page_11/26_heartbreak-high-season-1-episode-3-sashas-multi-colored-midi-dress.jpg",
+    "page_11/27_heartbreak-high-season-1-episode-3-harpers-thunder-purple-dye-tee.jpg",
+    "page_11/32_heartbreak-high-season-1-episode-2-ameries-floral-print-mini-dress.jpg",
+    "page_12/01_heartbreak-high-season-1-episode-2-black-white-gro-print-set.jpg",
+    "page_12/05_heartbreak-high-season-1-episode-2-ameries-green-white-checkered-jeans.jpg",
+    "page_12/08_heartbreak-high-season-1-episode-2-harpers-dz-deathrays-golden-retriever-t-shirt.jpg",
+    "page_12/10_heartbreak-high-season-1-episode-2-quinnis-patchwwork-vest-sweater.jpg",
+    "page_12/11_heartbreak-high-season-1-episode-2-quinnis-checked-mesh-toprrr.jpg",
+    "page_12/12_heartbreak-high-season-1-episode-2-ameries-dye-mini-skirt.jpg",
+    "page_12/13_heartbreak-high-season-1-episode-2-ameries-aries-top.jpg",
+    "page_12/14_heartbreak-high-season-1-episode-2-ameries-grey-shorts.jpg",
+    "page_12/15_heartbreak-high-season-1-episode-2-sashas-silk-dress.jpg",
+    "page_12/16_heartbreak-high-season-1-black-pink-flower-sweater.jpg",
+    "page_12/17_heartbreak-high-season-1-black-90s-fila-singlet-dress.jpg",
+    "page_12/19_heartbreak-high-season-1-episode-1-cahs-windbreaker.jpg",
+    "page_12/20_heartbreak-high-season-1-episode-1-dustys-denim-jacket.jpg",
+    "page_12/25_heartbreak-high-season-1-episode-1-missys-blue-mini-dress.jpg",
+    "page_12/29_heartbreak-high-season-1-white-red-pocket-zip-sweater.jpg"
+  ],
+  "exact_duplicates": {
+    "page_05/27_heartbreak-high-season-3-episode-2-missys-green-cargo-track-pants.png": "page_01/05_heartbreak-high-season-3-episode-8-missys-stripes-cargo-pants.png",
+    "page_01/32_heartbreak-high-season-3-episode-7-missys-blue-joggers.png": "page_01/13_heartbreak-high-season-3-episode-8-missys-navy-and-blue-trousers.png",
+    "page_03/23_heartbreak-high-season-3-episode-6-sashas-y2k-hoodie.png": "page_01/17_heartbreak-high-season-3-episode-8-sashas-bondage-hoodie.png",
+    "page_03/06_heartbreak-high-season-3-episode-6-darrens-rose-print-singlet-top.png": "page_02/07_heartbreak-high-season-3-episode-7-darrens-flower-top.png",
+    "page_03/07_heartbreak-high-season-3-episode-6-cahs-3-stripes-tee.png": "page_02/09_heartbreak-high-season-3-episode-7-cahs-tee.png",
+    "page_05/22_heartbreak-high-season-3-episode-2-quinnis-teal-side-stripe-lace-trim-shorts.png": "page_02/14_heartbreak-high-season-3-episode-7-quinnis-teal-side-stripe-lace-trim-shorts.png",
+    "page_04/18_heartbreak-high-season-3-episode-4-ants-oversized-heavyweight-tee.png": "page_02/17_heartbreak-high-season-3-episode-7-ants-brown-striped-t-shirt.png",
+    "page_06/13_heartbreak-high-season-3-episode-1-spiders-zip-jacket.png": "page_02/26_heartbreak-high-season-3-episode-7-spiders-blue-jacket.png",
+    "page_06/12_heartbreak-high-season-3-episode-1-butterfly-denim-jeans.png": "page_05/21_heartbreak-high-season-3-episode-2-darrens-blue-denim-butterfly-jeans.png",
+    "page_07/06_heartbreak-high-season-2-episode-6-missys-raglan-tee.jpg": "page_05/01_heartbreak-high-season-3-episode-3-spiders-x-girl-t-shirt.png",
+    "page_10/21_heartbreak-high-season-1-episode-2-quinnis-checked-mini-skirt.jpg": "page_07/08_heartbreak-high-season-2-episode-8-quinnis-pleated-mini-skirt.png",
+    "page_11/28_heartbreak-high-season-1-episode-3-darrens-green-white-crochet-top.jpg": "page_09/13_heartbreak-high-season-2-episode-1-darrens-green-crochet-top.png",
+    "page_11/23_heartbreak-high-season-1-episode-4-quinnis-plaid-mini-skirt.jpg": "page_10/02_heartbreak-high-season-1-episode-8-quinnis-plaid-mini-skirt.jpg",
+    "page_12/09_heartbreak-high-season-1-episode-2-ameries-dz-deathrays-golden-retriever-t-shirt.jpg": "page_12/08_heartbreak-high-season-1-episode-2-harpers-dz-deathrays-golden-retriever-t-shirt.jpg"
+  },
+  "near_duplicates": {
+    "page_01/16_heartbreak-high-season-3-episode-8-quinnis-animal-motif-t-shirt.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (different graphic print)"
+    },
+    "page_02/19_heartbreak-high-season-3-episode-7-cahs-tee-2.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck tee cut (plain lavender color)"
+    },
+    "page_02/21_heartbreak-high-season-3-episode-7-darrens-personality-hire-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (different slogan/print)"
+    },
+    "page_02/27_heartbreak-high-season-3-episode-7-cahs-saintwoods-t-shirt.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (orange text print)"
+    },
+    "page_04/02_heartbreak-high-season-3-episode-5-darrens-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (cat print)"
+    },
+    "page_04/08_heartbreak-high-season-3-episode-4-white-slogan-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (white slogan print)"
+    },
+    "page_04/13_heartbreak-high-season-3-episode-4-douglass-teddy-bear-oversized-tee.png": {
+      "canonical": "page_02/31_heartbreak-high-season-3-episode-6-harpers-brown-oversized-graphic-tee.png",
+      "reason": "same 90s oversized boxy graphic tee cut (yellow teddy print)"
+    },
+    "page_05/07_heartbreak-high-season-3-episode-3-sashas-greenpeace-t-shirt.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (cream Greenpeace print)"
+    },
+    "page_05/09_heartbreak-high-season-3-episode-3-tazs-saddle-up-cowboy-t-shirt.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (yellow western print)"
+    },
+    "page_05/10_heartbreak-high-season-3-episode-3-ants-graphic-tee.png": {
+      "canonical": "page_02/31_heartbreak-high-season-3-episode-6-harpers-brown-oversized-graphic-tee.png",
+      "reason": "same oversized washed boxy graphic tee cut (slate-blue print)"
+    },
+    "page_06/11_heartbreak-high-season-3-episode-1-2-missys-graphic-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (black spiral graphic)"
+    },
+    "page_06/20_heartbreak-high-season-3-episode-1-ameries-go-away-t-shirt.png": {
+      "canonical": "page_02/31_heartbreak-high-season-3-episode-6-harpers-brown-oversized-graphic-tee.png",
+      "reason": "same oversized boxy graphic tee cut (blue slogan print)"
+    },
+    "page_06/25_heartbreak-high-season-3-episode-1-graphic-smiley-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (smiley print)"
+    },
+    "page_07/12_heartbreak-high-season-2-episode-8-harpers-graphic-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (black graphic)"
+    },
+    "page_07/22_heartbreak-high-season-2-episode-7-malakais-graphic-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (white landscape print)"
+    },
+    "page_07/23_heartbreak-high-season-2-episode-7-rowans-short-sleeve-tee.png": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck pocket tee cut (charcoal solid)"
+    },
+    "page_08/32_heartbreak-high-season-2-episode-3-missys-graphic-kid-laroi-tee.png": {
+      "canonical": "page_02/31_heartbreak-high-season-3-episode-6-harpers-brown-oversized-graphic-tee.png",
+      "reason": "same oversized band/tour graphic tee cut (black Kid Laroi print)"
+    },
+    "page_09/30_heartbreak-high-season-1-episode-8-harpers-no-problemo-t-shirt.jpg": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (white slogan)"
+    },
+    "page_10/07_heartbreak-high-season-1-episode-8-ameries-magic-dirt-graphic-tee.jpg": {
+      "canonical": "page_12/08_heartbreak-high-season-1-episode-2-harpers-dz-deathrays-golden-retriever-t-shirt.jpg",
+      "reason": "same 90s black band graphic tee cut (Magic Dirt print)"
+    },
+    "page_10/11_heartbreak-high-season-1-episode-7-harpers-graphic-tee.jpg": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (cream small graphic)"
+    },
+    "page_10/17_heartbreak-high-season-1-episode-7-pass-port-t-shirt.jpg": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (sage logo print)"
+    },
+    "page_11/06_heartbreak-high-season-1-episode-5-quinnis-sick-sad-world-tee.jpg": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (green Sick Sad World print)"
+    },
+    "page_12/07_heartbreak-high-season-1-episode-2-blue-angelic-soul-t-shirt.jpg": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (baby-blue cherub print)"
+    },
+    "page_12/21_heartbreak-high-season-1-episode-1-harpers-thrills-tee.jpg": {
+      "canonical": "page_02/31_heartbreak-high-season-3-episode-6-harpers-brown-oversized-graphic-tee.png",
+      "reason": "same oversized washed boxy graphic tee cut (charcoal Thrills print)"
+    },
+    "page_12/27_heartbreak-high-season-1-episode-1-malakais-t-shirt.jpg": {
+      "canonical": "page_01/15_heartbreak-high-season-3-episode-8-cahs-bear-t-shirt.png",
+      "reason": "same standard boxy crewneck graphic tee cut (yellow Insight print)"
+    },
+    "page_02/05_heartbreak-high-season-3-episode-7-missys-embellished-t-shirt.png": {
+      "canonical": "page_01/04_heartbreak-high-season-3-episode-8-missys-yellow-t-shirt.png",
+      "reason": "same fitted Y2K baby tee cut (black rhinestone cat print)"
+    },
+    "page_02/18_heartbreak-high-season-3-episode-7-darrens-graphic-tee.png": {
+      "canonical": "page_01/04_heartbreak-high-season-3-episode-8-missys-yellow-t-shirt.png",
+      "reason": "same fitted Y2K baby tee cut (navy graphic print)"
+    },
+    "page_10/03_heartbreak-high-season-1-episode-8-darrens-utopia-tee.jpg": {
+      "canonical": "page_01/04_heartbreak-high-season-3-episode-8-missys-yellow-t-shirt.png",
+      "reason": "same fitted cropped Y2K baby tee cut (black Utopia print)"
+    },
+    "page_11/22_heartbreak-high-season-1-episode-4-sashas-daisy-t-shirt.jpg": {
+      "canonical": "page_01/04_heartbreak-high-season-3-episode-8-missys-yellow-t-shirt.png",
+      "reason": "same fitted Y2K baby tee cut (pink sky/daisy print)"
+    },
+    "page_06/08_heartbreak-high-season-3-episode-2-short-sleeve-polo.png": {
+      "canonical": "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+      "reason": "same classic short-sleeve pique polo cut (blue/gold stripe colorway)"
+    },
+    "page_07/25_heartbreak-high-season-2-episode-7-cahs-polo-nautica-top.png": {
+      "canonical": "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+      "reason": "same classic short-sleeve pique polo cut (white colorway)"
+    },
+    "page_08/19_heartbreak-high-season-2-episode-5-cahs-blue-polo-top.png": {
+      "canonical": "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+      "reason": "same classic short-sleeve pique polo cut (cobalt blue colorway)"
+    },
+    "page_09/01_heartbreak-high-season-2-episode-3-cahs-polo-blue-top.png": {
+      "canonical": "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+      "reason": "same classic short-sleeve pique polo cut (light blue colorway)"
+    },
+    "page_11/01_heartbreak-high-season-1-episode-5-cahs-tipped-polo.jpg": {
+      "canonical": "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+      "reason": "same classic short-sleeve tipped pique polo cut (navy colorway)"
+    },
+    "page_11/15_heartbreak-high-season-1-episode-4-cahs-flag-neck-polo.jpg": {
+      "canonical": "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+      "reason": "same classic short-sleeve pique polo cut (navy Hilfiger colorway)"
+    },
+    "page_11/31_heartbreak-high-season-1-episode-3-cahs-beacon-blue-polo-shirt.jpg": {
+      "canonical": "page_04/19_heartbreak-high-season-3-episode-4-pique-short-sleeve-polo-shirt.png",
+      "reason": "same classic short-sleeve pique polo cut (navy crest colorway)"
+    },
+    "page_04/31_heartbreak-high-season-3-episode-3-sashas-tank-top.png": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic ribbed cropped tank cut (navy/white stripes)"
+    },
+    "page_05/06_heartbreak-high-season-3-episode-3-darrens-star-tank-top.png": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic cropped tank cut (lime green star print)"
+    },
+    "page_05/13_heartbreak-high-season-3-episode-3-missys-tank-top.png": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic fitted graphic tank cut (blue moto print)"
+    },
+    "page_06/29_heartbreak-high-season-3-episode-1-leopard-top.png": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic scoop-neck fitted tank cut (blue leopard print)"
+    },
+    "page_11/02_heartbreak-high-season-1-episode-5-darrens-baby-phat-tee.jpg": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic fitted tank cut (pink Baby Phat print)"
+    },
+    "page_11/29_heartbreak-high-season-1-episode-3-ameries-white-cropped-tank-top.jpg": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic white cropped ribbed tank cut"
+    },
+    "page_12/04_heartbreak-high-season-1-episode-2-ameries-white-tank-top.jpg": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic white ribbed tank cut"
+    },
+    "page_12/23_heartbreak-high-season-1-episode-1-ameries-speedway-tank-top.jpg": {
+      "canonical": "page_01/28_heartbreak-high-season-3-episode-8-harpers-ribbed-tank-top.png",
+      "reason": "same basic fitted graphic tank cut (white Speedway print)"
+    },
+    "page_07/08_heartbreak-high-season-2-episode-8-quinnis-pleated-mini-skirt.png": {
+      "canonical": "page_08/31_heartbreak-high-season-2-episode-3-quinnis-plaid-mini-skirt.png",
+      "reason": "same knife-pleated mini skirt silhouette (black/white gingham colorway)"
+    },
+    "page_08/07_heartbreak-high-season-2-episode-5-quinnis-pleated-mini-skirt.png": {
+      "canonical": "page_08/31_heartbreak-high-season-2-episode-3-quinnis-plaid-mini-skirt.png",
+      "reason": "same knife-pleated mini skirt silhouette (neon lime plaid colorway)"
+    },
+    "page_09/07_heartbreak-high-season-2-episode-2-ameries-green-plaid-mini-skirt.png": {
+      "canonical": "page_08/31_heartbreak-high-season-2-episode-3-quinnis-plaid-mini-skirt.png",
+      "reason": "same knife-pleated mini skirt silhouette (green plaid colorway)"
+    },
+    "page_10/02_heartbreak-high-season-1-episode-8-quinnis-plaid-mini-skirt.jpg": {
+      "canonical": "page_08/31_heartbreak-high-season-2-episode-3-quinnis-plaid-mini-skirt.png",
+      "reason": "same knife-pleated mini skirt silhouette (purple plaid colorway)"
+    },
+    "page_08/18_heartbreak-high-season-2-episode-5-harpers-green-black-hoodie.png": {
+      "canonical": "page_08/17_heartbreak-high-season-2-episode-5-harpers-green-hoodie.png",
+      "reason": "same oversized pullover streetwear hoodie cut (green/black print)"
+    },
+    "page_08/21_heartbreak-high-season-2-episode-4harpers-energy-print-hoodie.jpg": {
+      "canonical": "page_08/17_heartbreak-high-season-2-episode-5-harpers-green-hoodie.png",
+      "reason": "same oversized pullover streetwear hoodie cut (tree-camo print)"
+    },
+    "page_02/16_heartbreak-high-season-3-episode-7-harpers-white-sweater.png": {
+      "canonical": "page_08/11_heartbreak-high-season-2-episode-5-rowans-crewneck-sweatshirt.png",
+      "reason": "same standard crewneck fleece sweatshirt cut (white print)"
+    },
+    "page_09/18_heartbreak-high-season-2-episode-1-malakais-sweatshirt.png": {
+      "canonical": "page_08/11_heartbreak-high-season-2-episode-5-rowans-crewneck-sweatshirt.png",
+      "reason": "same standard crewneck fleece sweatshirt cut (green flamingo print)"
+    },
+    "page_05/05_heartbreak-high-season-3-episode-3-quinnis-pink-pants.png": {
+      "canonical": "page_04/24_heartbreak-high-season-3-episode-3-malakais-green-pants.png",
+      "reason": "same classic 3-stripe athletic track pant cut (hot pink colorway)"
+    },
+    "page_06/21_heartbreak-high-season-3-episode-1-cahs-brown-pants.png": {
+      "canonical": "page_04/24_heartbreak-high-season-3-episode-3-malakais-green-pants.png",
+      "reason": "same classic 3-stripe athletic track pant cut (rust brown colorway)"
+    },
+    "page_08/13_heartbreak-high-season-2-episode-5-cahs-pants.png": {
+      "canonical": "page_04/24_heartbreak-high-season-3-episode-3-malakais-green-pants.png",
+      "reason": "same classic 3-stripe athletic track pant cut (kelly green colorway)"
+    },
+    "page_05/16_heartbreak-high-season-3-episode-2-track-jacket.png": {
+      "canonical": "page_04/25_heartbreak-high-season-3-episode-3-malakais-zip-green-jacket.png",
+      "reason": "same classic zip track jacket cut (navy/yellow colorway)"
+    },
+    "page_05/31_heartbreak-high-season-3-episode-2-missys-red-striped-sleeve-track-jacket.png": {
+      "canonical": "page_04/25_heartbreak-high-season-3-episode-3-malakais-zip-green-jacket.png",
+      "reason": "same classic zip 3-stripe track jacket cut (red colorway)"
+    },
+    "page_08/14_heartbreak-high-season-2-episode-5-cahs-zip-jacket.png": {
+      "canonical": "page_04/25_heartbreak-high-season-3-episode-3-malakais-zip-green-jacket.png",
+      "reason": "same classic zip 3-stripe track jacket cut (kelly green colorway)"
+    },
+    "page_04/21_heartbreak-high-season-3-episode-3-zoes-star-long-sleeve-top.png": {
+      "canonical": "page_02/06_heartbreak-high-season-3-episode-7-ants-long-sleeve-top.png",
+      "reason": "same standard crewneck long-sleeve tee cut (navy star print)"
+    },
+    "page_06/01_heartbreak-high-season-3-episode-2-yellow-teal-striped-long-sleeve-top.png": {
+      "canonical": "page_02/23_heartbreak-high-season-3-episode-7-ants-long-sleeve-striped-top.png",
+      "reason": "same striped long-sleeve crewneck knit tee cut (ochre/teal stripes)"
+    },
+    "page_09/20_heartbreak-high-season-2-episode-1-harpers-graphic-long-sleeve-top.png": {
+      "canonical": "page_02/06_heartbreak-high-season-3-episode-7-ants-long-sleeve-top.png",
+      "reason": "same standard crewneck long-sleeve graphic tee cut (white graphic)"
+    },
+    "page_10/15_heartbreak-high-season-1-episode-7-harpers-mushrooms-tee.jpg": {
+      "canonical": "page_02/06_heartbreak-high-season-3-episode-7-ants-long-sleeve-top.png",
+      "reason": "same standard crewneck long-sleeve graphic tee cut (white mushroom print)"
+    },
+    "page_11/16_heartbreak-high-season-1-episode-4-harpers-bitch-diesel-print-t-shirt.jpg": {
+      "canonical": "page_02/06_heartbreak-high-season-3-episode-7-ants-long-sleeve-top.png",
+      "reason": "same standard crewneck long-sleeve graphic tee cut (black purple graphic)"
+    },
+    "page_05/24_heartbreak-high-season-3-episode-2-purple-green-striped-v-neck-vest.png": {
+      "canonical": "page_06/09_heartbreak-high-season-3-episode-1-2-malakais-striped-v-neck-vest.png",
+      "reason": "same classic preppy V-neck knit sweater vest cut (purple/green stripe colorway)"
+    },
+    "page_07/31_heartbreak-high-season-2-episode-7-ameries-v-neck-vest.png": {
+      "canonical": "page_06/09_heartbreak-high-season-3-episode-1-2-malakais-striped-v-neck-vest.png",
+      "reason": "same classic preppy V-neck cable knit vest cut (cream/black trim)"
+    },
+    "page_05/26_heartbreak-high-season-3-episode-2-green-print-short-sleeve-shirt.png": {
+      "canonical": "page_01/21_heartbreak-high-season-3-episode-8-malakais-patterned-shirt.png",
+      "reason": "same relaxed short-sleeve patterned button shirt cut (green print)"
+    },
+    "page_07/14_heartbreak-high-season-2-episode-8-spiders-short-sleeve-floral-top.png": {
+      "canonical": "page_01/21_heartbreak-high-season-3-episode-8-malakais-patterned-shirt.png",
+      "reason": "same relaxed short-sleeve camp-collar patterned shirt cut (floral print)"
+    },
+    "page_11/14_heartbreak-high-season-1-episode-4-malakais-smear-shirt.jpg": {
+      "canonical": "page_01/21_heartbreak-high-season-3-episode-8-malakais-patterned-shirt.png",
+      "reason": "same relaxed short-sleeve patterned button shirt cut (black/white smear print)"
+    },
+    "page_12/18_heartbreak-high-season-1-yellow-black-graphic-print-shirt.jpg": {
+      "canonical": "page_01/21_heartbreak-high-season-3-episode-8-malakais-patterned-shirt.png",
+      "reason": "same relaxed short-sleeve camp-collar patterned shirt cut (black/cream doodle print)"
+    },
+    "page_08/08_heartbreak-high-season-2-episode-5-ameries-denim-jeans.png": {
+      "canonical": "page_06/31_heartbreak-high-season-3-episode-1-ameries-denim-jeans.png",
+      "reason": "same relaxed straight-leg denim jeans cut (lighter ice-blue wash)"
+    },
+    "page_10/05_heartbreak-high-season-1-episode-8-ameries-checkered-mini-skirt.jpg": {
+      "canonical": "page_08/03_heartbreak-high-season-2-episode-7-quinnis-checkered-skirt.png",
+      "reason": "same fitted A-line checkered mini skirt cut (lime/white gingham print)"
+    },
+    "page_07/21_heartbreak-high-season-2-episode-7-ameries-mini-skirt.png": {
+      "canonical": "page_08/03_heartbreak-high-season-2-episode-7-quinnis-checkered-skirt.png",
+      "reason": "same fitted A-line printed mini skirt cut (camo/graphic print)"
+    },
+    "page_12/28_heartbreak-high-season-1-episode-1-quinnis-orange-mini-skirt.jpg": {
+      "canonical": "page_06/27_heartbreak-high-season-3-episode-1-quinnis-mini-skirt.png",
+      "reason": "same satin/woven printed A-line mini skirt cut (orange daisy print)"
+    },
+    "page_12/24_heartbreak-high-season-1-episode-1-ameries-mercury-t-shirt.jpg": {
+      "canonical": "page_05/01_heartbreak-high-season-3-episode-3-spiders-x-girl-t-shirt.png",
+      "reason": "same retro raglan contrast-sleeve baseball tee cut (red/white colorway)"
+    },
+    "page_06/03_heartbreak-high-season-3-episode-2-blue-adidas-striped-sleeve-t-shirt.png": {
+      "canonical": "page_02/09_heartbreak-high-season-3-episode-7-cahs-tee.png",
+      "reason": "same athletic 3-stripe sleeve tee cut (baby-blue colorway)"
+    },
+    "page_06/19_heartbreak-high-season-3-episode-1-missys-adidas-t-shirt.png": {
+      "canonical": "page_02/09_heartbreak-high-season-3-episode-7-cahs-tee.png",
+      "reason": "same athletic 3-stripe V-trim tee cut (white/teal colorway)"
+    },
+    "page_02/02_heartbreak-high-season-3-episode-7-tazs-jersey-top.png": {
+      "canonical": "page_01/06_heartbreak-high-season-3-episode-8-tazs-football-jersey.png",
+      "reason": "same oversized V-neck mesh streetwear jersey cut (black gothic print)"
+    },
+    "page_04/29_heartbreak-high-season-3-episode-3-ameries-jersey-top.png": {
+      "canonical": "page_01/06_heartbreak-high-season-3-episode-8-tazs-football-jersey.png",
+      "reason": "same oversized V-neck athletic mesh jersey cut (pink colorway)"
+    },
+    "page_01/30_heartbreak-high-season-3-episode-7-malakais-jersey-top.png": {
+      "canonical": "page_01/12_heartbreak-high-season-3-episode-8-malakais-vert-jersey.png",
+      "reason": "same collared retro soccer jersey cut (teal/checker colorway)"
+    },
+    "page_05/17_heartbreak-high-season-3-episode-2-purple-football-tee.png": {
+      "canonical": "page_01/12_heartbreak-high-season-3-episode-8-malakais-vert-jersey.png",
+      "reason": "same collared oversized retro football/soccer jersey cut (purple XLARGE colorway)"
+    }
+  },
+  "excluded_non_clothing": {
+    "page_01/10_heartbreak-high-season-3-episode-8-quinnis-kiwi-clogs.png": "footwear",
+    "page_02/28_heartbreak-high-season-3-episode-6-harpers-brown-teal-new-balance-sneakers.png": "footwear",
+    "page_02/29_heartbreak-high-season-3-episode-6-missys-orange-sneakers.png": "footwear",
+    "page_02/32_heartbreak-high-season-3-episode-6.png": "footwear",
+    "page_03/10_heartbreak-high-season-3-episode-6-tazs-basic-boots.png": "footwear",
+    "page_03/26_heartbreak-high-season-3-episode-6-darrens-red-adidas-sneakers.png": "footwear",
+    "page_04/17_heartbreak-high-season-3-episode-4-quinnis.png": "footwear",
+    "page_04/27_heartbreak-high-season-3-episode-3-ameries-sandals.png": "footwear",
+    "page_05/19_heartbreak-high-season-3-episode-2-ameries-platform-wedges.png": "footwear",
+    "page_06/10_heartbreak-high-season-3-episode-1-2-ameries-sneakers.png": "footwear",
+    "page_09/15_heartbreak-high-season-2-episode-1-white-red-sneakers.png": "footwear",
+    "page_10/20_heartbreak-high-season-1-episode-2-ameries-black-sneakers-2.jpg": "footwear",
+    "page_11/25_heartbreak-high-season-1-episode-3-sashas-sandals.jpg": "footwear",
+    "page_12/02_heartbreak-high-season-1-episode-2-ameries-black-sneakers.jpg": "footwear",
+    "page_01/09_heartbreak-high-season-3-episode-8-ameries-star-hair-clips.png": "accessory_hair",
+    "page_01/23_heartbreak-high-season-3-episode-8-cahs-studded-baseball-cap.png": "headwear",
+    "page_02/01_heartbreak-high-season-3-episode-7-tazs-oysters-cap.png": "headwear",
+    "page_02/15_heartbreak-high-season-3-episode-7-8-harpers-hat.png": "headwear",
+    "page_03/25_heartbreak-high-season-3-episode-6-black-green-scowl-cap.png": "headwear",
+    "page_04/11_heartbreak-high-season-3-episode-4-ameries-flower-claw.png": "accessory_hair",
+    "page_05/14_heartbreak-high-season-3-episode-3-harpers-hat.png": "headwear",
+    "page_10/14_heartbreak-high-season-1-episode-7-quinnis-beanie.jpg": "headwear",
+    "page_11/10_heartbreak-high-season-1-episode-5-cahs-hat.jpg": "headwear",
+    "page_01/18_heartbreak-high-season-3-episode-8-ameries-go-pouch.png": "bag",
+    "page_03/32_heartbreak-high-season-3-episode-5-ameries-check-bag.png": "bag",
+    "page_04/14_heartbreak-high-season-3-episode-4-missys-faux-leather-bag.png": "bag",
+    "page_07/01_heartbreak-high-season-3-episode-1-quinnis-small-bag.png": "bag",
+    "page_07/13_heartbreak-high-season-2-episode-8-darrens-mini-bag.png": "bag",
+    "page_10/12_heartbreak-high-season-1-episode-7-cahs-white-crossbody-bag.jpg": "bag",
+    "page_11/07_heartbreak-high-season-1-episode-5-cashs-bum-bag.jpg": "bag",
+    "page_11/24_heartbreak-high-season-1-episode-4-quinnis-purple-backpack.jpg": "bag",
+    "page_12/06_heartbreak-high-season-1-episode-2-ameries-black-bum-bag.jpg": "bag",
+    "page_01/07_heartbreak-high-season-3-episode-8-quinnis-dangle-earrings.png": "jewelry",
+    "page_03/16_heartbreak-high-season-3-episode-6-tazs-tinted-sunglasses.png": "eyewear",
+    "page_03/24_heartbreak-high-season-3-episode-6-gold-flower-statement-earrings.png": "jewelry",
+    "page_06/06_heartbreak-high-season-3-episode-2-missys-bunny-rope-necklace.png": "jewelry",
+    "page_06/07_heartbreak-high-season-3-episode-2-tinted-sunglasses.png": "eyewear",
+    "page_06/18_heartbreak-high-season-3-episode-1-quinnis-pointelle-ruffled-socks.png": "hosiery",
+    "page_09/21_heartbreak-high-season-2-episode-1-quinnis-sunglasses.png": "eyewear",
+    "page_09/22_heartbreak-high-season-2-episode-1-ameries-purple-glasses.png": "eyewear",
+    "page_09/31_heartbreak-high-season1-episode-8-darrens-pride-undies.jpg": "underwear",
+    "page_10/25_heartbreak-high-season-1-episode-6-ameries-white-gloves.jpg": "accessory_gloves",
+    "page_11/08_heartbreak-high-season-1-episode-5-darrens-smiley-necklace.jpg": "jewelry",
+    "page_11/11_heartbreak-high-season-1-episode-3-darrens-sunglasses.jpg": "eyewear",
+    "page_11/30_heartbreak-high-season-1-episode-3-ameries-pearl-yin-yang-necklace.jpg": "jewelry",
+    "page_12/03_heartbreak-high-season-1-episode-2-ameries-pearl-multicolor-bead-necklace.jpg": "jewelry",
+    "page_12/22_heartbreak-high-season-1-episode-1-ameries-round-sunglasses.jpg": "eyewear",
+    "page_12/26_heartbreak-high-season-1-episode-1-darrens-gummie-bear-necklace.jpg": "jewelry",
+    "page_10/27_heartbreak-high-season-1-episode-6-darrens-leather-embellished-jacket-pants.jpg": "missing_product_ref",
+    "page_10/28_heartbreak-high-season-1-episode-6-harpers-red-cut-out-top.jpg": "missing_product_ref"
+  }
+}

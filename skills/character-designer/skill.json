@@ -1,0 +1,132 @@
+{
+  "id": "slate.character-designer",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [
+    "canon.read",
+    "project.read",
+    "assets.read"
+  ],
+  "instructions": "Design an original or adapted realistic stylized human character for Slate's Papercraft Character Studio (format \"papercraft-character-v1\") using sparse settingsPatchJson (non-default overrides applied over studio defaults via PapercraftCharacterSpec::apply_patch) plus a complete normalized-ready characterSpecJson envelope {\"format\":\"papercraft-character-v1\",\"name\":...,\"settings\":{...}}. Follow skills/character-designer/references/parameters.md strictly: use ONLY exact parameter keys from the 167-parameter catalog (Body 18, Face 32, Hair 15, Outfit 26, Shoes 12, Acting 54, Motion 10); every numeric slider must be a finite number in 0..=100; every color key (skin, iris, frameColor, hair, shirt, shirt2, ink, pants, shoe, accent, sole, sock) must be a 7-character #RRGGBB hex string; text (sweater lettering) must be <= 32 characters; character name must be non-empty and <= 24 trimmed characters. Lead with clear 9:16 and wide film-scale silhouette contrast (distinct head-to-body ratio, coherent sculpted hair volume/length, upper-vs-lower garment proportion contrast via fit/baggy/hood/collar/skirt/hem, and strong value contrast between top, bottom, and scene background so dark outfits never collapse into unreadable jumpsuits in nocturnal scenes). Tune articulated hand parameters (hands 48..58, palm 48..58, thumb 42..55, resting grip 25..40) so 5-finger hands read cleanly at film scale and give choreography headroom to open to 0.05..0.20 (balance/reach) or clench to 0.80..1.00 (defensive fist/prop grasp) via applyHandGrip(rig, left, right). Avoid all known mesh and shading pitfalls: (1) in strict 167-param mode (hairBase unset), hair length >= 43 hides both ears and earrings in head.mjs, so whenever earrings or visible ears matter keep length <= 40 (or set earring: 0 when length >= 43); (2) long hair (length > 65) falls past the shoulder line and can clip with wide armAngle or high raised-arm actions like Wave, Dance, and Jump, so moderate length or arm spread when heavy upper-body choreography is planned; (3) zip > 0 draws a center front zipper down the torso that collides with chest prints, so ALWAYS set text to \"\" and emblem to 0 whenever zip > 0; (4) glasses (frames > 0) disable castShadow on frame tubes so they never cast harsh bars across the eyes—choose high-contrast frameColor against skin/hair and balance lens + square to frame the eyes cleanly; (5) skirt > 0 overrides shorts length and suppresses pant cuffs (cuff is ignored while skirt > 0); (6) pair light ink (#fff5d5 or similar) on dark shirt fabrics and dark ink (#392543 or #512d31) on warm/light shirt fabrics, and keep at least 20-35% luminance separation between shirt and pants in low-key/night scenes; (7) keep the 52 ARKit Acting sliders and stretch/squash at 0 for clean neutral character sheets so downstream Facial Acting tracks animate from an undistorted baseline. Preserve pinned canon references unchanged and list only referenced canon IDs in canonUsed. Return declarative JSON data only; never emit executable code, file paths, or publish requests.",
+  "input": {
+    "kind": "story|explainer",
+    "characterBrief": "text",
+    "role": "text",
+    "canon": "ref[]",
+    "constraints": "text[]"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "name": "text",
+    "format": "text",
+    "silhouetteSummary": "text",
+    "paletteSummary": "text[]",
+    "settingsPatchJson": "text",
+    "characterSpecJson": "text",
+    "pitfallChecks": "text[]"
+  },
+  "examples": [
+    {
+      "key": "cozy-bookshop-lead-mara",
+      "input": {
+        "kind": "story",
+        "characterBrief": "A warm, expressive bookshop keeper in her late 20s with cropped wavy chestnut hair, small gold earrings, a cozy sage-to-forest oversized sweater, rolled jeans, and cheerful freckles who feels welcoming in 9:16 close-ups.",
+        "role": "lead",
+        "canon": [
+          "proj:lantern-alley@1",
+          "set:corner-bookshop@1"
+        ],
+        "constraints": [
+          "Earrings must remain clearly visible in 3/4 portrait framing",
+          "Warm high-contrast palette readable against oak bookshelves",
+          "Neutral ARKit baseline for close-up facial acting"
+        ]
+      },
+      "output": {
+        "canonUsed": [
+          "proj:lantern-alley@1",
+          "set:corner-bookshop@1"
+        ],
+        "name": "Mara",
+        "format": "papercraft-character-v1",
+        "silhouetteSummary": "Compact, approachable silhouette (height 42, head 62, oversized crewneck fit 66) with bouncy ear-clearing wavy bob (length 36, volume 64), visible gold stud earrings, and cuffed indigo trousers over cream-and-rust sneakers.",
+        "paletteSummary": [
+          "Skin: warm golden tan #e79b6a with soft rosy cheeks (blush 58) and light freckles (52)",
+          "Hair & Eyes: deep chestnut #4b2a22 paired with warm hazel-brown iris #693d2d",
+          "Outfit: sage green #329b91 fading to deep teal #273855 with cream ink #fff4d8 lettering and indigo pants #2b3f63",
+          "Shoes: cream canvas #fff4d8 with terracotta accent #fa674b and warm gum sole #ffe7bf"
+        ],
+        "settingsPatchJson": "{\"height\":42,\"head\":62,\"build\":48,\"shoulders\":46,\"legs\":44,\"skin\":\"#e79b6a\",\"blush\":58,\"freckles\":52,\"width\":54,\"jaw\":52,\"chin\":46,\"ears\":52,\"earring\":48,\"iris\":\"#693d2d\",\"eyeSize\":60,\"lid\":70,\"irisSize\":74,\"lash\":48,\"brow\":44,\"arch\":62,\"smile\":82,\"lip\":44,\"hair\":\"#4b2a22\",\"length\":36,\"volume\":64,\"curl\":52,\"waves\":54,\"sweep\":78,\"part\":32,\"bangs\":56,\"shine\":60,\"shirt\":\"#329b91\",\"shirt2\":\"#273855\",\"gradient\":52,\"fit\":66,\"hem\":54,\"sleeve\":88,\"collar\":42,\"stripe\":58,\"text\":\"BOOK CLUB\",\"ink\":\"#fff4d8\",\"typeSize\":54,\"emblem\":0,\"pants\":\"#2b3f63\",\"baggy\":56,\"shorts\":4,\"cuff\":64,\"shoe\":\"#fff4d8\",\"accent\":\"#fa674b\",\"sole\":\"#ffe7bf\",\"sock\":\"#fff4d8\",\"energy\":52,\"bounce\":46,\"look\":64,\"blink\":52}",
+        "characterSpecJson": "{\"format\":\"papercraft-character-v1\",\"name\":\"Mara\",\"settings\":{\"height\":42,\"head\":62,\"build\":48,\"shoulders\":46,\"legs\":44,\"skin\":\"#e79b6a\",\"blush\":58,\"freckles\":52,\"width\":54,\"jaw\":52,\"chin\":46,\"ears\":52,\"earring\":48,\"iris\":\"#693d2d\",\"eyeSize\":60,\"lid\":70,\"irisSize\":74,\"lash\":48,\"brow\":44,\"arch\":62,\"smile\":82,\"lip\":44,\"hair\":\"#4b2a22\",\"length\":36,\"volume\":64,\"curl\":52,\"waves\":54,\"sweep\":78,\"part\":32,\"bangs\":56,\"shine\":60,\"shirt\":\"#329b91\",\"shirt2\":\"#273855\",\"gradient\":52,\"fit\":66,\"hem\":54,\"sleeve\":88,\"collar\":42,\"stripe\":58,\"text\":\"BOOK CLUB\",\"ink\":\"#fff4d8\",\"typeSize\":54,\"emblem\":0,\"pants\":\"#2b3f63\",\"baggy\":56,\"shorts\":4,\"cuff\":64,\"shoe\":\"#fff4d8\",\"accent\":\"#fa674b\",\"sole\":\"#ffe7bf\",\"sock\":\"#fff4d8\",\"energy\":52,\"bounce\":46,\"look\":64,\"blink\":52}}",
+        "pitfallChecks": [
+          "Hair length 36 <= 40 so both ears and earrings (48) render cleanly.",
+          "Hair length 36 stays well above shoulders, preventing clipping during Wave or prop reaches.",
+          "zip is 0, so chest lettering \"BOOK CLUB\" renders unobstructed with high-contrast cream ink #fff4d8 on dark teal fabric.",
+          "All 52 ARKit Acting sliders and head stretch/squash remain at 0 for an undistorted acting rig."
+        ]
+      }
+    },
+    {
+      "key": "quirky-elder-inventor-bram",
+      "input": {
+        "kind": "explainer",
+        "characterBrief": "A tall, lanky clockwork inventor in his 60s with silver-lilac wild hair, thick round tortoiseshell glasses, a tidy beard and moustache, and a mustard zip-up workshop jacket over dark slate trousers.",
+        "role": "supporting",
+        "canon": [
+          "proj:clockwork-bench@2",
+          "set:brass-atelier@1"
+        ],
+        "constraints": [
+          "Must wear a front-zip workshop jacket with clean chest (no conflicting shirt print)",
+          "Must wear bold round spectacles that read clearly in medium shots",
+          "Distinct tall silhouette contrasting with shorter leads"
+        ]
+      },
+      "output": {
+        "canonUsed": [
+          "proj:clockwork-bench@2",
+          "set:brass-atelier@1"
+        ],
+        "name": "Bram",
+        "format": "papercraft-character-v1",
+        "silhouetteSummary": "Tall, narrow silhouette (height 78, build 32, legs 68, head 48) topped with tousled silver-lavender hair (volume 76, rough 82), bold round dark glasses (frames 62, lens 66, square 18), full beard/stache, and a clean-front zip workshop jacket.",
+        "paletteSummary": [
+          "Skin: deep warm bronze #a86240 with subtle blush (26) and no freckles (0)",
+          "Hair & Glasses: pale silver-lilac hair #c5adf3 contrasted against dark espresso frames #352539 and dark brown iris #422631",
+          "Outfit: warm workshop ochre #ffb937 fading to amber #d5894c with dark zipper hardware #392543 and charcoal slate pants #273855",
+          "Shoes: dark navy high-tops #273855 with amber panels #ffb937 and dark slate sole #372c39"
+        ],
+        "settingsPatchJson": "{\"height\":78,\"head\":48,\"build\":32,\"shoulders\":54,\"legs\":68,\"arms\":60,\"skin\":\"#a86240\",\"blush\":26,\"freckles\":0,\"stance\":56,\"armAngle\":26,\"tilt\":54,\"width\":46,\"jaw\":64,\"chin\":62,\"ears\":56,\"earring\":0,\"iris\":\"#422631\",\"eyeSize\":48,\"lid\":62,\"brow\":68,\"arch\":52,\"browTilt\":44,\"bridge\":58,\"tip\":54,\"smile\":56,\"mouth\":48,\"frames\":62,\"lens\":66,\"square\":18,\"frameColor\":\"#352539\",\"hair\":\"#c5adf3\",\"length\":28,\"volume\":76,\"curl\":46,\"waves\":62,\"sweep\":64,\"part\":48,\"bangs\":34,\"rough\":82,\"shine\":42,\"seed\":71,\"beard\":48,\"stache\":56,\"shirt\":\"#ffb937\",\"shirt2\":\"#d5894c\",\"gradient\":36,\"fit\":42,\"hem\":52,\"sleeve\":96,\"collar\":54,\"stripe\":28,\"hood\":0,\"zip\":74,\"pocket\":0,\"text\":\"\",\"ink\":\"#392543\",\"emblem\":0,\"pants\":\"#273855\",\"baggy\":44,\"shorts\":0,\"cuff\":32,\"shoe\":\"#273855\",\"accent\":\"#ffb937\",\"sole\":\"#372c39\",\"high\":64,\"soleHeight\":52,\"sock\":\"#fff4d8\",\"speed\":38,\"energy\":44,\"bounce\":32,\"lean\":58,\"nod\":54,\"look\":68,\"blink\":44}",
+        "characterSpecJson": "{\"format\":\"papercraft-character-v1\",\"name\":\"Bram\",\"settings\":{\"height\":78,\"head\":48,\"build\":32,\"shoulders\":54,\"legs\":68,\"arms\":60,\"skin\":\"#a86240\",\"blush\":26,\"freckles\":0,\"stance\":56,\"armAngle\":26,\"tilt\":54,\"width\":46,\"jaw\":64,\"chin\":62,\"ears\":56,\"earring\":0,\"iris\":\"#422631\",\"eyeSize\":48,\"lid\":62,\"brow\":68,\"arch\":52,\"browTilt\":44,\"bridge\":58,\"tip\":54,\"smile\":56,\"mouth\":48,\"frames\":62,\"lens\":66,\"square\":18,\"frameColor\":\"#352539\",\"hair\":\"#c5adf3\",\"length\":28,\"volume\":76,\"curl\":46,\"waves\":62,\"sweep\":64,\"part\":48,\"bangs\":34,\"rough\":82,\"shine\":42,\"seed\":71,\"beard\":48,\"stache\":56,\"shirt\":\"#ffb937\",\"shirt2\":\"#d5894c\",\"gradient\":36,\"fit\":42,\"hem\":52,\"sleeve\":96,\"collar\":54,\"stripe\":28,\"hood\":0,\"zip\":74,\"pocket\":0,\"text\":\"\",\"ink\":\"#392543\",\"emblem\":0,\"pants\":\"#273855\",\"baggy\":44,\"shorts\":0,\"cuff\":32,\"shoe\":\"#273855\",\"accent\":\"#ffb937\",\"sole\":\"#372c39\",\"high\":64,\"soleHeight\":52,\"sock\":\"#fff4d8\",\"speed\":38,\"energy\":44,\"bounce\":32,\"lean\":58,\"nod\":54,\"look\":68,\"blink\":44}}",
+        "pitfallChecks": [
+          "zip is 74 (> 0), so text is set to \"\" and emblem is set to 0 to prevent zipper/print collision.",
+          "frames is 62 with high-contrast #352539 frames against #a86240 skin and #c5adf3 hair; glasses tubes have castShadow disabled in head.mjs so eyes remain cleanly lit.",
+          "Hair length 28 keeps ears visible and clears shoulder collars cleanly during gesturing.",
+          "All 52 ARKit Acting sliders and stretch/squash remain at 0 for clean facial performance animation."
+        ]
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "id": "valid-strict-character-spec",
+      "given": "A character design brief for a stylized human lead or supporting role.",
+      "expect": "Accept only when settingsPatchJson and characterSpecJson parse cleanly, pass PapercraftCharacterSpec::normalize_strict with format \"papercraft-character-v1\", non-empty name <= 24 chars, zero unknown keys, all sliders in 0..=100, all colors matching #RRGGBB, and text <= 32 chars."
+    },
+    {
+      "id": "pitfall-compliance",
+      "given": "A character brief requesting earrings, long hair, glasses, or a zip-up jacket.",
+      "expect": "Accept only when zip > 0 pairs with text \"\" and emblem 0, earring > 0 pairs with hair length <= 40, ink contrasts legibly against shirt fabric, and long hair (> 65) notes or mitigates shoulder/arm clearance."
+    },
+    {
+      "id": "silhouette-and-neutral-rig",
+      "given": "A cast brief requiring clear 9:16 readability and downstream facial acting.",
+      "expect": "Accept only when silhouetteSummary describes distinct body/hair/garment proportions readable at thumbnail scale and all 52 ARKit Acting channels remain at 0 in the base character sheet unless explicitly requested."
+    },
+    {
+      "id": "reject-invalid-keys-and-values",
+      "given": "A candidate spec containing misspelled slider keys, out-of-range numbers (> 100 or < 0), 3-digit hex colors, or sweater text longer than 32 characters.",
+      "expect": "Reject immediately via PapercraftCharacterSpec::normalize_strict with structured validation diagnostics before saving."
+    }
+  ]
+}

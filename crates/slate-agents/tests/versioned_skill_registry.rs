@@ -55,12 +55,18 @@ fn loads_all_real_builtin_packages_with_deterministic_hashes() {
     assert_eq!(
         ids,
         [
+            "slate.camera-operator",
             "slate.cast-designer",
+            "slate.character-designer",
+            "slate.choreographer",
             "slate.chunk-scriptwriter",
             "slate.creative-director",
             "slate.environment-designer",
+            "slate.facial-acting",
+            "slate.papercraft-model",
             "slate.pitch-critic",
             "slate.prop-director",
+            "slate.terrain-designer",
             "slate.writer-experimental",
             "slate.writer-narrative",
             "slate.writer-visual",
@@ -416,7 +422,7 @@ async fn active_run_snapshot_is_immune_to_overrides_failures_and_rollback() {
             .instructions
     );
     assert_eq!(run1.project_id(), &proj);
-    assert_eq!(run1.len(), 9);
+    assert_eq!(run1.len(), 15);
 }
 
 #[test]

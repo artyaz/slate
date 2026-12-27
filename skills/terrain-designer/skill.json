@@ -1,0 +1,106 @@
+{
+  "id": "slate.terrain-designer",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [
+    "canon.read",
+    "short.read",
+    "assets.read"
+  ],
+  "instructions": "Shape large outdoor procedural grounds and landscapes for Slate's Papercraft 3D stage, emitting a validated slate-terrain-v1 TerrainSpec JSON string (`terrainJson`). Follow skills/terrain-designer/references/terrain-spec.md strictly: work in Y-up, +Z-front world coordinates centered at [0, 0, 0] spanning [-size_x/2, size_x/2] x [-size_z/2, size_z/2] with size_x and size_z in 2.0..=400.0 and mesh resolution_x/resolution_z in 4..=256 (prefer cell spacing <= 0.45u for smooth cliff lips). Combine up to 8 deterministic noise_layers (kinds: \"fbm\", \"ridged\", \"billow\" with frequency 0.001..=10.0, amplitude -50..=50, octaves 1..=8, lacunarity 1..=4, gain 0.05..=0.95, domain_warp 0..=10) with up to 32 varied geological macro-features (\"cliff_edge\", \"path\", \"ridge\", \"crag\", \"mound\", \"plateau\", \"basin\", \"slope\") sculpted directly around the shot's blocking trajectory; vary crag radii/heights and mix with ridges or mounds to avoid repetitive landforms. Keep actor locomotion trails smooth and unmistakable by carving a \"path\" feature with flatten in 0.75..=0.95 along planned waypoints and giving biome.path_color clear value separation from biome.flat_color so trails remain readable even under cool moonlight. Place sheer \"cliff_edge\" drop-offs (axis \"z\", \"x\", or \"radial\", direction 1 or -1, drop_depth 0.5..=120.0, steepness 0.2..=12.0, jagged edge_noise_amp/edge_noise_freq, optional lip_lift) at least 1.2u beyond the actor's stopping mark so footing stays solid and abyss mist layers read clearly without assuming an ocean. Author cohesive #RRGGBB biome colors (flat_color, path_color, slope_color, cliff_color, low_color, high_color with slope_threshold, low_elevation, high_elevation), batched surface scatter (rock_count <= 400, tuft_count <= 600, avoid_path: true so rocks and arched grass tufts frame trails naturally), and time-of-day atmosphere (sky_top_hex, sky_horizon_hex lifted above foreground shadow value for silhouette separation, fog_hex lighter than deep shadow crevices with fog_density in 0.0..=0.5, moon_direction, moon_color_hex, moon_intensity, rim_color_hex, star_density set to 0 for daylight). Preserve pinned canon references unchanged and return declarative JSON data only; never emit scripts, file paths, or publish requests.",
+  "input": {
+    "kind": "story|explainer",
+    "sceneId": "text",
+    "terrainBrief": "text",
+    "lightingMood": "text",
+    "blockingPathHint": "text",
+    "canon": "ref[]"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "sceneId": "text",
+    "terrainSummary": "text",
+    "terrainJson": "text",
+    "stagingAnchors": "text[]"
+  },
+  "examples": [
+    {
+      "key": "windswept-night-sea-cliff",
+      "input": {
+        "kind": "story",
+        "sceneId": "scene:01-night-cliff-chase",
+        "terrainBrief": "A windswept nocturnal sea cliff with a narrow worn dirt trail ascending toward a jagged sheer drop-off at z=4.2, flanked by an asymmetric crag on stage right and plunging into moonlit mist.",
+        "lightingMood": "Moonlit midnight indigo sky with luminous cool slate horizon haze, crisp blue-silver moonlight key, strong rim silhouette separation, starfield, and coastal abyss mist.",
+        "blockingPathHint": "Runner sprints along z=-12 to z=3.0 along x near 0, stops abruptly before the z=4.2 cliff edge, looks down over the abyss, and glances back up the trail.",
+        "canon": [
+          "proj:midnight-cliff@1",
+          "loc:blackrock-headland@1"
+        ]
+      },
+      "output": {
+        "canonUsed": [
+          "proj:midnight-cliff@1",
+          "loc:blackrock-headland@1"
+        ],
+        "sceneId": "scene:01-night-cliff-chase",
+        "terrainSummary": "40x48u moonlit headland rising gently along +Z with a clearly readable worn earth trail ending just short of a smooth-browed 18u cliff drop at z=4.2, framed by an asymmetric stage-right crag at [-4.8, 1.8], luminous slate horizon haze, and chasm mist.",
+        "terrainJson": "{\"format\":\"slate-terrain-v1\",\"id\":\"windswept-night-cliff\",\"title\":\"Windswept Moonlit Sea Cliff\",\"seed\":42,\"size_x\":40.0,\"size_z\":48.0,\"resolution_x\":96,\"resolution_z\":112,\"base_height\":0.0,\"noise_layers\":[{\"kind\":\"fbm\",\"frequency\":0.09,\"amplitude\":0.85,\"octaves\":4,\"lacunarity\":2.05,\"gain\":0.48,\"domain_warp\":0.35},{\"kind\":\"ridged\",\"frequency\":0.22,\"amplitude\":0.42,\"octaves\":3,\"lacunarity\":2.2,\"gain\":0.5,\"domain_warp\":0.0}],\"terrace_steps\":0,\"features\":[{\"kind\":\"slope\",\"direction_xz\":[0.0,1.0],\"grade\":0.06,\"origin_xz\":[0.0,-8.0]},{\"kind\":\"path\",\"points\":[[0.0,-14.0],[-0.8,-8.0],[0.4,-2.5],[0.0,3.2]],\"width\":2.2,\"blend_width\":2.8,\"flatten\":0.82,\"depth\":-0.08},{\"kind\":\"cliff_edge\",\"axis\":\"z\",\"direction\":1,\"edge_coord\":4.2,\"drop_depth\":18.0,\"steepness\":2.4,\"edge_noise_amp\":1.35,\"edge_noise_freq\":0.24,\"lip_lift\":0.35},{\"kind\":\"crag\",\"center\":[-4.8,1.8],\"radius\":2.6,\"height\":2.4,\"roughness\":0.55}],\"biome\":{\"flat_color\":\"#243028\",\"path_color\":\"#5c5244\",\"slope_color\":\"#414954\",\"cliff_color\":\"#252c36\",\"low_color\":\"#121b2b\",\"high_color\":\"#6a7684\",\"slope_threshold\":0.45,\"low_elevation\":-4.0,\"high_elevation\":3.5},\"scatter\":{\"rock_count\":36,\"tuft_count\":55,\"min_scale\":0.22,\"max_scale\":1.15,\"avoid_path\":true,\"max_slope\":0.62,\"rock_color\":\"#4b5360\",\"tuft_color\":\"#2c4031\"},\"atmosphere\":{\"sky_top_hex\":\"#060b18\",\"sky_horizon_hex\":\"#243a59\",\"fog_hex\":\"#18273f\",\"fog_density\":0.02,\"moon_direction\":[-0.35,0.52,0.78],\"moon_color_hex\":\"#d0e2ff\",\"moon_intensity\":1.65,\"rim_color_hex\":\"#86b8ff\",\"star_density\":0.85}}",
+        "stagingAnchors": [
+          "trail_entry: [0.0, terrain_y, -12.0] — sprint start along flattened worn earth path",
+          "mid_chase_lookback: [0.2, terrain_y, -3.5] — clear sightline back up the rising trail",
+          "cliff_stop_mark: [0.0, terrain_y, 2.9] — solid footing 1.3u before sheer z=4.2 drop",
+          "abyss_drop: [0.0, terrain_y - 16.0, 9.5] — layered moonlit chasm mist for high-angle look-down camera"
+        ]
+      }
+    },
+    {
+      "key": "sunlit-alpine-switchback-plateau",
+      "input": {
+        "kind": "explainer",
+        "sceneId": "scene:02-mountain-overlook",
+        "terrainBrief": "A wide sunlit alpine ridge leading onto a flat rocky overlook plateau surrounded by ridged mountain spurs and a shallow basin.",
+        "lightingMood": "Crisp golden morning sunlight with cool alpine haze.",
+        "blockingPathHint": "Guide walks from x=-6, z=-4 onto the overlook plateau centered at [0, 2] to point toward the distant valley.",
+        "canon": [
+          "proj:alpine-trail@1",
+          "loc:ridge-overlook@1"
+        ]
+      },
+      "output": {
+        "canonUsed": [
+          "proj:alpine-trail@1",
+          "loc:ridge-overlook@1"
+        ],
+        "sceneId": "scene:02-mountain-overlook",
+        "terrainSummary": "48x48u alpine ridgeline featuring a flat central plateau at [0, 2], flanking ridged spurs, a high-contrast flattened approach path, and golden-hour atmospheric haze.",
+        "terrainJson": "{\"format\":\"slate-terrain-v1\",\"id\":\"alpine-overlook-plateau\",\"title\":\"Sunlit Alpine Overlook Plateau\",\"seed\":108,\"size_x\":48.0,\"size_z\":48.0,\"resolution_x\":96,\"resolution_z\":96,\"base_height\":0.0,\"noise_layers\":[{\"kind\":\"fbm\",\"frequency\":0.07,\"amplitude\":1.1,\"octaves\":4,\"lacunarity\":2.0,\"gain\":0.5,\"domain_warp\":0.25},{\"kind\":\"ridged\",\"frequency\":0.16,\"amplitude\":0.65,\"octaves\":3,\"lacunarity\":2.15,\"gain\":0.48,\"domain_warp\":0.0}],\"terrace_steps\":0,\"features\":[{\"kind\":\"plateau\",\"center\":[0.0,2.0],\"radius\":5.8,\"height\":1.6,\"rim_width\":2.2},{\"kind\":\"path\",\"points\":[[-8.0,-6.0],[-4.0,-2.0],[0.0,1.6]],\"width\":2.4,\"blend_width\":2.4,\"flatten\":0.88,\"depth\":-0.05},{\"kind\":\"ridge\",\"start\":[-16.0,8.0],\"end\":[-7.0,14.0],\"width\":5.5,\"height\":4.2,\"sharpness\":1.8},{\"kind\":\"basin\",\"center\":[9.0,8.0],\"radius\":7.5,\"depth\":3.2}],\"biome\":{\"flat_color\":\"#4a6440\",\"path_color\":\"#9c8768\",\"slope_color\":\"#6c7075\",\"cliff_color\":\"#4c5159\",\"low_color\":\"#2d4132\",\"high_color\":\"#a8b0b8\",\"slope_threshold\":0.42,\"low_elevation\":-2.5,\"high_elevation\":3.2},\"scatter\":{\"rock_count\":40,\"tuft_count\":70,\"min_scale\":0.25,\"max_scale\":1.25,\"avoid_path\":true,\"max_slope\":0.55,\"rock_color\":\"#696f76\",\"tuft_color\":\"#3f5a34\"},\"atmosphere\":{\"sky_top_hex\":\"#3569a8\",\"sky_horizon_hex\":\"#d8c7a8\",\"fog_hex\":\"#c9c4b8\",\"fog_density\":0.012,\"moon_direction\":[0.6,0.72,-0.35],\"moon_color_hex\":\"#fff0d1\",\"moon_intensity\":1.75,\"rim_color_hex\":\"#ffe3b0\",\"star_density\":0.0}}",
+        "stagingAnchors": [
+          "trail_start: [-6.0, terrain_y, -4.0] — sunlit approach path",
+          "overlook_center: [0.0, terrain_y, 2.0] — flat elevated plateau clearing for presentation"
+        ]
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "id": "valid-terrain-spec",
+      "given": "An outdoor scene brief with noise, macro-features, biome colors, scatter, and atmosphere.",
+      "expect": "Accept only when terrainJson deserializes into TerrainSpec (`slate-terrain-v1`) and passes TerrainSpec::validate() with valid dimensions, noise_layers (<=8), features (<=32), and #RRGGBB hex colors."
+    },
+    {
+      "id": "walkable-path-and-safe-cliff-margin",
+      "given": "A chase or locomotion brief approaching a cliff edge or ridge.",
+      "expect": "Accept when a path feature flattens the primary actor trajectory (flatten >= 0.75) with clear path_color contrast against flat_color, scatter sets avoid_path: true, and any cliff_edge drop_depth cuts cleanly beyond the actor's stopping mark."
+    },
+    {
+      "id": "mood-matched-biome-and-atmosphere",
+      "given": "A nocturnal, twilight, or daylight lighting mood brief.",
+      "expect": "Accept when biome palette, lifted horizon haze, fog_hex/fog_density, sunlight/moonlight direction, rim_color_hex, and star_density coherently match the requested time of day and preserve hero silhouette contrast without murky monochrome mush."
+    },
+    {
+      "id": "reject-invalid-terrain-bounds",
+      "given": "A draft with unsupported format, resolution > 256, invalid cliff_edge axis, or malformed hex color.",
+      "expect": "Reject via TerrainSpec::validate() with actionable error diagnostics."
+    }
+  ]
+}

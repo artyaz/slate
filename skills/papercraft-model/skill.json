@@ -1,0 +1,68 @@
+{
+  "id": "slate.papercraft-model",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [
+    "canon.read",
+    "assets.read"
+  ],
+  "instructions": "Turn one subject brief into a reviewed, importable Slate Papercraft JSON specification with cartoon paper proportions, expressive rigid hierarchies, optional local flex morphs, UV palette assignments, and animation clips. Follow skills/papercraft-model/references/model.md: select the clearest silhouette and focal point first, construct one single-root acyclic hierarchy in Y-up +Z-front coordinates with YXZ Euler degrees and anchors in 0..1, use only the supported lowercase shapes (oval, capsule, loft, box, cylinder, card, leaf, petal, pot, soil, stem, head, center, joint), assign 1..36 uppercase UV islands with #RRGGBB paper palette entries, and author intentional custom animation clips without conflicting simultaneous tracks. Return declarative JSON data only; never emit executable scripts, paths, or publish requests.",
+  "input": {
+    "kind": "story|explainer",
+    "subject": "text",
+    "assetRole": "text",
+    "canon": "ref[]",
+    "constraints": "text[]"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "title": "text",
+    "style": "text",
+    "silhouetteSummary": "text",
+    "specJson": "text",
+    "clipNames": "text[]"
+  },
+  "examples": [
+    {
+      "key": "prop-whistling-teapot",
+      "input": {
+        "kind": "story",
+        "subject": "A folded-paper whistling teapot prop whose hinged lid chatters open.",
+        "assetRole": "prop",
+        "canon": [
+          "proj:last-drop-world@1",
+          "set:workshop-chute@1"
+        ],
+        "constraints": [
+          "Must rest cleanly on y=0",
+          "Must include a looping Whistle_Rock clip"
+        ]
+      },
+      "output": {
+        "canonUsed": [
+          "proj:last-drop-world@1",
+          "set:workshop-chute@1"
+        ],
+        "title": "Whistling Teapot",
+        "style": "Folded colored craft paper",
+        "silhouetteSummary": "Squat terracotta oval body with projecting spout, curved handle, and hinged brass paper lid.",
+        "specJson": "{\"title\":\"Whistling Teapot\",\"style\":\"Folded colored craft paper\",\"palette\":{\"BODY\":{\"color\":\"#C96A42\",\"paint\":\"Warm terracotta paper\"},\"LID\":{\"color\":\"#E5B95C\",\"paint\":\"Warm brass paper\"}},\"parts\":[{\"name\":\"Teapot_Body\",\"parent\":null,\"shape\":\"oval\",\"size\":[1.0,0.8,1.0],\"pivot\":[0,0,0],\"uv_island\":\"BODY\",\"role\":\"torso\",\"paint\":\"Terracotta paper\"},{\"name\":\"Lid\",\"parent\":\"Teapot_Body\",\"shape\":\"cylinder\",\"size\":[0.32,0.12,0.28],\"pivot\":[0,0.78,0],\"uv_island\":\"LID\",\"role\":\"detail\",\"paint\":\"Brass lid\"}],\"clips\":[{\"name\":\"Whistle_Rock\",\"duration\":1.0,\"loop\":true,\"tracks\":[{\"part\":\"Lid\",\"path\":\"rotation\",\"keys\":[[0,0,0,0],[0.5,-22,0,0],[1.0,0,0,0]]}]}]}",
+        "clipNames": [
+          "Whistle_Rock"
+        ]
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "id": "valid-single-root-spec",
+      "given": "A prop, character, or environment brief with style constraints.",
+      "expect": "Accept only when specJson parses cleanly, passes PapercraftSpec::validate_standalone with one root, acyclic parents, valid shapes, valid UV islands, and valid animation clip key times."
+    },
+    {
+      "id": "reject-broken-hinges-and-scripts",
+      "given": "A draft containing cyclic parents, invalid island labels, or arbitrary script fields.",
+      "expect": "Reject before publication with structured Rust validation diagnostics."
+    }
+  ]
+}

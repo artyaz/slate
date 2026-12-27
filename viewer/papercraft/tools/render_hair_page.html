@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slate Procedural Hair Systems Showcase</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #f5efe7;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #251d2b;
+    overflow: hidden;
+  }
+  #stage {
+    width: 100vw; height: 100vh;
+    display: flex; flex-direction: column;
+    padding: 16px 20px 14px; gap: 10px;
+  }
+  #header {
+    display: flex; align-items: baseline; justify-content: space-between;
+    border-bottom: 1.5px solid #dfd2c2; padding-bottom: 8px;
+  }
+  #title { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+  #subtitle { font-size: 12.5px; color: #64576b; font-weight: 500; margin-top: 2px; }
+  #tag {
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    padding: 5px 11px; border-radius: 999px; background: #2c2135; color: #fff7ec;
+  }
+  #grid {
+    flex: 1; display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 12px; min-height: 0;
+  }
+  .panel {
+    position: relative;
+    background: radial-gradient(circle at 50% 42%, #fffdf9 0%, #f1e9de 78%, #e6dacb 100%);
+    border: 1.5px solid #dcd0bf; border-radius: 14px; overflow: hidden;
+    box-shadow: 0 4px 14px rgba(45, 31, 52, 0.06);
+  }
+  .pill {
+    position: absolute; top: 8px; left: 8px;
+    background: rgba(34, 25, 42, 0.88); color: #fff8ee;
+    font-size: 11.5px; font-weight: 700; padding: 3.5px 9.5px; border-radius: 999px;
+  }
+  .baseTag {
+    position: absolute; top: 8px; right: 8px;
+    background: rgba(255, 250, 243, 0.90); color: #6d3a2c;
+    border: 1px solid rgba(196, 152, 134, 0.6);
+    font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+  }
+  .subpill {
+    position: absolute; bottom: 7px; left: 8px; right: 8px;
+    background: rgba(255, 252, 247, 0.88); color: #473b4e;
+    font-size: 10.5px; font-weight: 600; padding: 4px 8px; border-radius: 8px;
+    border: 1px solid rgba(190, 175, 158, 0.5); text-align: center;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #errorBox {
+    position: fixed; inset: 20px; background: #fff0f0; color: #900; padding: 20px;
+    border: 2px solid #c00; border-radius: 12px; font-family: monospace; white-space: pre-wrap;
+    display: none; z-index: 999;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="header">
+    <div>
+      <div id="title">Slate Procedural Multi-Strand Hair Engine — 6 Foundational Bases (Types 1A–4C &amp; Black Protective Styles)</div>
+      <div id="subtitle">Pure mathematical branching: draped_flow · textured_halo · gathered_updo · braided_tracks · tapered_crop · layered_fringe</div>
+    </div>
+    <div id="tag">FRONT 3/4 VIEW</div>
+  </div>
+  <div id="grid"></div>
+</div>
+<pre id="errorBox"></pre>
+<script type="module">
+import * as T from '../studio/vendor/three.module.min.js';
+import { character } from '../studio/character.mjs';
+import { defaults } from '../studio/design.mjs';
+import { pose } from '../studio/motion.mjs';
+import { dispose } from '../studio/mesh.mjs';
+import { HAIR_PRESETS, SHOWCASE_ORDER } from '../studio/hair_presets.mjs';
+
+const params = new URLSearchParams(location.search);
+const view = params.get('view') || 'front';
+const isBack = view === 'back';
+
+document.getElementById('tag').textContent = isBack ? 'BACK 3/4 VIEW (360° CHECK)' : 'FRONT 3/4 VIEW';
+
+function showError(err) {
+  const box = document.getElementById('errorBox');
+  box.style.display = 'block';
+  box.textContent = String(err?.stack || err);
+  console.error(err);
+}
+
+function makeStudioScene() {
+  const scene = new T.Scene();
+  const hemi = new T.HemisphereLight(0xfffaf6, 0xf6d8c8, 1.55);
+  const key = new T.DirectionalLight(0xfff4e6, 2.05);
+  key.position.set(-2.6, 5.8, 4.4);
+  key.castShadow = true;
+  key.shadow.mapSize.set(512, 512);
+  Object.assign(key.shadow.camera, { left: -2.4, right: 2.4, bottom: -1.5, top: 4.8, near: 0.1, far: 16 });
+  key.shadow.bias = -0.0003;
+  key.shadow.normalBias = 0.016;
+
+  // Crisp studio hair rim light so dark curls, coils & braids show rich 3D keratin sheen
+  const rim = new T.DirectionalLight(0xffeed8, 2.35);
+  rim.position.set(2.4, 3.6, -4.2);
+
+  const fill = new T.DirectionalLight(0xf3f1ff, 0.85);
+  fill.position.set(3.6, 2.0, 3.2);
+
+  // Subtle back-side accent light when inspecting back 3/4 view
+  const backFill = new T.DirectionalLight(0xfff2e4, isBack ? 1.55 : 0.45);
+  backFill.position.set(-2.4, 3.8, -4.4);
+
+  scene.add(hemi, key, rim, fill, backFill);
+  return scene;
+}
+
+let sharedRenderer = null;
+function getSharedRenderer(w, h) {
+  if (!sharedRenderer) {
+    sharedRenderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    sharedRenderer.setPixelRatio(1.0);
+    sharedRenderer.shadowMap.enabled = true;
+    sharedRenderer.shadowMap.type = T.PCFShadowMap;
+    sharedRenderer.toneMapping = T.ACESFilmicToneMapping;
+    sharedRenderer.toneMappingExposure = 1.06;
+  }
+  sharedRenderer.setSize(w, h, false);
+  return sharedRenderer;
+}
+
+function renderHairCard(container, preset) {
+  const rect = container.getBoundingClientRect();
+  const w = Math.max(240, Math.round(rect.width));
+  const h = Math.max(240, Math.round(rect.height));
+
+  const renderer = getSharedRenderer(w, h);
+  const scene = makeStudioScene();
+  const camera = new T.PerspectiveCamera(26, w / h, 0.05, 50);
+
+  // Neutral tailored sweater palette so the hair silhouette pops cleanly
+  const settings = {
+    ...defaults,
+    height: 50, head: 48, build: 46, shoulders: 46,
+    shirt: '#485972', shirt2: '#37455b', gradient: 32,
+    text: '', emblem: 0, collar: 36, fit: 42,
+    ...(preset.characterPatch || {}),
+    ...(preset.hairPatch || {}),
+  };
+
+  const rig = character(settings);
+  scene.add(rig.root);
+
+  pose(rig, 0.0, 'Idle', false, rig.p);
+  rig.root.updateMatrixWorld(true);
+
+  // Consistent portrait-bust framing centered on head + hair + upper shoulders!
+  const headPos = new T.Vector3();
+  rig.head.getWorldPosition(headPos);
+  const hairBox = rig.hair ? new T.Box3().setFromObject(rig.hair) : new T.Box3().setFromObject(rig.head);
+  const headBox = new T.Box3().setFromObject(rig.head);
+  headBox.union(hairBox);
+  const size = new T.Vector3();
+  const center = new T.Vector3();
+  headBox.getSize(size);
+  headBox.getCenter(center);
+
+  // Clamp bottom so super-long braids don't zoom out to full legs while still showing full shoulder drape!
+  const topY = Math.max(headBox.max.y, headPos.y + 1.02);
+  const botY = Math.max(headPos.y - 1.55, Math.min(headBox.min.y, headPos.y - 0.92));
+  const aimY = 0.5 * (topY + botY);
+  const spanY = Math.max((topY - botY) * 1.18, 2.08);
+  const spanX = Math.max(size.x * 1.24, 1.85);
+  const fovRad = (camera.fov * Math.PI) / 180;
+  const distV = spanY / (2 * Math.tan(fovRad / 2));
+  const distH = spanX / (2 * Math.tan(fovRad / 2) * camera.aspect);
+  const dist = Math.max(distV, distH) * 1.03;
+
+  const yawDeg = isBack ? 152 : 24;
+  const pitchDeg = isBack ? 9 : 6;
+  const yaw = (yawDeg * Math.PI) / 180;
+  const pitch = (pitchDeg * Math.PI) / 180;
+
+  camera.position.set(
+    Math.sin(yaw) * Math.cos(pitch) * dist,
+    aimY + Math.sin(pitch) * dist,
+    Math.cos(yaw) * Math.cos(pitch) * dist
+  );
+  camera.lookAt(0, aimY, 0);
+  camera.updateProjectionMatrix();
+
+  renderer.clear();
+  renderer.render(scene, camera);
+
+  const img = new Image();
+  img.src = renderer.domElement.toDataURL('image/png');
+  img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;';
+  container.replaceChildren(img);
+
+  dispose(rig.root);
+}
+
+try {
+  const grid = document.getElementById('grid');
+  for (const id of SHOWCASE_ORDER) {
+    const preset = HAIR_PRESETS[id];
+    const card = document.createElement('div');
+    card.className = 'panel';
+    const host = document.createElement('div');
+    host.style.cssText = 'position:absolute;inset:0;';
+    card.appendChild(host);
+
+    const pill = document.createElement('div');
+    pill.className = 'pill';
+    pill.textContent = preset.label;
+    card.appendChild(pill);
+
+    const baseTag = document.createElement('div');
+    baseTag.className = 'baseTag';
+    baseTag.textContent = preset.baseLabel;
+    card.appendChild(baseTag);
+
+    const sub = document.createElement('div');
+    sub.className = 'subpill';
+    sub.textContent = preset.description;
+    card.appendChild(sub);
+
+    grid.appendChild(card);
+    renderHairCard(host, preset);
+  }
+} catch (err) {
+  showError(err);
+}
+</script>
+</body>
+</html>

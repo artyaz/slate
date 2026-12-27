@@ -12,6 +12,7 @@ pub mod dialogue_timing;
 pub mod export_verifier;
 pub mod ffmpeg_encoder;
 pub mod headless_renderer;
+pub mod papercraft;
 pub mod process_config;
 pub mod resumable_render;
 pub mod speech_adapter;
@@ -94,6 +95,25 @@ pub use headless_renderer::{
     HEADLESS_RENDER_STAGE, MAX_DIAGNOSTICS_BYTES_CAP, MAX_HEADLESS_RENDER_FPS,
     MAX_HEADLESS_RENDER_FRAMES, MAX_HEADLESS_THREADS, MAX_HEADLESS_TIMEOUT_SECS,
     TRUSTED_BLENDER_HEADLESS_RENDER_PY,
+};
+pub use papercraft::{
+    analyze_orthographic_review, build_paint_brief, compile_shot_to_papercraft_scene,
+    default_character_settings_map, pack_bytes, paper_bytes, render_orthographic_review_png,
+    render_scene_frame, render_spec_frame, template_bytes, ActorChoreography, ActorWaypoint,
+    AssetAnimationBinding, BeatEasing, BrakingEvent, CameraBeat, CameraSupport, CharacterFieldKind,
+    CharacterFieldMeta, CharacterValidationError, ChoreographyAction, ChoreographyScript,
+    Clip as PapercraftClip, DesignBrief, FacialActingBeat, FacialPerformanceTrack, HandBinding,
+    InteractionPhase, LeadFoot, NoiseLayerKind, OrthographicReview, Paint as PapercraftPaint,
+    PapercraftAssetCatalog, PapercraftCharacterSpec, PapercraftError, PapercraftRenderConfig,
+    PapercraftRenderError, PapercraftRenderer, PapercraftScene, PapercraftShotFrameRenderer,
+    PapercraftSpec, Part as PapercraftPart, PlacedAsset, PoseOffsets, PropInteraction,
+    PropKeyframe, PropMotionTrack, SceneCamera, SceneLight, SceneLightKind, SceneNodeTrack,
+    SceneTrackKeyframe, SceneTrackPath, Shape as PapercraftShape, StudioRng, TerrainAtmosphere,
+    TerrainBiome, TerrainFeature, TerrainMesh, TerrainNoiseLayer, TerrainSample, TerrainScatter,
+    TerrainSpec, TerrainValidationError, Track as PapercraftTrack, UvMap, ARKIT_CHANNELS,
+    CHARACTER_ACTION_NAMES, CHARACTER_FIELDS, CHARACTER_FORMAT_V1, CLOTH_PALETTE, HAIR_PALETTE,
+    PAPERCRAFT_RENDERER_VERSION, PAPERCRAFT_RENDER_STAGE, RANDOM_CHARACTER_NAMES, SKIN_PALETTE,
+    TERRAIN_FORMAT_V1,
 };
 pub use process_config::{ProcessConfig, ProcessConfigError, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS};
 pub use resumable_render::{

@@ -93,10 +93,10 @@
       },
       "anchors": {
         "0": "Scale and placement are absent or contradictory.",
-        "1": "Props are named without useful staging.",
-        "2": "Scale and placement are broadly usable but lack specificity.",
-        "3": "Scale and placement support clear composition and readable action.",
-        "4": "Precise, canon-consistent staging makes each prop's role and transition immediately legible."
+        "1": "Props are named without useful staging, readable scale, or grounded contact.",
+        "2": "Scale and placement are broadly usable but lack specificity on silhouette, facing, or material contrast.",
+        "3": "Scale, grounded contact, facing, and material contrast support clear composition and readable action without duplicate scenery clutter.",
+        "4": "Precise, canon-consistent scale, grounded contact, varied silhouettes, and motivated material/light staging make each prop's role and transition immediately legible."
       }
     }
   ],

@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slate Film Video Frame Streamer</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/papercraft/studio/vendor/three.module.min.js",
+    "three/OrbitControls": "/papercraft/studio/vendor/OrbitControls.js",
+    "three/GLTFLoader": "/papercraft/studio/vendor/GLTFLoader.js",
+    "three/GLTFExporter": "/papercraft/studio/vendor/GLTFExporter.js"
+  }
+}
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #050914; }
+  #stage { width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+const params = new URLSearchParams(location.search);
+const shotIdParam = params.get('shot') || '';
+const workerId = Number(params.get('worker') ?? 0);
+const startFrame = Number(params.get('start') ?? 0);
+const endFrameParam = params.get('end');
+const step = Math.max(1, Number(params.get('step') ?? 1));
+const targetW = Number(params.get('w') ?? 1280);
+const targetH = Number(params.get('h') ?? 720);
+const antialias = params.get('aa') !== '0';
+const preserveDrawingBuffer = params.get('pdb') !== '0';
+const shadowMode = params.get('shadow') || 'default';
+const jpegQuality = Math.min(1, Math.max(0.5, Number(params.get('jq') ?? 0.94)));
+const maxInFlight = Math.max(1, Math.min(8, Number(params.get('inflight') ?? 2)));
+const occlusionCheck = params.get('occ') !== '0';
+
+// Configure WebGL context attributes before FilmStage creates its renderer,
+// preserving visual fidelity in final mode and allowing faster draft settings
+// without modifying shared viewer code.
+const origGetContext = HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext = function patchedGetContext(type, attrs) {
+  if (type === 'webgl2' || type === 'webgl' || type === 'experimental-webgl') {
+    attrs = {
+      ...(attrs || {}),
+      antialias,
+      preserveDrawingBuffer,
+      powerPreference: 'high-performance',
+    };
+  }
+  return origGetContext.call(this, type, attrs);
+};
+
+let reportedDone = false;
+async function reportError(err) {
+  if (reportedDone) return;
+  reportedDone = true;
+  console.error(err);
+  await fetch('/__done', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status: 'error',
+      workerId,
+      message: String(err?.stack || err?.message || err),
+    }),
+  }).catch(() => {});
+}
+
+window.addEventListener('error', (ev) => {
+  reportError(ev.error || ev.message || 'Unhandled window error');
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  reportError(ev.reason || 'Unhandled promise rejection');
+});
+
+const [{ FilmStage }, { BasicShadowMap, Raycaster, Vector3 }] = await Promise.all([
+  import('/studio-app/stage3d.mjs'),
+  import('three'),
+]);
+
+function findShotEntry(project, wantedShotId) {
+  for (const movie of project.movies || []) {
+    for (const act of movie.acts || []) {
+      for (const scene of act.scenes || []) {
+        for (const shot of scene.shots || []) {
+          if (!wantedShotId || shot.id === wantedShotId) {
+            return { movie, act, scene, shot, fps: movie.fps || project.fps || 24 };
+          }
+        }
+      }
+    }
+  }
+  throw new Error(`Shot ${wantedShotId || '(first)'} not found`);
+}
+
+function canvasToJpegBuffer(canvas, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) return reject(new Error('canvas.toBlob returned null'));
+      blob.arrayBuffer().then(resolve, reject);
+    }, 'image/jpeg', quality);
+  });
+}
+
+async function run() {
+  const tStart = performance.now();
+  const resp = await fetch('/__project.json');
+  if (!resp.ok) throw new Error(`Failed to fetch /__project.json: HTTP ${resp.status}`);
+  const project = await resp.json();
+  const { scene, shot, fps } = findShotEntry(project, shotIdParam);
+
+  const wrap = document.getElementById('stage');
+  wrap.style.width = `${targetW}px`;
+  wrap.style.height = `${targetH}px`;
+  const stage = new FilmStage(wrap, false);
+  stage.offline = true;
+  stage.active = false;
+  stage.autoCamera = true;
+  stage.renderer.setPixelRatio(1);
+  stage.renderer.setSize(targetW, targetH, false);
+  stage.camera.aspect = targetW / targetH;
+  stage.camera.updateProjectionMatrix();
+
+  const tBeforeLoad = performance.now();
+  await stage.loadShot(project, shot, fps, scene);
+  const loadShotMs = performance.now() - tBeforeLoad;
+
+  if (shadowMode === 'basic') {
+    stage.renderer.shadowMap.type = BasicShadowMap;
+  } else if (shadowMode === 'off') {
+    stage.renderer.shadowMap.enabled = false;
+  }
+
+  const endFrame = endFrameParam !== null ? Number(endFrameParam) : (shot.duration_frames || 120) - 1;
+  const blocked = [];
+  const ray = new Raycaster();
+  const direction = new Vector3();
+  const props = Array.from(stage.props.values(), (p) => p.group);
+
+  // Bounded pipelined uploads so HTTP transfer + ffmpeg ingestion overlap
+  // with WebGL rendering of subsequent frames without unbounded RAM use.
+  const inFlight = new Set();
+  let uploadError = null;
+  let evalTotalMs = 0;
+  let captureTotalMs = 0;
+  let postWaitTotalMs = 0;
+  let renderedCount = 0;
+
+  const scheduleUpload = async (frameIndex, buffer) => {
+    while (inFlight.size >= maxInFlight) {
+      const tw0 = performance.now();
+      await Promise.race(inFlight);
+      postWaitTotalMs += performance.now() - tw0;
+      if (uploadError) throw uploadError;
+    }
+    if (uploadError) throw uploadError;
+    const p = fetch(`/__frame/${frameIndex}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: buffer,
+    }).then((r) => {
+      if (!r.ok) throw new Error(`POST /__frame/${frameIndex} failed: HTTP ${r.status}`);
+    }).catch((err) => {
+      if (!uploadError) uploadError = err;
+    }).finally(() => {
+      inFlight.delete(p);
+    });
+    inFlight.add(p);
+  };
+
+  for (let f = startFrame; f <= endFrame; f += step) {
+    if (uploadError) throw uploadError;
+    const te0 = performance.now();
+    stage.evaluateFrame(f);
+    evalTotalMs += performance.now() - te0;
+
+    if (occlusionCheck && props.length) {
+      for (const [actor, { rig }] of stage.actors) {
+        rig.head.getWorldPosition(direction).sub(stage.camera.position);
+        ray.far = direction.length() - rig.headSize * 0.5;
+        ray.set(stage.camera.position, direction.normalize());
+        const hit = ray.intersectObjects(props, true).find((h) => h.object.isMesh && h.object.material?.depthWrite);
+        if (hit) blocked.push({ actor, frame: f, part: hit.object.name || hit.object.parent?.name || '' });
+      }
+    }
+
+    const tc0 = performance.now();
+    const buf = await canvasToJpegBuffer(stage.renderer.domElement, jpegQuality);
+    captureTotalMs += performance.now() - tc0;
+    renderedCount++;
+
+    await scheduleUpload(f, buf);
+  }
+
+  if (inFlight.size > 0) {
+    const tw0 = performance.now();
+    await Promise.all(inFlight);
+    postWaitTotalMs += performance.now() - tw0;
+  }
+  if (uploadError) throw uploadError;
+
+  const gl = stage.renderer.getContext();
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  reportedDone = true;
+  await fetch('/__done', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status: 'ok',
+      workerId,
+      startFrame,
+      endFrame,
+      step,
+      fps,
+      renderedCount,
+      blocked,
+      renderer: gl.getParameter(gl.RENDERER),
+      unmaskedRenderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+      antialias: gl.getContextAttributes()?.antialias ?? antialias,
+      timings: {
+        totalMs: +(performance.now() - tStart).toFixed(1),
+        loadShotMs: +loadShotMs.toFixed(1),
+        evalTotalMs: +evalTotalMs.toFixed(1),
+        captureTotalMs: +captureTotalMs.toFixed(1),
+        postWaitTotalMs: +postWaitTotalMs.toFixed(1),
+      },
+    }),
+  });
+}
+
+run().catch(reportError);
+</script>
+</body>
+</html>

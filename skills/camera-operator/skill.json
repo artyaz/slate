@@ -1,0 +1,50 @@
+{
+  "id": "slate.camera-operator",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [
+    "timeline.read",
+    "assets.read",
+    "canon.read"
+  ],
+  "instructions": "Return the complete camera plan as the coverageJson string in the registry result. The plan follows these instructions.\nWork as a camera operator and editor after rehearsal. The actor, timing, landscape and marks are locked. Think through two different physical ways to photograph the scene. Select the one that best lets the audience discover the story. Use a single setup if that serves the action. A different angle must reveal something or change how the audience feels. Give each setup one short, concrete purpose in its note.\n\n* Choose a side of the line of action and retain it through cuts. A neutral head-on view can bridge sides. Respect gaze, facing and the path. Read the head turn, not just the hips. Let a person move across the frame and leave room toward a threat or destination.\n* Explore height, distance, foreground, and different ways the camera might get there. A low fixed lens can let an object rush past. A dolly can retreat ahead of someone. A restrained running rig puts the viewer in the pursuit. A still frame can make the next movement startling. Avoid constant reframing, automatic orbiting and arbitrary shakes.\n* A glance should be visible at its peak. Show the source of a reaction when that helps. Let cause, contact, follow-through and the first recovery read together. For a forceful stop, cover plant through catch unbroken with space for feet and hands. Change scale on a motivated movement or pause. Protect the last thought.\n* Read elevations, tree and prop marks. A low camera belongs on clear ground. Shoot along the path or from its clear shoulder. Avoid shooting through a bank, a prop or a body. Give the near shoe a little lateral clearance during a pass. Keep changing depth for speed.\n\nReturn only a raw JSON object with a setups array. Each setup has these fields.\n\n- start is its first frame. Start at 0. Each runs until the next start minus one, or through duration_frames minus one. Use at least two frames each. Choose editorial timing from the supplied fps.\n- actor_id is the supplied subject ID. shot_size is wide, full, medium_wide, medium, medium_close, close_up, over_shoulder, insert or establishing. Only insert and establishing allow intentional loss of the face.\n- support is locked, dolly, handheld or running. intensity in 0..1 controls handheld or running motion. Use zero for dolly and locked. Choose a single lens_mm in 12..200 per setup. On a 36 mm gate at 16:9 a 28 mm lens sees roughly 0.72 × distance vertically. A standing actor is about 4.35 units high. A full view needs room for steps and crown. Use wider primes at close quarters, longer for quiet portraits.\n- offset and aim are [x,y,z] displacements in WORLD axes from the actor's foot mark. Y is height above the ground at that mark. Do not rotate these vectors with the actor. At yaw 90 a camera with positive offset X is ahead. At yaw 180 negative offset Z is ahead. Eye level is about 3.3. Aim at 2.1 for full, 2.8 for medium, 3.3 for face, or 0.35 for shoes. The operator follows the actual path. Optional end_offset and end_aim provide a dolly push or changing composition.\n- For locked support, supply anchor_frame inside the setup. All vectors are taken from the subject at that single frame. The tripod never follows. For a pass-by insert choose a frame near the end when the runner crosses the camera, put the lens low and just to one side, aim BACK up the path at approaching ankles. A shoe must actually pass the lens before the cut. Never use end_offset or end_aim on locked support.\n- note is a short shot-specific intention. No extra fields, cuts, actor edits or prose.\n\nExample format for a single static setup with a fictional ID\n\n{\"setups\":[{\"start\":0,\"actor_id\":\"example\",\"support\":\"locked\",\"anchor_frame\":0,\"shot_size\":\"full\",\"lens_mm\":32,\"intensity\":0,\"offset\":[1,2.1,9],\"aim\":[0,2.1,0],\"note\":\"Hold the doorway until she steps into the light.\"}]}",
+  "input": {
+    "brief": "text",
+    "duration_frames": "positiveInteger",
+    "fps": "positiveInteger",
+    "actors": "text[]",
+    "set": "text"
+  },
+  "output": {
+    "coverageJson": "text"
+  },
+  "examples": [
+    {
+      "key": "hold-doorway",
+      "input": {
+        "brief": "Keep the doorway visible until she enters.",
+        "duration_frames": 36,
+        "fps": 24,
+        "actors": [
+          "example"
+        ],
+        "set": "Doorway on level ground"
+      },
+      "output": {
+        "coverageJson": "{\"setups\":[{\"start\":0,\"actor_id\":\"example\",\"support\":\"locked\",\"anchor_frame\":0,\"shot_size\":\"full\",\"lens_mm\":32,\"intensity\":0,\"offset\":[1,2.1,9],\"aim\":[0,2.1,0],\"note\":\"Hold the doorway until she steps into the light.\"}]}"
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "id": "path-and-coverage",
+      "given": "A running actor stops to catch a falling object.",
+      "expect": "Choose a physical viewpoint. Retain direction and the uninterrupted contact. Use only the supplied subject and frame range."
+    },
+    {
+      "id": "intentional-pass",
+      "given": "An action passes a fixed lens at ankle level.",
+      "expect": "Place a locked insert with a valid anchor, low lens and clearance for the oncoming foot. No facial recentering."
+    }
+  ]
+}

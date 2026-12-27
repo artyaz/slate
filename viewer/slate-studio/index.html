@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slate Filmmaking &amp; Papercraft Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/studio-app/style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "/papercraft/studio/vendor/three.module.min.js",
+    "three/OrbitControls": "/papercraft/studio/vendor/OrbitControls.js",
+    "three/GLTFLoader": "/papercraft/studio/vendor/GLTFLoader.js",
+    "three/GLTFExporter": "/papercraft/studio/vendor/GLTFExporter.js"
+  }
+}
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand-cluster">
+    <div class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 42 39"><path fill="#a98eff" d="M1 4 22 12 18 30Z"/><path fill="#5d38cf" d="M1 4 18 30 5 23Z"/><path fill="#7c53eb" d="M22 12 41 2 34 25 18 30Z"/><path fill="#d2c4ff" d="M41 2 28 31 18 30Z"/><path fill="#5331b5" d="M18 30 28 31 23 37Z"/></svg>
+    </div>
+    <div>
+      <div class="brand-title">SLATE STUDIO</div>
+      <div class="brand-sub">Laravel Rust · Papercraft 3D &amp; Multi-Agent Film Suite</div>
+    </div>
+  </div>
+
+  <div class="project-bar">
+    <select id="projectSelect" aria-label="Active project"></select>
+    <button class="btn ghost sm" id="newProjectBtn" title="Create new filmmaking project">+ Project</button>
+  </div>
+
+  <nav class="mode-tabs" role="tablist" aria-label="Studio workspaces">
+    <button class="tab-btn" data-tab="movies" aria-selected="true">Movies &amp; Timeline</button>
+    <button class="tab-btn" data-tab="characters" aria-selected="false">Person Generator</button>
+    <button class="tab-btn" data-tab="facial" aria-selected="false">Facial Acting</button>
+    <button class="tab-btn" data-tab="choreography" aria-selected="false">Choreography</button>
+    <button class="tab-btn" data-tab="objects" aria-selected="false">Objects &amp; UV Maps</button>
+  </nav>
+
+  <div class="top-actions">
+    <a class="btn ghost sm" href="/papercraft/studio.html" target="_blank" rel="noopener" title="Open standalone Person Studio">Standalone ↗</a>
+    <button class="btn accent sm" id="aiSettingsBtn"><span class="status-dot" id="aiStatusDot"></span>AI &amp; Skills</button>
+  </div>
+</header>
+
+<main id="workspaceRoot">
+  <!-- ======================== WORKSPACE 1: MOVIES & TIMELINE ======================== -->
+  <section class="workspace active" id="ws-movies">
+    <div class="split-3">
+      <aside class="panel left-panel">
+        <div class="panel-header">
+          <h2>Movies &amp; Sequences</h2>
+          <button class="btn primary xs" id="newMovieBtn">+ Movie</button>
+        </div>
+        <div class="panel-scroll" id="movieTree"></div>
+      </aside>
+
+      <div class="stage-column">
+        <div class="stage-shell" id="movieStageShell">
+          <div class="viewport" id="movieViewport"></div>
+          <div class="stage-overlay top-left">
+            <span class="pill" id="movieShotBadge">Shot 1</span>
+            <span class="pill subtle" id="movieTimecode">00:00:00 · f0</span>
+          </div>
+          <div class="stage-overlay top-right">
+            <button class="btn glass xs" id="movieCamReset">Reset Cam</button>
+            <button class="btn glass xs" id="movieCamAuto" aria-pressed="true">Auto Camera</button>
+          </div>
+          <div class="dialogue-subtitle" id="movieSubtitle" hidden></div>
+        </div>
+
+        <div class="timeline-dock">
+          <div class="transport-bar">
+            <button class="btn primary sm" id="moviePlayBtn">▶ Play</button>
+            <button class="btn ghost sm" id="movieStopBtn">■</button>
+            <label class="inline-check"><input type="checkbox" id="movieLoopCheck" checked> Loop Shot</label>
+            <input type="range" id="movieScrubber" min="0" max="144" value="0" class="timeline-range">
+            <span class="mono" id="movieFrameLabel">0 / 144f (6.0s)</span>
+            <button class="btn ghost sm" id="saveMovieBtn">Save Movie</button>
+          </div>
+          <div class="timeline-tracks" id="movieTimelineTracks"></div>
+        </div>
+      </div>
+
+      <aside class="panel right-panel">
+        <div class="panel-header">
+          <h2>Shot Director</h2>
+          <button class="btn ghost xs" id="addShotBtn">+ Shot</button>
+        </div>
+        <div class="panel-scroll" id="shotInspector"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================== WORKSPACE 2: PERSON GENERATOR ======================== -->
+  <section class="workspace" id="ws-characters">
+    <div class="split-3 person-layout">
+      <aside class="panel left-panel narrow">
+        <div class="panel-header">
+          <h2>Project Cast</h2>
+          <button class="btn primary xs" id="addCharBtn">+ Cast</button>
+        </div>
+        <div class="panel-scroll" id="castList"></div>
+        <div class="panel-footer">
+          <div class="ai-mini-card">
+            <div class="ai-card-title">AI Character Designer <span class="badge">slate.character-designer</span></div>
+            <textarea id="aiCharPrompt" rows="3" placeholder="e.g. Warm quirky clockmaker with round tortoiseshell glasses, curly ginger hair, forest cardigan..."></textarea>
+            <button class="btn accent full" id="aiCharRunBtn">Design Character with AI</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="stage-column">
+        <div class="stage-shell light-stage" id="charStageShell">
+          <div class="viewport" id="charViewport"></div>
+          <div class="stage-overlay top-left">
+            <input id="charNameInput" class="name-pill" value="Kai study" maxlength="24" aria-label="Character name">
+            <button class="btn glass sm" id="charRandomBtn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2.5"/><circle cx="5.5" cy="5.5" r=".9" fill="currentColor" stroke="none"/><circle cx="10.5" cy="5.5" r=".9" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="5.5" cy="10.5" r=".9" fill="currentColor" stroke="none"/><circle cx="10.5" cy="10.5" r=".9" fill="currentColor" stroke="none"/></svg> Randomize</button>
+            <button class="btn glass sm" id="charSaveCastBtn">Save to Cast</button>
+          </div>
+          <div class="stage-overlay top-right cam-presets">
+            <button class="btn glass xs" data-cam="front">Front</button>
+            <button class="btn glass xs" data-cam="three_quarter_left">3/4 L</button>
+            <button class="btn glass xs" data-cam="left_profile">Left</button>
+            <button class="btn glass xs" data-cam="back">Back</button>
+            <button class="btn glass xs" data-cam="right_profile">Right</button>
+            <button class="btn glass xs" data-cam="face_closeup">Face</button>
+          </div>
+          <div class="stage-overlay bottom-center playback-pill">
+            <button class="btn glass xs" id="charPlayBtn">❚❚</button>
+            <select id="charActionSelect" aria-label="Character animation"></select>
+            <label class="inline-check dark"><input type="checkbox" id="charImprovCheck" checked> Improvise</label>
+            <button class="btn glass xs" id="charUndoBtn" disabled title="Undo" aria-label="Undo"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.5 2.5 7.5l3 3"/><path d="M3 7.5h6.5a4 4 0 1 1 0 8H7"/></svg></button>
+            <button class="btn glass xs" id="charRedoBtn" disabled title="Redo" aria-label="Redo"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 4.5 13.5 7.5l-3 3"/><path d="M13 7.5H6.5a4 4 0 1 0 0 8H9"/></svg></button>
+            <button class="btn glass xs" id="charExportJsonBtn">JSON</button>
+            <button class="btn glass xs" id="charExportGlbBtn">GLB</button>
+            <button class="btn glass xs" id="charExportPngBtn">PNG</button>
+            <button class="btn primary xs" id="charTurnaroundBtn">6-Angle Sheet</button>
+          </div>
+        </div>
+        <div class="turnaround-strip" id="turnaroundStrip" hidden></div>
+      </div>
+
+      <aside class="panel right-panel wide">
+        <div class="panel-header">
+          <h2>Person Generator (167 Params)</h2>
+          <button class="btn ghost xs" id="charResetBtn">Reset</button>
+        </div>
+        <div class="sub-tabs" id="charSectionTabs"></div>
+        <div class="panel-scroll" id="charControls"></div>
+        <div class="panel-footer row-between">
+          <button class="btn ghost full" id="charShuffleSectionBtn">Shuffle Body</button>
+          <input id="charImportFile" type="file" accept=".json,application/json" hidden>
+          <button class="btn ghost" id="charImportBtn">Import JSON</button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================== WORKSPACE 3: FACIAL ACTING LAB ======================== -->
+  <section class="workspace" id="ws-facial">
+    <div class="split-3">
+      <aside class="panel left-panel">
+        <div class="panel-header">
+          <h2>Facial Acting Beats</h2>
+          <button class="btn primary xs" id="addFacialBeatBtn">+ Beat</button>
+        </div>
+        <div class="panel-subbar">
+          <label>Actor <select id="facialCharSelect"></select></label>
+          <label>Shot <select id="facialShotSelect"></select></label>
+        </div>
+        <div class="panel-scroll" id="facialBeatList"></div>
+        <div class="panel-footer">
+          <div class="ai-mini-card">
+            <div class="ai-card-title">AI Facial Acting Director <span class="badge">slate.facial-acting</span></div>
+            <textarea id="aiFacialPrompt" rows="3" placeholder="e.g. Eyes dart to the glowing lantern, quiet wonder melts into a playful crooked wink..."></textarea>
+            <input id="aiFacialDialogue" type="text" placeholder="Optional dialogue line (e.g. Found it!)">
+            <button class="btn accent full" id="aiFacialRunBtn">Direct 52-ARKit Performance</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="stage-column">
+        <div class="stage-shell light-stage">
+          <div class="viewport" id="facialViewport"></div>
+          <div class="stage-overlay top-left">
+            <span class="pill" id="facialBeatBadge">Live Portrait · 52 ARKit Shapes</span>
+          </div>
+          <div class="stage-overlay bottom-center playback-pill">
+            <button class="btn primary xs" id="facialPlayBtn">▶ Play Track</button>
+            <input type="range" id="facialScrubber" min="0" max="144" value="0" style="width:200px">
+            <span class="mono dark" id="facialFrameReadout">f0</span>
+            <button class="btn glass xs" id="facialSaveBtn">Save Track to Shot</button>
+          </div>
+        </div>
+        <div class="preset-bar" id="facialPresetBar"></div>
+      </div>
+
+      <aside class="panel right-panel wide">
+        <div class="panel-header">
+          <h2>ARKit 52 Blend Shapes</h2>
+          <button class="btn ghost xs" id="facialClearBtn">Zero All</button>
+        </div>
+        <div class="panel-scroll" id="facialSliders"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================== WORKSPACE 4: CHOREOGRAPHY STAGE ======================== -->
+  <section class="workspace" id="ws-choreography">
+    <div class="split-3">
+      <aside class="panel left-panel">
+        <div class="panel-header">
+          <h2>Actors &amp; Object Pickups</h2>
+          <button class="btn primary xs" id="addInteractionBtn">+ Pickup</button>
+        </div>
+        <div class="panel-subbar">
+          <label>Shot <select id="choreoShotSelect"></select></label>
+        </div>
+        <div class="panel-scroll" id="choreoSidebar"></div>
+        <div class="panel-footer">
+          <div class="ai-mini-card">
+            <div class="ai-card-title">AI Choreographer <span class="badge">slate.choreographer</span></div>
+            <textarea id="aiChoreoPrompt" rows="3" placeholder="e.g. Kai walks to the potting bench, reaches with right hand, picks up the brass lantern, turns and holds it toward Milo..."></textarea>
+            <button class="btn accent full" id="aiChoreoRunBtn">Choreograph Blocking &amp; Pickups</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="stage-column">
+        <div class="stage-shell">
+          <div class="viewport" id="choreoViewport"></div>
+          <div class="stage-overlay top-left">
+            <span class="pill" id="choreoBadge">3D Blocking Stage · Hand-Prop Attachment Live</span>
+          </div>
+          <div class="stage-overlay bottom-center playback-pill">
+            <button class="btn primary xs" id="choreoPlayBtn">▶ Play Blocking</button>
+            <input type="range" id="choreoScrubber" min="0" max="144" value="0" style="width:220px">
+            <span class="mono" id="choreoFrameReadout">f0</span>
+            <button class="btn glass xs" id="choreoSaveBtn">Save Choreography</button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="panel right-panel wide">
+        <div class="panel-header">
+          <h2>Waypoints &amp; Pose Inspector</h2>
+          <button class="btn ghost xs" id="addWaypointBtn">+ Waypoint</button>
+        </div>
+        <div class="panel-scroll" id="choreoInspector"></div>
+        <div class="panel-footer">
+          <div class="ai-mini-card">
+            <div class="ai-card-title">Camera operator <span class="badge">slate.camera-operator</span></div>
+            <textarea id="cameraNotes" rows="2" aria-label="Camera direction" placeholder="Optional direction, e.g. stay close during the chase, then hold still for the landing."></textarea>
+            <button class="btn accent full" id="planCameraBtn">Direct camera from blocking</button>
+            <label><input type="checkbox" id="previewCoverage"> Preview through camera</label>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================== WORKSPACE 5: OBJECTS & UV TEXTURE MAPS ======================== -->
+  <section class="workspace" id="ws-objects">
+    <div class="split-3">
+      <aside class="panel left-panel">
+        <div class="panel-header">
+          <h2>Props &amp; Environments</h2>
+          <button class="btn primary xs" id="newObjectBtn">+ JSON</button>
+        </div>
+        <div class="panel-scroll" id="objectList"></div>
+        <div class="panel-footer">
+          <div class="ai-mini-card">
+            <div class="ai-card-title">AI Papercraft Builder <span class="badge">slate.papercraft-model</span></div>
+            <select id="aiObjKind">
+              <option value="prop">Prop</option>
+              <option value="environment">Environment</option>
+            </select>
+            <textarea id="aiObjPrompt" rows="3" placeholder="e.g. Folded-paper antique brass telescope on a tripod whose lens extends..."></textarea>
+            <button class="btn accent full" id="aiObjRunBtn">Generate Object (Designer→Builder→Critic)</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="stage-column">
+        <div class="stage-shell light-stage">
+          <div class="viewport" id="objectViewport"></div>
+          <div class="stage-overlay top-left">
+            <span class="pill" id="objTitleBadge">Brass Paper Lantern</span>
+            <span class="pill subtle" id="objTexStatusBadge">Paper Proof</span>
+          </div>
+          <div class="stage-overlay bottom-center playback-pill">
+            <select id="objClipSelect" aria-label="Object clip"></select>
+            <a class="btn glass xs" id="objDownloadGlbBtn" download>Download GLB</a>
+            <a class="btn glass xs" href="/papercraft/" target="_blank" rel="noopener">WASM Editor ↗</a>
+          </div>
+        </div>
+      </div>
+
+      <aside class="panel right-panel wide">
+        <div class="panel-header">
+          <h2>UV Texture Map Workshop</h2>
+          <button class="btn ghost xs" id="objResetTexBtn">Reset Proof</button>
+        </div>
+        <div class="panel-scroll" id="uvWorkshopPanel">
+          <div class="uv-mode-bar">
+            <button class="btn ghost xs active" data-uvview="uv-template.png">Labeled UV Map</button>
+            <button class="btn ghost xs" data-uvview="texture.png">Active Texture</button>
+            <button class="btn ghost xs" data-uvview="paper-proof.png">Paper Proof</button>
+          </div>
+          <div class="uv-preview-box">
+            <img id="uvPreviewImg" alt="UV texture map preview">
+          </div>
+          <div class="uv-actions-grid">
+            <a class="btn primary sm" id="uvDownloadBtn" download="uv_template.png">1. Export UV Map PNG</a>
+            <a class="btn ghost sm" id="uvMapJsonBtn" download="uv_map.json">Export uv_map.json</a>
+            <button class="btn ghost sm" id="uvCopyBriefBtn">Copy Paint Prompt</button>
+            <label class="btn accent sm file-btn">
+              2. Reimport Textured PNG
+              <input type="file" id="uvUploadInput" accept="image/png" hidden>
+            </label>
+          </div>
+          <div class="drop-zone" id="uvDropZone">
+            Drop or paste (Ctrl+V) a painted 1024×1024 PNG texture here to immediately retexture &amp; repack this 3D object!
+          </div>
+          <div class="ai-mini-card">
+            <div class="ai-card-title">Or Paint Directly via AI Image Generator</div>
+            <textarea id="uvAiExtraPrompt" rows="2" placeholder="Optional art direction (e.g. hand-painted gouache gold leaf, weathered sage wood grain...)"></textarea>
+            <button class="btn accent full" id="uvAiGenerateBtn">Generate &amp; Apply Texture (OpenAI /images/generations)</button>
+          </div>
+          <details class="brief-details">
+            <summary>UV Paint Brief &amp; Island Coordinates</summary>
+            <pre id="uvBriefText" class="code-box"></pre>
+          </details>
+          <details class="brief-details">
+            <summary>Edit Papercraft Spec JSON</summary>
+            <textarea id="objSpecEditor" rows="10" class="code-editor"></textarea>
+            <button class="btn primary sm" id="objSaveSpecBtn" style="margin-top:8px">Rebuild Geometry &amp; UV Map</button>
+          </details>
+        </div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<!-- ======================== AI & SKILLS SETTINGS MODAL ======================== -->
+<dialog id="aiModal" class="studio-modal">
+  <div class="modal-head">
+    <h2>OpenAI-Compatible Endpoint &amp; Built-In Slate Skills</h2>
+    <button class="btn ghost sm" id="aiModalClose">✕</button>
+  </div>
+  <div class="modal-body two-col">
+    <div>
+      <h3>Endpoint &amp; Agent Models</h3>
+      <p class="muted">Connect OpenAI, OpenRouter, Ollama, vLLM, LM Studio, or any OpenAI-compatible <code>/v1</code> server. API keys stay in server memory only and are never returned.</p>
+      <div class="form-grid">
+        <label>Endpoint Base URL<input id="cfgEndpoint" type="text" placeholder="https://api.openai.com/v1"></label>
+        <label>Default Model<input id="cfgModel" type="text" placeholder="gpt-4.1-mini"></label>
+        <label>API Key (optional for localhost)<input id="cfgApiKey" type="password" placeholder="sk-... (leave blank to keep existing)"></label>
+        <label>Image Model (/images/generations)<input id="cfgImageModel" type="text" placeholder="gpt-image-1"></label>
+        <label>Character Designer Override<input id="cfgCharModel" type="text" placeholder="(default)"></label>
+        <label>Facial Acting Override<input id="cfgFacialModel" type="text" placeholder="(default)"></label>
+        <label>Choreography Override<input id="cfgChoreoModel" type="text" placeholder="(default)"></label>
+        <label>Prop/Env Designer Override<input id="cfgDesignerModel" type="text" placeholder="(default)"></label>
+        <label>Critic Override<input id="cfgCriticModel" type="text" placeholder="(default)"></label>
+        <label>Scene Director Override<input id="cfgSceneModel" type="text" placeholder="(default)"></label>
+      </div>
+      <div class="row-gap" style="margin-top:12px">
+        <button class="btn primary" id="cfgSaveBtn">Save AI Configuration</button>
+        <span class="muted" id="cfgStatusText"></span>
+      </div>
+    </div>
+    <div>
+      <h3>Registered Versioned Skills (<span id="skillsCountLabel">0</span>)</h3>
+      <div id="skillsRegistryList" class="skills-list"></div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="newObjectModal" class="studio-modal sm">
+  <div class="modal-head">
+    <h2>Import Papercraft Object JSON</h2>
+    <button class="btn ghost sm" id="newObjectModalClose">✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="form-grid">
+      <label>Title<input id="newObjTitle" type="text" placeholder="Whistling Teapot"></label>
+      <label>Kind<select id="newObjKind"><option value="prop">Prop</option><option value="environment">Environment</option></select></label>
+    </div>
+    <label style="display:block;margin-top:10px">Papercraft JSON
+      <textarea id="newObjJson" rows="12" class="code-editor"></textarea>
+    </label>
+    <div class="row-gap" style="margin-top:12px">
+      <button class="btn primary" id="newObjCreateBtn">Validate, Build UV Map &amp; GLB</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="/studio-app/studio-ui.mjs"></script>
+</body>
+</html>

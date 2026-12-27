@@ -4,16 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Laravel Rust entry point (CLI wiring only) for Slate."
+description = "Laravel Rust entry point (CLI & Web Studio server) for Slate."
 
 [dependencies]
+base64 = "0.23"
 laravel-rust = { version = "0.3.0", default-features = false, features = ["database-sqlite"] }
+serde = { version = "1", features = ["derive"] }
 slate-domain.workspace = true
 slate-ports.workspace = true
 slate-workflow.workspace = true
 slate-storage.workspace = true
 slate-agents.workspace = true
 slate-media.workspace = true
+serde_json = "1"
 tokio.workspace = true
 
 [lints]

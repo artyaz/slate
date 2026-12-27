@@ -8,6 +8,8 @@
 
 pub mod adk_runner;
 pub mod context_provider;
+pub mod openai_llm;
+pub mod papercraft_agents;
 pub mod policy;
 pub mod role_runner;
 pub mod skill_evaluation;
@@ -25,6 +27,23 @@ pub use context_provider::{
     ContextCatalog, ContextCatalogError, ContextFact, ContextReductionDirective,
     ContextReductionReason, ContextRequest, ContextRequirement, FactKind, ProductionRoleKind,
     RoleContextProvider, ScopedContextBundle, DEFAULT_MAX_CONTEXT_TOKENS,
+};
+pub use openai_llm::{
+    OpenAiCompatibleConfig, OpenAiCompatibleLlm, OpenAiConfigError, OpenAiJsonMode,
+    DEFAULT_OPENAI_TIMEOUT_SECS, MAX_OPENAI_TIMEOUT_SECS,
+};
+pub use papercraft_agents::{
+    strip_json_fences, AssetGenerationRequest, AssetKind, AvailableAssetSummary, CameraPlan,
+    CameraSetup, CharacterDesignPlan, CharacterDesignRequest, CharacterDesignSubAgentTool,
+    ChoreographyActorSummary, ChoreographyPropSummary, ChoreographyRequest,
+    ChoreographySubAgentTool, CriticFinding, CriticReport, CriticSubAgentTool, DesignStudy,
+    DesignSubAgentTool, FacialActingRequest, FacialActingSubAgentTool, GeneratedAssetResult,
+    GeneratedCharacterResult, GeneratedChoreographyResult, GeneratedFacialActingResult,
+    GeneratedSceneResult, GeneratedTerrainResult, PapercraftStudio, SceneCompositionRequest,
+    SceneDirectorKeyframe, SceneDirectorLight, SceneDirectorPlacement, SceneDirectorPlan,
+    SceneDirectorTrack, StudioError, TerrainDesignRequest, CHARACTER_DESIGN_GUIDE,
+    CHOREOGRAPHY_GUIDE, DEFAULT_STUDIO_MAX_REPAIRS, FACIAL_ACTING_GUIDE, MAX_STUDIO_REPAIRS_CAP,
+    PAPERCRAFT_CONSTRUCTION_GUIDE, TERRAIN_DESIGN_GUIDE,
 };
 pub use policy::{check_tool_policy, enforce_default_deny};
 pub use role_runner::OfflineRecordedRoleRunner;

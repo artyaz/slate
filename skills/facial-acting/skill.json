@@ -1,0 +1,120 @@
+{
+  "id": "slate.facial-acting",
+  "version": "1.0.0",
+  "contract": 1,
+  "requires": [
+    "canon.read",
+    "short.read",
+    "assets.read"
+  ],
+  "instructions": "Direct a timed 52-channel Apple ARKit facial acting performance for Slate's 8,005-vertex Papercraft portrait rig (`viewer/papercraft/studio/expressions.mjs`, evaluated by `viewer/slate-studio/facial-performance.mjs`) and emit a validated FacialPerformanceTrack JSON string (`trackJson`). Follow skills/facial-acting/references/arkit-expressions.md strictly: use ONLY the 52 exact Apple ARKit channel names with float weights in 0.0..=1.0 (omit zero channels for concise keyframes) and elastic head_stretch in -0.10..=0.14 (positive stretches vertically for gasps/wonder; negative squashes for compression/anticipation). Honor performer-relative chirality everywhere: Left is performer's left (+X, viewer's right when facing camera) and Right is performer's right (-X, viewer's left). Respect actual schema easing semantics: `beats[i].easing` governs the outgoing transition FROM `beats[i]` INTO `beats[i + 1]`—never into `beats[i]`. Craft living performances using animation principles: (1) true eye-dart lead-in—place a pre-dart anchor beat 3 to 5 frames before the saccade peak with `\"easing\": \"snap\"` so conjugate gaze (e.g. eyeLookOutLeft + eyeLookInRight for performer-left, eyeLookInLeft + eyeLookOutRight for performer-right) darts crisply BEFORE the head turn or emotional pivot instead of drifting across a long span; (2) natural blink cadence—place purposeful 4-to-6 frame blinks spaced roughly every 60 to 108 frames at 24 fps using `pre-blink anchor (\"snap\") -> closed peak 0.96+ (\"snap\") -> reopen`, carrying active effort channels across the blink rather than blanking them to zero; (3) avoid glassy wide-eyed stares—reserve high eyeWide (0.65 to 0.92) strictly for brief shock/double-take peaks, and anchor focus, sprinting, or determination with browDown (0.35 to 0.65) and eyeSquint (0.18 to 0.42) while keeping eyeWide low (0.0 to 0.28) and avoiding high eyeWide over steep eyeLookDown; (4) vary jaw and mouth silhouettes across beats—contrast open breaths, clenched effort (low jawOpen + mouthPress/jawForward), grimaces, and closed-lip restraint instead of holding the same static jawOpen; (5) organic asymmetry & Duchenne eyes—offset paired Left/Right smile, brow, frown, cheek squint, and mouth stretch channels by 0.08 to 0.25, and pair warm smiles with cheekSquint and light eyeSquint; (6) obey hard physical mutual-exclusion rules enforced by FacialPerformanceTrack::validate()—NEVER combine mouthClose > 0.70 with tongueOut > 0.45 on the same beat, and NEVER combine eyeBlinkLeft > 0.85 with eyeWideLeft > 0.50 (or eyeBlinkRight > 0.85 with eyeWideRight > 0.50); (7) respect the rig's solver budgets (jawOpen floors to max(jawOpen, 0.72*tongueOut, 0.21*mouthFunnel), mouthPucker + mouthFunnel caps at 1.15, mouthClose + mouthRollLower + mouthRollUpper caps at 1.0, per-side mouthSmile + mouthFrown caps at 1.05, per-side mouthSmile + mouthStretch + mouthDimple caps at 1.28, per-eye eyeWide + eyeSquint caps at 1.0). Every beat in trackJson must have strictly ascending integer frame in 0..=duration_frames, non-empty label, emotion, expression map, head_stretch, gaze_note, valid easing (\"linear\", \"ease_in_out\", \"snap\", or \"hold\"), and optional speech_cue. Preserve pinned canon references unchanged and return declarative JSON data only; never emit scripts, paths, or publish requests.",
+  "input": {
+    "kind": "story|explainer",
+    "characterId": "text",
+    "shotId": "text",
+    "actingBrief": "text",
+    "fps": "positiveInteger",
+    "durationFrames": "positiveInteger",
+    "canon": "ref[]",
+    "dialogueCues": "text[]"
+  },
+  "output": {
+    "canonUsed": "ref[]",
+    "characterId": "text",
+    "shotId": "text",
+    "fps": "positiveInteger",
+    "durationFrames": "positiveInteger",
+    "actingArc": "text",
+    "trackJson": "text",
+    "beatCount": "positiveInteger"
+  },
+  "examples": [
+    {
+      "key": "quiet-discovery-to-warm-relief",
+      "input": {
+        "kind": "story",
+        "characterId": "char:mara@1",
+        "shotId": "shot:02-lantern-glow",
+        "actingBrief": "Mara looks up from her ledger, spots a faint amber flicker to her left, holds a hushed breath of discovery, blinks to take it in, and softens into warm asymmetric relief.",
+        "fps": 24,
+        "durationFrames": 96,
+        "canon": [
+          "proj:lantern-alley@1",
+          "char:mara@1",
+          "prop:brass-lantern@1"
+        ],
+        "dialogueCues": [
+          "frame 32: soft breathy 'oh...'"
+        ]
+      },
+      "output": {
+        "canonUsed": [
+          "proj:lantern-alley@1",
+          "char:mara@1",
+          "prop:brass-lantern@1"
+        ],
+        "characterId": "char:mara@1",
+        "shotId": "shot:02-lantern-glow",
+        "fps": 24,
+        "durationFrames": 96,
+        "actingArc": "Absorbed downward focus -> pre-dart anchor -> 4-frame snapped eye-dart lead-in left -> quiet wonder with soft 'oh' -> pre-blink anchor and 5-frame blink bridge -> warm asymmetric Duchenne relief.",
+        "trackJson": "{\"character_id\":\"char:mara@1\",\"shot_id\":\"shot:02-lantern-glow\",\"fps\":24,\"duration_frames\":96,\"acting_arc\":\"Absorbed downward focus -> 4-frame snapped eye-dart left -> quiet wonder -> 5-frame blink bridge -> warm asymmetric relief.\",\"beats\":[{\"frame\":0,\"label\":\"quiet reading focus\",\"emotion\":\"absorbed\",\"expression\":{\"browDownLeft\":0.14,\"browDownRight\":0.20,\"eyeLookDownLeft\":0.42,\"eyeLookDownRight\":0.42,\"mouthPressLeft\":0.14,\"mouthPressRight\":0.10},\"head_stretch\":-0.01,\"gaze_note\":\"eyes down on open ledger\",\"easing\":\"hold\",\"speech_cue\":null},{\"frame\":14,\"label\":\"pre-dart reading anchor\",\"emotion\":\"absorbed\",\"expression\":{\"browDownLeft\":0.14,\"browDownRight\":0.20,\"eyeLookDownLeft\":0.42,\"eyeLookDownRight\":0.42,\"mouthPressLeft\":0.14,\"mouthPressRight\":0.10},\"head_stretch\":-0.01,\"gaze_note\":\"holds ledger focus until saccade trigger\",\"easing\":\"snap\",\"speech_cue\":null},{\"frame\":18,\"label\":\"eye-dart lead-in left\",\"emotion\":\"alert\",\"expression\":{\"eyeLookOutLeft\":0.58,\"eyeLookInRight\":0.56,\"eyeWideLeft\":0.22,\"eyeWideRight\":0.18,\"browInnerUp\":0.20,\"mouthPressLeft\":0.10,\"mouthPressRight\":0.08},\"head_stretch\":0.0,\"gaze_note\":\"eyes dart performer-left 4 frames before head/emotion opens toward lantern\",\"easing\":\"ease_in_out\",\"speech_cue\":null},{\"frame\":24,\"label\":\"quiet discovery\",\"emotion\":\"wonder\",\"expression\":{\"eyeLookOutLeft\":0.48,\"eyeLookInRight\":0.46,\"eyeWideLeft\":0.46,\"eyeWideRight\":0.42,\"browInnerUp\":0.56,\"browOuterUpLeft\":0.38,\"browOuterUpRight\":0.30,\"jawOpen\":0.18,\"mouthFunnel\":0.20},\"head_stretch\":0.05,\"gaze_note\":\"locked onto flickering brass lantern to performer-left\",\"easing\":\"ease_in_out\",\"speech_cue\":null},{\"frame\":32,\"label\":\"hushed oh breath\",\"emotion\":\"awe\",\"expression\":{\"eyeLookOutLeft\":0.36,\"eyeLookInRight\":0.34,\"eyeWideLeft\":0.40,\"eyeWideRight\":0.36,\"browInnerUp\":0.62,\"browOuterUpLeft\":0.40,\"browOuterUpRight\":0.32,\"jawOpen\":0.30,\"mouthFunnel\":0.42,\"mouthPucker\":0.18},\"head_stretch\":0.06,\"gaze_note\":\"soft gaze on lantern flame\",\"easing\":\"ease_in_out\",\"speech_cue\":\"oh...\"},{\"frame\":51,\"label\":\"pre-blink softening anchor\",\"emotion\":\"awe\",\"expression\":{\"eyeLookOutLeft\":0.32,\"eyeLookInRight\":0.30,\"eyeWideLeft\":0.24,\"eyeWideRight\":0.22,\"browInnerUp\":0.34,\"jawOpen\":0.14,\"mouthSmileLeft\":0.16,\"mouthSmileRight\":0.10},\"head_stretch\":0.01,\"gaze_note\":\"soft gaze right before blink close\",\"easing\":\"snap\",\"speech_cue\":null},{\"frame\":54,\"label\":\"thought-shift blink\",\"emotion\":\"processing\",\"expression\":{\"eyeBlinkLeft\":0.96,\"eyeBlinkRight\":0.96,\"browInnerUp\":0.22,\"mouthSmileLeft\":0.20,\"mouthSmileRight\":0.14},\"head_stretch\":-0.02,\"gaze_note\":\"soft blink bridging wonder into relief\",\"easing\":\"snap\",\"speech_cue\":null},{\"frame\":59,\"label\":\"eyes reopen warm\",\"emotion\":\"relief\",\"expression\":{\"eyeLookOutLeft\":0.26,\"eyeLookInRight\":0.24,\"eyeSquintLeft\":0.24,\"eyeSquintRight\":0.18,\"cheekSquintLeft\":0.44,\"cheekSquintRight\":0.36,\"browOuterUpLeft\":0.22,\"browOuterUpRight\":0.16,\"mouthSmileLeft\":0.58,\"mouthSmileRight\":0.46,\"mouthDimpleLeft\":0.22},\"head_stretch\":0.02,\"gaze_note\":\"warm eye contact with lantern\",\"easing\":\"ease_in_out\",\"speech_cue\":null},{\"frame\":80,\"label\":\"settled fond smile\",\"emotion\":\"warmth\",\"expression\":{\"eyeLookOutLeft\":0.22,\"eyeLookInRight\":0.20,\"eyeSquintLeft\":0.30,\"eyeSquintRight\":0.24,\"cheekSquintLeft\":0.52,\"cheekSquintRight\":0.42,\"mouthSmileLeft\":0.66,\"mouthSmileRight\":0.52,\"mouthDimpleLeft\":0.28,\"mouthDimpleRight\":0.16},\"head_stretch\":0.01,\"gaze_note\":\"steady affectionate gaze held to cut\",\"easing\":\"hold\",\"speech_cue\":null},{\"frame\":96,\"label\":\"end hold warm\",\"emotion\":\"warmth\",\"expression\":{\"eyeLookOutLeft\":0.22,\"eyeLookInRight\":0.20,\"eyeSquintLeft\":0.30,\"eyeSquintRight\":0.24,\"cheekSquintLeft\":0.52,\"cheekSquintRight\":0.42,\"mouthSmileLeft\":0.66,\"mouthSmileRight\":0.52,\"mouthDimpleLeft\":0.28,\"mouthDimpleRight\":0.16},\"head_stretch\":0.01,\"gaze_note\":\"holds clean through shot tail\",\"easing\":\"hold\",\"speech_cue\":null}]}",
+        "beatCount": 10
+      }
+    },
+    {
+      "key": "comedic-double-take-to-crooked-wink",
+      "input": {
+        "kind": "explainer",
+        "characterId": "char:bram@2",
+        "shotId": "shot:04-gear-pop",
+        "actingBrief": "Bram glances right casually, blinks as a brass spring pops out of his clockwork box, snaps into a wide-eyed elastic gasp, compresses into a sly smirk, and lands a playful left-eye wink to camera.",
+        "fps": 24,
+        "durationFrames": 84,
+        "canon": [
+          "proj:clockwork-bench@2",
+          "char:bram@2"
+        ],
+        "dialogueCues": [
+          "frame 26: sharp inhale gasp",
+          "frame 62: knowing quiet chuckle"
+        ]
+      },
+      "output": {
+        "canonUsed": [
+          "proj:clockwork-bench@2",
+          "char:bram@2"
+        ],
+        "characterId": "char:bram@2",
+        "shotId": "shot:04-gear-pop",
+        "fps": 24,
+        "durationFrames": 84,
+        "actingArc": "Casual right glance -> pre-dart anchor -> 4-frame snapped eye-dart -> sharp blink anticipation -> elastic double-take gasp -> sly smirk recovery -> crooked left wink with raised right brow.",
+        "trackJson": "{\"character_id\":\"char:bram@2\",\"shot_id\":\"shot:04-gear-pop\",\"fps\":24,\"duration_frames\":84,\"acting_arc\":\"Casual right glance -> 4-frame snapped eye-dart -> blink anticipation -> elastic double-take gasp -> sly recovery -> crooked left wink.\",\"beats\":[{\"frame\":0,\"label\":\"casual bench check\",\"emotion\":\"relaxed\",\"expression\":{\"eyeLookInLeft\":0.34,\"eyeLookOutRight\":0.36,\"mouthSmileLeft\":0.18,\"mouthSmileRight\":0.26},\"head_stretch\":0.0,\"gaze_note\":\"glancing performer-right across workbench\",\"easing\":\"hold\",\"speech_cue\":null},{\"frame\":10,\"label\":\"pre-dart bench anchor\",\"emotion\":\"relaxed\",\"expression\":{\"eyeLookInLeft\":0.34,\"eyeLookOutRight\":0.36,\"mouthSmileLeft\":0.18,\"mouthSmileRight\":0.26},\"head_stretch\":0.0,\"gaze_note\":\"holds casual glance right before spring pops\",\"easing\":\"snap\",\"speech_cue\":null},{\"frame\":14,\"label\":\"eye-dart snap to spring\",\"emotion\":\"startled\",\"expression\":{\"eyeLookInLeft\":0.70,\"eyeLookOutRight\":0.72,\"browOuterUpRight\":0.36,\"browInnerUp\":0.28,\"eyeWideLeft\":0.26,\"eyeWideRight\":0.28},\"head_stretch\":0.02,\"gaze_note\":\"eyes whip performer-right 4 frames ahead of double-take\",\"easing\":\"snap\",\"speech_cue\":null},{\"frame\":19,\"label\":\"anticipation squash blink\",\"emotion\":\"anticipation\",\"expression\":{\"eyeBlinkLeft\":0.98,\"eyeBlinkRight\":0.98,\"browDownLeft\":0.36,\"browDownRight\":0.30,\"mouthPressLeft\":0.44,\"mouthPressRight\":0.38},\"head_stretch\":-0.07,\"gaze_note\":\"compressed blink right before pop reveal\",\"easing\":\"snap\",\"speech_cue\":null},{\"frame\":26,\"label\":\"elastic double-take gasp\",\"emotion\":\"shock\",\"expression\":{\"eyeLookInLeft\":0.54,\"eyeLookOutRight\":0.56,\"eyeWideLeft\":0.86,\"eyeWideRight\":0.90,\"browInnerUp\":0.84,\"browOuterUpLeft\":0.66,\"browOuterUpRight\":0.74,\"jawOpen\":0.76,\"mouthFunnel\":0.58,\"eyeLookUpLeft\":0.22,\"eyeLookUpRight\":0.22},\"head_stretch\":0.11,\"gaze_note\":\"wide eyes locked on popped spring\",\"easing\":\"ease_in_out\",\"speech_cue\":\"sharp inhale gasp\"},{\"frame\":44,\"label\":\"sly recovery to camera\",\"emotion\":\"amused\",\"expression\":{\"eyeSquintLeft\":0.24,\"eyeSquintRight\":0.16,\"browDownLeft\":0.24,\"browOuterUpRight\":0.52,\"mouthSmileLeft\":0.48,\"mouthSmileRight\":0.18,\"mouthDimpleLeft\":0.34,\"mouthLeft\":0.18},\"head_stretch\":-0.03,\"gaze_note\":\"eyes return straight to lens\",\"easing\":\"ease_in_out\",\"speech_cue\":null},{\"frame\":54,\"label\":\"pre-wink smirk anchor\",\"emotion\":\"amused\",\"expression\":{\"eyeSquintLeft\":0.28,\"eyeSquintRight\":0.16,\"browDownLeft\":0.26,\"browOuterUpRight\":0.62,\"mouthSmileLeft\":0.60,\"mouthSmileRight\":0.22,\"mouthDimpleLeft\":0.38,\"mouthLeft\":0.20},\"head_stretch\":-0.01,\"gaze_note\":\"holds lens contact right before left eye winks\",\"easing\":\"snap\",\"speech_cue\":null},{\"frame\":58,\"label\":\"crooked left wink peak\",\"emotion\":\"playful\",\"expression\":{\"eyeBlinkLeft\":0.98,\"eyeWideRight\":0.24,\"cheekSquintLeft\":0.56,\"cheekSquintRight\":0.18,\"browDownLeft\":0.30,\"browOuterUpRight\":0.78,\"mouthSmileLeft\":0.82,\"mouthSmileRight\":0.28,\"mouthDimpleLeft\":0.44,\"mouthLeft\":0.22,\"jawOpen\":0.10},\"head_stretch\":0.03,\"gaze_note\":\"performer-left eye winks while right eye holds audience gaze\",\"easing\":\"hold\",\"speech_cue\":\"quiet chuckle\"},{\"frame\":72,\"label\":\"wink release grin\",\"emotion\":\"confident\",\"expression\":{\"eyeSquintLeft\":0.26,\"eyeSquintRight\":0.20,\"cheekSquintLeft\":0.42,\"cheekSquintRight\":0.34,\"browOuterUpRight\":0.32,\"mouthSmileLeft\":0.64,\"mouthSmileRight\":0.48,\"mouthDimpleLeft\":0.26,\"mouthDimpleRight\":0.18},\"head_stretch\":0.01,\"gaze_note\":\"direct warm lens contact\",\"easing\":\"ease_in_out\",\"speech_cue\":null},{\"frame\":84,\"label\":\"end hold grin\",\"emotion\":\"confident\",\"expression\":{\"eyeSquintLeft\":0.26,\"eyeSquintRight\":0.20,\"cheekSquintLeft\":0.42,\"cheekSquintRight\":0.34,\"browOuterUpRight\":0.32,\"mouthSmileLeft\":0.64,\"mouthSmileRight\":0.48,\"mouthDimpleLeft\":0.26,\"mouthDimpleRight\":0.18},\"head_stretch\":0.01,\"gaze_note\":\"clean hold to shot end\",\"easing\":\"hold\",\"speech_cue\":null}]}",
+        "beatCount": 10
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "id": "valid-52-channel-arkit-track",
+      "given": "A facial acting brief with fps, durationFrames, and character/shot identifiers.",
+      "expect": "Accept only when trackJson deserializes cleanly into FacialPerformanceTrack and passes FacialPerformanceTrack::validate() with strictly ascending beat frames in 0..=duration_frames, valid 52 ARKit channel names in 0.0..=1.0, head_stretch in -0.10..=0.14, and valid BeatEasing values."
+    },
+    {
+      "id": "eye-dart-blink-and-asymmetry",
+      "given": "An emotional shift or gaze turn across a multi-second shot.",
+      "expect": "Accept when outgoing easing on pre-dart/pre-blink anchor beats snaps gaze 3 to 5 frames ahead of major turns or reveals, blinks close cleanly without blanking active effort, eyeWide stays restrained outside brief shock peaks, jaw shapes vary across beats, and left/right expressive weights use natural asymmetry (0.08 to 0.25 offset)."
+    },
+    {
+      "id": "reject-mutual-exclusion-contradictions",
+      "given": "A candidate track combining mouthClose > 0.70 with tongueOut > 0.45, or eyeBlinkLeft/Right > 0.85 with eyeWideLeft/Right > 0.50 on the same frame.",
+      "expect": "Reject via FacialPerformanceTrack::validate() with explicit channel conflict diagnostics."
+    },
+    {
+      "id": "reject-unknown-channels-and-out-of-range-stretch",
+      "given": "A draft containing misspelled ARKit keys, weights outside 0.0..=1.0, head_stretch outside -0.10..=0.14, or unsorted/duplicate beat frames.",
+      "expect": "Reject before rendering with structured Rust validation errors."
+    }
+  ]
+}
