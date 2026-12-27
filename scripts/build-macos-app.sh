@@ -34,6 +34,16 @@ chmod +x "${MACOS_DIR}/slate-studio"
 if [ -d "${REPO_ROOT}/skills" ]; then
     cp -R "${REPO_ROOT}/skills" "${RESOURCES_DIR}/skills"
 fi
+mkdir -p "${RESOURCES_DIR}/viewer/papercraft" "${RESOURCES_DIR}/viewer/slate-studio"
+cp -R "${REPO_ROOT}/viewer/papercraft/studio" "${RESOURCES_DIR}/viewer/papercraft/studio"
+cp -R "${REPO_ROOT}/viewer/papercraft/tools" "${RESOURCES_DIR}/viewer/papercraft/tools"
+for f in "${REPO_ROOT}"/viewer/slate-studio/*.mjs; do
+    base="$(basename "$f")"
+    case "$base" in
+        studio-ui.mjs|*.test.mjs) continue ;;
+        *) cp "$f" "${RESOURCES_DIR}/viewer/slate-studio/${base}" ;;
+    esac
+done
 
 cat > "${CONTENTS}/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

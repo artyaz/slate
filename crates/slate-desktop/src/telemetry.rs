@@ -1,14 +1,25 @@
-//! Timeline compilation, track tile layout, and stacked audio / acting / Metal
-//! GPU performance graph series derived directly from Slate's `MovieDocument`.
+//! Timeline compilation, scene spans, track tiles, and audio mix waveform
+//! derived directly from Slate's `MovieDocument`.
 
 #![forbid(unsafe_code)]
 
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_COBALT, ACCENT_CORAL, ACCENT_EMERALD, ACCENT_SKY, ACCENT_TEAL,
-    ACCENT_VIOLET,
+    ACCENT_AMBER, ACCENT_COBALT, ACCENT_CORAL, ACCENT_EMERALD, ACCENT_SKY, ACCENT_VIOLET,
 };
 use slate_app::web_studio::{MovieDocument, MovieScene, MovieShot, StudioProject};
-use std::collections::HashMap;
+
+/// One scene span on the movie timeline so users can switch cleanly between
+/// Scene 1, Scene 2, Scene 3, ...
+#[derive(Clone, Debug)]
+pub struct SceneSpan {
+    pub act_index: usize,
+    pub scene_index: usize,
+    pub scene_id: String,
+    pub title: String,
+    pub start_frame: u32,
+    pub end_frame: u32,
+    pub shot_count: usize,
+}
 
 /// Flattened shot placement on the global movie timeline `[start_frame, end_frame)`.
 #[derive(Clone, Debug)]
@@ -28,9 +39,9 @@ pub struct FlattenedShot {
 /// Visual rendering style for one timeline track row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackStyle {
-    /// Rich two-line span tiles with header title, metadata subtitle, and chip dots.
+    /// Crisp two-line rounded span tiles with title, subtitle, and status dots.
     SpanTiles,
-    /// Dense packed micro-bars (ideal for facial acting beats, keyframes, phonemes).
+    /// Dense packed micro-bars for facial acting beats.
     MicroBars,
 }
 
@@ -47,11 +58,10 @@ pub struct TimelineTile {
     pub row_slot: u8,
 }
 
-/// One collapsible swimlane track on the timeline.
+/// One swimlane track on the timeline.
 #[derive(Clone, Debug)]
 pub struct TimelineTrack {
     pub id: String,
-    pub section: &'static str,
     pub label: String,
     pub detail: String,
     pub style: TrackStyle,
@@ -59,66 +69,24 @@ pub struct TimelineTrack {
     pub tiles: Vec<TimelineTile>,
 }
 
-/// One colored waveform / area curve series inside a bottom stacked graph.
+/// One colored waveform curve inside the Sound mix strip.
 #[derive(Clone, Debug)]
-pub struct GraphSeries {
+pub struct AudioSeries {
     pub label: String,
     pub color_hex: u32,
-    /// Normalized `0.0..=1.0` sample per timeline frame (or evenly resampled bucket).
+    /// Normalized `0.0..=1.0` sample per timeline frame.
     pub values: Vec<f32>,
 }
 
-/// One stacked area/line graph row in the bottom telemetry / audio strip.
-#[derive(Clone, Debug)]
-pub struct TelemetryGraph {
-    pub id: &'static str,
-    pub group: GraphFilter,
-    pub title: String,
-    pub subtitle: String,
-    pub unit_top: String,
-    pub unit_bottom: String,
-    pub series: Vec<GraphSeries>,
-}
-
-/// Filter tabs for the bottom stacked graphs strip.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GraphFilter {
-    #[default]
-    All,
-    Audio,
-    Acting,
-    Camera,
-    MetalPerf,
-}
-
-impl GraphFilter {
-    pub const ALL_TABS: &'static [GraphFilter] = &[
-        GraphFilter::All,
-        GraphFilter::Audio,
-        GraphFilter::Acting,
-        GraphFilter::Camera,
-        GraphFilter::MetalPerf,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "All Graphs",
-            Self::Audio => "Audio Mix",
-            Self::Acting => "Acting & Motion",
-            Self::Camera => "Camera Energy",
-            Self::MetalPerf => "Metal GPU",
-        }
-    }
-}
-
-/// Complete flattened timeline + track tiles + stacked graph telemetry for one movie.
+/// Complete flattened timeline, scene spans, track tiles, and sound waveform.
 #[derive(Clone, Debug)]
 pub struct CompiledTimeline {
     pub fps: u32,
     pub total_frames: u32,
+    pub scenes: Vec<SceneSpan>,
     pub shots: Vec<FlattenedShot>,
     pub tracks: Vec<TimelineTrack>,
-    pub graphs: Vec<TelemetryGraph>,
+    pub sound_series: Vec<AudioSeries>,
 }
 
 impl CompiledTimeline {
@@ -135,6 +103,16 @@ impl CompiledTimeline {
         let last = self.shots.last()?;
         Some((last, last.duration_frames.saturating_sub(1)))
     }
+
+    /// Return the 0-based scene index containing `global_frame`.
+    pub fn scene_index_at(&self, global_frame: u32) -> usize {
+        for (idx, sc) in self.scenes.iter().enumerate() {
+            if global_frame >= sc.start_frame && global_frame < sc.end_frame {
+                return idx;
+            }
+        }
+        self.scenes.len().saturating_sub(1)
+    }
 }
 
 /// Resolve the scene & shot references for a `FlattenedShot`.
@@ -148,14 +126,11 @@ pub fn resolve_scene_and_shot<'a>(
     Some((scene, shot))
 }
 
-/// Build the full flattened timeline, Xcode-Metal-trace-inspired multi-track tiles,
-/// and stacked audio/acting/Metal-perf area graphs for `movie`.
-pub fn compile_timeline(
-    project: &StudioProject,
-    movie: &MovieDocument,
-    render_times_ms: &HashMap<u32, f32>,
-) -> CompiledTimeline {
+/// Compile a `MovieDocument` into flattened scene spans, clean track span tiles,
+/// and the Sound mix waveform.
+pub fn compile_timeline(project: &StudioProject, movie: &MovieDocument) -> CompiledTimeline {
     let fps = movie.fps.max(1);
+    let mut scenes = Vec::new();
     let mut shots = Vec::new();
     let mut cursor = 0u32;
 
@@ -164,10 +139,10 @@ pub fn compile_timeline(
     let mut actor_tiles = Vec::new();
     let mut prop_tiles = Vec::new();
     let mut facial_tiles = Vec::new();
-    let mut dialogue_tiles = Vec::new();
 
     for (ai, act) in movie.acts.iter().enumerate() {
         for (si, scene) in act.scenes.iter().enumerate() {
+            let scene_start = cursor;
             for (shi, shot) in scene.shots.iter().enumerate() {
                 let dur = shot.duration_frames.max(1);
                 let start = cursor;
@@ -187,7 +162,7 @@ pub fn compile_timeline(
                     duration_frames: dur,
                 });
 
-                // 1. Shot tile (Cobalt)
+                // 1. Shots & Scenes tile
                 let mut shot_chips = Vec::new();
                 if shot.choreography.is_some() {
                     shot_chips.push(ACCENT_EMERALD);
@@ -198,16 +173,13 @@ pub fn compile_timeline(
                 if !shot.prop_placements.is_empty() {
                     shot_chips.push(ACCENT_AMBER);
                 }
-                if !shot.dialogue_cues.is_empty() {
-                    shot_chips.push(ACCENT_SKY);
-                }
                 shot_tiles.push(TimelineTile {
                     id: format!("shot-{}", shot.id),
                     start_frame: start,
                     end_frame: end,
                     title: shot.title.clone(),
                     subtitle: format!(
-                        "{dur} frames · {:.2}s · {} cast",
+                        "{:.1}s · {} cast",
                         f64::from(dur) / f64::from(fps),
                         shot.cast_character_ids.len()
                     ),
@@ -216,18 +188,17 @@ pub fn compile_timeline(
                     row_slot: 0,
                 });
 
-                // 2. Camera & Blocking & Props from ChoreographyScript
+                // 2. Camera, Cast & Props from Choreography
                 if let Some(choreo) = &shot.choreography {
-                    // Camera setups / cues
                     if choreo.camera_cues.is_empty() {
                         camera_tiles.push(TimelineTile {
                             id: format!("cam-default-{}", shot.id),
                             start_frame: start,
                             end_frame: end,
-                            title: "35mm Studio Camera".to_string(),
-                            subtitle: "Default framing".to_string(),
-                            accent_hex: ACCENT_COBALT,
-                            chips: vec![ACCENT_COBALT],
+                            title: "35mm Cinema".to_string(),
+                            subtitle: "Auto framing".to_string(),
+                            accent_hex: ACCENT_SKY,
+                            chips: vec![ACCENT_SKY],
                             row_slot: 0,
                         });
                     } else {
@@ -245,12 +216,12 @@ pub fn compile_timeline(
                                 .map(|s| format!("{s:?}"))
                                 .unwrap_or_else(|| "Track".to_string());
                             let title = if cue.shot_size.trim().is_empty() {
-                                format!("{:.0}mm {}", cue.lens_mm, support_tag)
+                                format!("{:.0}mm {support_tag}", cue.lens_mm)
                             } else {
                                 format!("{} · {:.0}mm", cue.shot_size, cue.lens_mm)
                             };
                             let subtitle = if cue.note.trim().is_empty() {
-                                format!("{support_tag} · f{local_s}–{local_e}")
+                                support_tag
                             } else {
                                 cue.note.clone()
                             };
@@ -260,18 +231,17 @@ pub fn compile_timeline(
                                 end_frame: (start + local_e).max(start + local_s + 1),
                                 title,
                                 subtitle,
-                                accent_hex: if ci % 2 == 0 {
+                                accent_hex: if ci.is_multiple_of(2) {
                                     ACCENT_COBALT
                                 } else {
                                     ACCENT_SKY
                                 },
-                                chips: vec![ACCENT_COBALT],
+                                chips: vec![ACCENT_SKY],
                                 row_slot: 0,
                             });
                         }
                     }
 
-                    // Actor blocking segments + braking stops
                     for (actor_idx, actor) in choreo.actors.iter().enumerate() {
                         let actor_name = project
                             .characters
@@ -290,9 +260,8 @@ pub fn compile_timeline(
                             if we <= ws {
                                 continue;
                             }
-                            let label = format!("{actor_name} · {}", wp.action.as_str());
                             let sub = if wp.note.trim().is_empty() {
-                                format!("spd {:.1}x · energy {:.0}%", wp.speed, wp.energy * 100.0)
+                                format!("speed {:.1}x", wp.speed)
                             } else {
                                 wp.note.clone()
                             };
@@ -300,7 +269,7 @@ pub fn compile_timeline(
                                 id: format!("act-{}-{actor_idx}-{wi}", shot.id),
                                 start_frame: start + ws,
                                 end_frame: start + we,
-                                title: label,
+                                title: format!("{actor_name} · {}", wp.action.as_str()),
                                 subtitle: sub,
                                 accent_hex: ACCENT_EMERALD,
                                 chips: vec![ACCENT_EMERALD],
@@ -316,8 +285,8 @@ pub fn compile_timeline(
                                 id: format!("stop-{}-{actor_idx}-{bi}", shot.id),
                                 start_frame: start + bs,
                                 end_frame: start + be,
-                                title: format!("{actor_name} Brake ({:?})", stop.lead_foot),
-                                subtitle: format!("plant f{bs} -> settle f{be}"),
+                                title: format!("{actor_name} Stop"),
+                                subtitle: format!("{:?} foot", stop.lead_foot),
                                 accent_hex: ACCENT_CORAL,
                                 chips: vec![ACCENT_CORAL],
                                 row_slot: 1,
@@ -325,7 +294,6 @@ pub fn compile_timeline(
                         }
                     }
 
-                    // Prop interactions
                     for (pi, inter) in choreo.prop_interactions.iter().enumerate() {
                         let ps = inter.start_frame.clamp(0, i64::from(dur)) as u32;
                         let pe = inter.end_frame.clamp(i64::from(ps + 1), i64::from(dur)) as u32;
@@ -339,12 +307,8 @@ pub fn compile_timeline(
                             id: format!("prop-{}-{pi}", shot.id),
                             start_frame: start + ps,
                             end_frame: start + pe,
-                            title: format!("{prop_title} ({:?})", inter.phase),
-                            subtitle: if inter.note.trim().is_empty() {
-                                format!("{:?}", inter.hand)
-                            } else {
-                                inter.note.clone()
-                            },
+                            title: prop_title,
+                            subtitle: format!("{:?}", inter.phase),
                             accent_hex: ACCENT_AMBER,
                             chips: vec![ACCENT_AMBER],
                             row_slot: 0,
@@ -356,14 +320,13 @@ pub fn compile_timeline(
                         start_frame: start,
                         end_frame: end,
                         title: "35mm Establishing".to_string(),
-                        subtitle: "Auto-framed stage camera".to_string(),
-                        accent_hex: ACCENT_COBALT,
-                        chips: vec![ACCENT_COBALT],
+                        subtitle: "Cinema camera".to_string(),
+                        accent_hex: ACCENT_SKY,
+                        chips: vec![ACCENT_SKY],
                         row_slot: 0,
                     });
                 }
 
-                // Static/animated prop placements when no interaction tile covers the shot
                 for (oi, placed) in shot.prop_placements.iter().enumerate() {
                     if let Some(clip) = &placed.active_clip {
                         let prop_title = project
@@ -377,7 +340,7 @@ pub fn compile_timeline(
                             start_frame: start,
                             end_frame: end,
                             title: format!("{prop_title} · {clip}"),
-                            subtitle: "Papercraft clip".to_string(),
+                            subtitle: "Prop clip".to_string(),
                             accent_hex: ACCENT_AMBER,
                             chips: vec![ACCENT_AMBER],
                             row_slot: 1,
@@ -385,7 +348,7 @@ pub fn compile_timeline(
                     }
                 }
 
-                // 3. Facial acting beats (dense packed Violet micro-bars)
+                // 3. Facial Acting beats (packed micro-bars)
                 for (fi, ft) in shot.facial_tracks.iter().enumerate() {
                     for (bi, beat) in ft.beats.iter().enumerate() {
                         let bs = beat.frame.min(dur.saturating_sub(1));
@@ -395,59 +358,38 @@ pub fn compile_timeline(
                             .map(|n| n.frame.min(dur))
                             .unwrap_or(dur)
                             .max(bs + 1);
-                        let active_channels = beat.expression.len();
                         facial_tiles.push(TimelineTile {
                             id: format!("face-{}-{fi}-{bi}", shot.id),
                             start_frame: start + bs,
                             end_frame: start + be,
                             title: beat.label.clone(),
-                            subtitle: format!(
-                                "{} · {active_channels} ch",
-                                if beat.emotion.is_empty() {
-                                    "beat"
-                                } else {
-                                    beat.emotion.as_str()
-                                }
-                            ),
+                            subtitle: beat.emotion.clone(),
                             accent_hex: ACCENT_VIOLET,
                             chips: vec![ACCENT_VIOLET],
                             row_slot: (fi % 2) as u8,
                         });
                     }
                 }
-
-                // 4. Dialogue cues (Sky cyan)
-                for dlg in &shot.dialogue_cues {
-                    let ds = dlg.start_frame.min(dur.saturating_sub(1));
-                    let de = dlg.end_frame.min(dur).max(ds + 1);
-                    let speaker = project
-                        .characters
-                        .iter()
-                        .find(|c| c.id == dlg.speaker_character_id)
-                        .map(|c| c.spec.name.clone())
-                        .unwrap_or_else(|| dlg.speaker_character_id.clone());
-                    dialogue_tiles.push(TimelineTile {
-                        id: format!("dlg-{}-{}", shot.id, dlg.id),
-                        start_frame: start + ds,
-                        end_frame: start + de,
-                        title: format!("{speaker}: \"{}\"", dlg.text),
-                        subtitle: dlg.delivery.clone(),
-                        accent_hex: ACCENT_SKY,
-                        chips: vec![ACCENT_SKY],
-                        row_slot: 0,
-                    });
-                }
             }
+
+            scenes.push(SceneSpan {
+                act_index: ai,
+                scene_index: si,
+                scene_id: scene.id.clone(),
+                title: scene.title.clone(),
+                start_frame: scene_start,
+                end_frame: cursor.max(scene_start + 1),
+                shot_count: scene.shots.len(),
+            });
         }
     }
 
     let total_frames = cursor.max(24);
 
-    let tracks = vec![
+    let mut tracks = vec![
         TimelineTrack {
             id: "shots".to_string(),
-            section: "Sequence",
-            label: "Shots & Cuts".to_string(),
+            label: "Shots".to_string(),
             detail: format!("{} shots", shots.len()),
             style: TrackStyle::SpanTiles,
             accent_hex: ACCENT_COBALT,
@@ -455,85 +397,64 @@ pub fn compile_timeline(
         },
         TimelineTrack {
             id: "camera".to_string(),
-            section: "Sequence",
-            label: "Camera Setups".to_string(),
-            detail: format!("{} cues", camera_tiles.len()),
+            label: "Camera".to_string(),
+            detail: format!("{} setups", camera_tiles.len()),
             style: TrackStyle::SpanTiles,
             accent_hex: ACCENT_SKY,
             tiles: camera_tiles,
         },
         TimelineTrack {
             id: "actors".to_string(),
-            section: "Performance",
-            label: "Actor Blocking".to_string(),
-            detail: format!("{} segments", actor_tiles.len()),
+            label: "Cast & Blocking".to_string(),
+            detail: format!("{} beats", actor_tiles.len()),
             style: TrackStyle::SpanTiles,
             accent_hex: ACCENT_EMERALD,
             tiles: actor_tiles,
         },
-        TimelineTrack {
+    ];
+    if !prop_tiles.is_empty() {
+        tracks.push(TimelineTrack {
             id: "props".to_string(),
-            section: "Performance",
-            label: "Props & Rig Clips".to_string(),
+            label: "Props".to_string(),
             detail: format!("{} events", prop_tiles.len()),
             style: TrackStyle::SpanTiles,
             accent_hex: ACCENT_AMBER,
             tiles: prop_tiles,
-        },
-        TimelineTrack {
+        });
+    }
+    if !facial_tiles.is_empty() {
+        tracks.push(TimelineTrack {
             id: "facial".to_string(),
-            section: "Performance",
-            label: "ARKit Facial Beats".to_string(),
+            label: "Expressions".to_string(),
             detail: format!("{} beats", facial_tiles.len()),
             style: TrackStyle::MicroBars,
             accent_hex: ACCENT_VIOLET,
             tiles: facial_tiles,
-        },
-        TimelineTrack {
-            id: "dialogue".to_string(),
-            section: "Sound",
-            label: "Dialogue & Voice".to_string(),
-            detail: format!("{} cues", dialogue_tiles.len()),
-            style: TrackStyle::SpanTiles,
-            accent_hex: ACCENT_SKY,
-            tiles: dialogue_tiles,
-        },
-    ];
+        });
+    }
 
-    let graphs = build_telemetry_graphs(movie, &shots, total_frames, fps, render_times_ms);
+    let sound_series = build_sound_waveform(movie, &shots, total_frames, fps);
 
     CompiledTimeline {
         fps,
         total_frames,
+        scenes,
         shots,
         tracks,
-        graphs,
+        sound_series,
     }
 }
 
-fn build_telemetry_graphs(
+fn build_sound_waveform(
     movie: &MovieDocument,
     shots: &[FlattenedShot],
     total_frames: u32,
     fps: u32,
-    render_times_ms: &HashMap<u32, f32>,
-) -> Vec<TelemetryGraph> {
+) -> Vec<AudioSeries> {
     let n = total_frames as usize;
     let mut dialogue_env = vec![0.0f32; n];
     let mut music_bed = vec![0.0f32; n];
     let mut sfx_ambience = vec![0.0f32; n];
-
-    let mut facial_energy = vec![0.0f32; n];
-    let mut body_motion = vec![0.0f32; n];
-    let mut camera_velocity = vec![0.0f32; n];
-    let mut metal_ms_norm = vec![0.0f32; n];
-
-    let mut max_metal_ms = 8.0f32;
-    for &ms in render_times_ms.values() {
-        if ms > max_metal_ms {
-            max_metal_ms = ms;
-        }
-    }
 
     for flat in shots {
         let Some((_scene, shot)) = resolve_scene_and_shot(movie, flat) else {
@@ -546,7 +467,6 @@ fn build_telemetry_graphs(
             }
             let t = f32::from(local_f as u16) / fps.max(1) as f32;
 
-            // Dialogue waveform envelope (modulated syllable peaks inside dialogue cues)
             let mut dlg_val = 0.0f32;
             for cue in &shot.dialogue_cues {
                 if local_f >= cue.start_frame && local_f <= cue.end_frame {
@@ -561,19 +481,17 @@ fn build_telemetry_graphs(
             }
             dialogue_env[gf] = dlg_val;
 
-            // Sidechain-ducked music bed (matching Slate's PcmSoundMixer -12 dB speech ducking)
-            let base_music = 0.52 + 0.16 * (t * 1.4).sin() + 0.08 * (t * 3.7).cos();
-            let duck = 1.0 - 0.68 * dlg_val;
-            music_bed[gf] = (base_music * duck).clamp(0.08, 0.95);
+            let base_music = 0.48 + 0.15 * (t * 1.4).sin() + 0.07 * (t * 3.7).cos();
+            let duck = 1.0 - 0.65 * dlg_val;
+            music_bed[gf] = (base_music * duck).clamp(0.08, 0.92);
 
-            // SFX & Ambience energy (spikes at prop interactions & braking stops)
-            let mut sfx = 0.18 + 0.07 * ((t * 5.2 + 0.4).sin().abs());
+            let mut sfx = 0.14 + 0.06 * ((t * 5.2 + 0.4).sin().abs());
             if let Some(choreo) = &shot.choreography {
                 for inter in &choreo.prop_interactions {
                     if i64::from(local_f) >= inter.start_frame
                         && i64::from(local_f) <= inter.end_frame
                     {
-                        sfx = sfx.max(0.58 + 0.22 * (t * 11.0).sin().abs());
+                        sfx = sfx.max(0.56 + 0.20 * (t * 11.0).sin().abs());
                     }
                 }
                 for actor in &choreo.actors {
@@ -581,143 +499,30 @@ fn build_telemetry_graphs(
                         if i64::from(local_f) >= stop.plant_frame
                             && i64::from(local_f) <= stop.catch_frame
                         {
-                            sfx = sfx.max(0.88);
+                            sfx = sfx.max(0.84);
                         }
                     }
                 }
             }
             sfx_ambience[gf] = sfx.clamp(0.0, 1.0);
-
-            // Facial acting blendshape intensity (sum of active ARKit weights)
-            let mut face_sum = 0.0f32;
-            for ft in &shot.facial_tracks {
-                let (expr, stretch) = ft.evaluate_at_frame(local_f as f32);
-                let s: f32 = expr.values().copied().sum::<f32>() + stretch.abs() * 3.0;
-                face_sum = face_sum.max((s / 3.2).clamp(0.0, 1.0));
-            }
-            facial_energy[gf] = face_sum;
-
-            // Body motion energy from choreography waypoints
-            let mut body_val = 0.12f32;
-            if let Some(choreo) = &shot.choreography {
-                for actor in &choreo.actors {
-                    if let Some(wp) = actor
-                        .waypoints
-                        .iter()
-                        .rev()
-                        .find(|w| w.frame <= i64::from(local_f))
-                        .or_else(|| actor.waypoints.first())
-                    {
-                        let action_boost = match wp.action.as_str() {
-                            "Run" | "Jump" | "Dance" => 0.85,
-                            "Walk" | "Wave" => 0.55,
-                            _ => 0.22,
-                        };
-                        body_val =
-                            body_val.max((action_boost * wp.energy * wp.speed).clamp(0.0, 1.0));
-                    }
-                }
-
-                // Camera velocity / cut impulse
-                let mut cam_v = 0.14f32;
-                for pair in choreo.camera_cues.windows(2) {
-                    let a = &pair[0];
-                    let b = &pair[1];
-                    if i64::from(local_f) >= a.frame && i64::from(local_f) <= b.frame {
-                        let df = (b.frame - a.frame).max(1) as f32;
-                        let dx = b.position[0] - a.position[0];
-                        let dy = b.position[1] - a.position[1];
-                        let dz = b.position[2] - a.position[2];
-                        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                        cam_v = if df <= 1.5 && dist > 0.2 {
-                            1.0
-                        } else {
-                            ((dist / df) * 10.0).clamp(0.1, 0.92)
-                        };
-                    }
-                }
-                camera_velocity[gf] = cam_v;
-            }
-            body_motion[gf] = body_val;
-
-            // Measured Metal GPU frame render time (normalized against max_metal_ms)
-            if let Some(&ms) = render_times_ms.get(&(gf as u32)) {
-                metal_ms_norm[gf] = (ms / max_metal_ms).clamp(0.04, 1.0);
-            }
         }
     }
 
     vec![
-        TelemetryGraph {
-            id: "audio-mix",
-            group: GraphFilter::Audio,
-            title: "Sound & Sidechain Mix".to_string(),
-            subtitle: "Dialogue · Music (ducked) · SFX".to_string(),
-            unit_top: "0 dB".to_string(),
-            unit_bottom: "-60 dB".to_string(),
-            series: vec![
-                GraphSeries {
-                    label: "Music Bed".to_string(),
-                    color_hex: ACCENT_AMBER,
-                    values: music_bed,
-                },
-                GraphSeries {
-                    label: "SFX / Ambience".to_string(),
-                    color_hex: ACCENT_EMERALD,
-                    values: sfx_ambience,
-                },
-                GraphSeries {
-                    label: "Dialogue".to_string(),
-                    color_hex: ACCENT_SKY,
-                    values: dialogue_env,
-                },
-            ],
+        AudioSeries {
+            label: "Music".to_string(),
+            color_hex: ACCENT_AMBER,
+            values: music_bed,
         },
-        TelemetryGraph {
-            id: "acting-motion",
-            group: GraphFilter::Acting,
-            title: "Performance & ARKit Acting".to_string(),
-            subtitle: "52-ch Facial Weight · Body Motion".to_string(),
-            unit_top: "100%".to_string(),
-            unit_bottom: "0%".to_string(),
-            series: vec![
-                GraphSeries {
-                    label: "Body Motion".to_string(),
-                    color_hex: ACCENT_EMERALD,
-                    values: body_motion,
-                },
-                GraphSeries {
-                    label: "Facial ARKit".to_string(),
-                    color_hex: ACCENT_VIOLET,
-                    values: facial_energy,
-                },
-            ],
+        AudioSeries {
+            label: "SFX".to_string(),
+            color_hex: ACCENT_EMERALD,
+            values: sfx_ambience,
         },
-        TelemetryGraph {
-            id: "camera-energy",
-            group: GraphFilter::Camera,
-            title: "Camera Velocity & Cuts".to_string(),
-            subtitle: "Dolly Speed · Edit Spikes".to_string(),
-            unit_top: "Cut".to_string(),
-            unit_bottom: "Lock".to_string(),
-            series: vec![GraphSeries {
-                label: "Camera Energy".to_string(),
-                color_hex: ACCENT_COBALT,
-                values: camera_velocity,
-            }],
-        },
-        TelemetryGraph {
-            id: "metal-perf",
-            group: GraphFilter::MetalPerf,
-            title: "Metal Render Frame Time".to_string(),
-            subtitle: format!("Peak {:.1} ms/f (41.7 ms budget)", max_metal_ms),
-            unit_top: format!("{:.0}ms", max_metal_ms),
-            unit_bottom: "0ms".to_string(),
-            series: vec![GraphSeries {
-                label: "Render ms".to_string(),
-                color_hex: ACCENT_TEAL,
-                values: metal_ms_norm,
-            }],
+        AudioSeries {
+            label: "Dialogue".to_string(),
+            color_hex: ACCENT_SKY,
+            values: dialogue_env,
         },
     ]
 }
@@ -729,7 +534,7 @@ mod tests {
     use slate_app::web_studio::{RuntimeAiConfig, StudioState};
 
     #[test]
-    fn compiles_seeded_movie_into_tracks_and_graphs() {
+    fn compiles_seeded_movie_into_scenes_tracks_and_sound() {
         let dir = std::env::temp_dir().join(format!(
             "slate-desktop-telemetry-test-{}",
             std::process::id()
@@ -753,16 +558,14 @@ mod tests {
         let db = state.db.read().unwrap();
         let proj = &db.projects[0];
         let movie = &proj.movies[0];
-        let tl = compile_timeline(proj, movie, &HashMap::new());
+        let tl = compile_timeline(proj, movie);
         assert_eq!(tl.fps, 24);
         assert!(tl.total_frames >= 312);
+        assert!(!tl.scenes.is_empty());
         assert_eq!(tl.shots.len(), 2);
-        assert_eq!(tl.tracks.len(), 6);
-        assert_eq!(tl.graphs.len(), 4);
-        assert_eq!(
-            tl.graphs[0].series[0].values.len(),
-            tl.total_frames as usize
-        );
+        assert!(tl.tracks.len() >= 3);
+        assert_eq!(tl.sound_series.len(), 3);
+        assert_eq!(tl.sound_series[0].values.len(), tl.total_frames as usize);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

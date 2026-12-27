@@ -9,8 +9,9 @@ use gpui::{
 use gpui_platform::application;
 use slate_desktop::backend::StudioBackend;
 use slate_desktop::studio_app::{
-    bind_studio_keys, NextComment, PrevComment, QuitApp, RenderSequence, SlateStudio,
-    StepNextFrame, StepPrevFrame, TogglePlay,
+    bind_studio_keys, ExportVideo, NextComment, OpenModelsModal, OpenNewFilmModal,
+    OpenNewSceneModal, OpenProjectsModal, PrevComment, QuitApp, RenderSequence, ReviseFromComments,
+    SlateStudio, StepNextFrame, StepPrevFrame, TogglePlay,
 };
 use slate_desktop::text_input::bind_text_input_keys;
 use std::path::PathBuf;
@@ -47,9 +48,23 @@ fn main() {
 
         cx.set_menus([
             Menu::new("Slate Studio").items([
+                MenuItem::action("Models & Endpoints…", OpenModelsModal),
+                MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("Quit Slate Studio", QuitApp),
+            ]),
+            Menu::new("File").items([
+                MenuItem::action("New Film Project…", OpenNewFilmModal),
+                MenuItem::action("Switch Project…", OpenProjectsModal),
+                MenuItem::separator(),
+                MenuItem::action("Export Video (MP4)…", ExportVideo),
+            ]),
+            Menu::new("Scene").items([
+                MenuItem::action("New Scene…", OpenNewSceneModal),
+                MenuItem::action("Revise Scene from Comments", ReviseFromComments),
+                MenuItem::separator(),
+                MenuItem::action("Pre-Render Sequence on Metal", RenderSequence),
             ]),
             Menu::new("Playback").items([
                 MenuItem::action("Play / Pause", TogglePlay),
@@ -58,12 +73,10 @@ fn main() {
                 MenuItem::separator(),
                 MenuItem::action("Previous Comment", PrevComment),
                 MenuItem::action("Next Comment", NextComment),
-                MenuItem::separator(),
-                MenuItem::action("Render Sequence on Metal", RenderSequence),
             ]),
         ]);
 
-        let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1380.0), px(880.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {

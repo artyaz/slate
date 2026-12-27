@@ -1,14 +1,13 @@
 //! Native Metal GPU 3D scene & video frame renderer for Slate Studio.
 //!
-//! On macOS, initializes Apple Metal directly via `wgpu` (`Backends::METAL`)
-//! with a filmic matte-paper WGSL shading pipeline and hardware depth buffer,
-//! rendering 960×540 / 1280×720 frames in milliseconds directly into BGRA
-//! buffers suitable for zero-reencode GPUI `RenderImage` presentation and
-//! direct FFmpeg stdin-pipe MP4 export.
-//!
-//! When running on a headless machine without a GPU adapter (e.g., Linux CI),
-//! automatically falls back to a pure-Rust Z-buffered triangle rasterizer
-//! sharing the exact same scene compiler and lighting math.
+//! Uses Slate's real 3D engine (8,005-vertex sculpted portrait + 52 ARKit
+//! facial blend shapes, procedural 3D hair curls, pattern-compiled cloth-sim
+//! wardrobe garments, anatomical sculpted body, articulated hands & shoes,
+//! locomotion, braking stops, procedural terrain, water, and cinematography)
+//! via the headless zero-Chromium `metal-scene-bridge.mjs` geometry evaluator,
+//! streaming world-space triangle buffers directly into Apple Metal (`wgpu`
+//! `Backends::METAL`) for lightning-fast hardware rasterization into GPUI
+//! `RenderImage` buffers and direct FFmpeg VideoToolbox MP4 export.
 
 #![forbid(unsafe_code)]
 
@@ -16,23 +15,23 @@ use crate::telemetry::{resolve_scene_and_shot, CompiledTimeline};
 use bytemuck::{Pod, Zeroable};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
-use slate_app::web_studio::{
-    CharacterRecord, MovieDocument, MovieScene, MovieShot, PapercraftObjectRecord, StudioProject,
-};
+use slate_app::web_studio::{MovieDocument, MovieShot, PapercraftObjectRecord, StudioProject};
 use slate_media::papercraft::mesh::{
     apply_flex_morph, build_part_mesh, evaluate_part_transforms, local_yxz_matrix, mat4_mul,
     mat4_transform_normal, mat4_transform_point,
 };
 use slate_media::papercraft::Shape;
-use slate_media::{
-    ActorChoreography, CameraSupport, ChoreographyScript, HandBinding, PapercraftSpec, UvMap,
-};
+use slate_media::{PapercraftSpec, UvMap};
 use smallvec::smallvec;
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::process::Stdio;
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
+
+const BRIDGE_MAGIC: u32 = 0x534C_4D31; // "SLM1"
+const BRIDGE_HEADER_BYTES: usize = 16 + 42 * 4; // 184 bytes
 
 /// One lit 3D triangle vertex uploaded to Metal (`wgpu`) or rasterized on CPU.
 #[repr(C)]
@@ -116,32 +115,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dist = length(view_vec);
     let v = view_vec / max(dist, 0.0001);
 
-    // Double-sided matte paper normal orientation
+    // Double-sided tactile shading for paper, cloth, hair strands & foliage
     let nf = select(-n, n, dot(n, v) >= 0.0);
 
-    // Hemisphere ambient fill (sky top + warm ground bounce)
+    // Hemisphere ambient fill (sky zenith + warm ground bounce)
     let hemi = clamp(nf.y * 0.5 + 0.5, 0.0, 1.0);
-    let ambient = mix(cam.sky_horizon.xyz * 0.42, cam.sky_top.xyz * 0.58, hemi);
+    let ambient = mix(cam.sky_horizon.xyz * 0.44 + vec3<f32>(0.08, 0.07, 0.06), cam.sky_top.xyz * 0.52 + vec3<f32>(0.18, 0.19, 0.22), hemi);
 
-    // Wrapped directional key light for tactile matte papercraft folds
+    // Soft wrapped key directional light + subtle cloth/hair specular sheen
     let key_l = normalize(cam.key_dir.xyz);
-    let ndl = clamp((dot(nf, key_l) + 0.22) / 1.22, 0.0, 1.0);
-    let key_light = cam.key_color.xyz * (ndl * 0.92);
+    let ndl = clamp((dot(nf, key_l) + 0.24) / 1.24, 0.0, 1.0);
+    let half_v = normalize(key_l + v);
+    let spec = pow(max(dot(nf, half_v), 0.0), 22.0) * 0.14;
+    let key_light = cam.key_color.xyz * (ndl * 0.94 + spec);
 
-    // Grazing rim light separating silhouette from background
+    // Rim separation light
     let rim_l = normalize(cam.rim_dir.xyz);
     let rim_ndl = max(dot(nf, rim_l), 0.0);
-    let fresnel = pow(1.0 - max(dot(nf, v), 0.0), 2.4);
-    let rim_light = cam.rim_color.xyz * (rim_ndl * 0.35 + fresnel * 0.42);
+    let fresnel = pow(1.0 - max(dot(nf, v), 0.0), 2.5);
+    let rim_light = cam.rim_color.xyz * (rim_ndl * 0.34 + fresnel * 0.38);
 
-    // Subtle ground contact occlusion near y = 0
-    let contact_ao = mix(0.76, 1.0, clamp(in.world_pos.y * 1.4, 0.0, 1.0));
+    // Subtle ground contact occlusion
+    let contact_ao = mix(0.78, 1.0, clamp(in.world_pos.y * 1.1, 0.0, 1.0));
 
     var lit = in.color * (ambient + key_light + rim_light) * contact_ao + in.color * in.emissive;
 
     // Atmospheric distance fog
     let fog_t = clamp((dist - cam.fog_params.y) / max(cam.fog_params.z - cam.fog_params.y, 1.0), 0.0, 1.0);
-    let fog_amt = clamp(fog_t * cam.fog_params.x, 0.0, 0.88);
+    let fog_amt = clamp(fog_t * cam.fog_params.x, 0.0, 0.85);
     lit = mix(lit, cam.sky_horizon.xyz, fog_amt);
 
     let mapped = aces_tonemap(lit);
@@ -156,17 +157,12 @@ pub struct RenderedFrame {
     pub frame_index: u32,
     pub width: u32,
     pub height: u32,
-    /// Tightly packed `width * height * 4` BGRA bytes (GPUI native `RenderImage` format).
     pub bgra: Arc<Vec<u8>>,
-    /// Cached GPUI `RenderImage` backed by `bgra`.
     pub image: Arc<RenderImage>,
-    /// Measured wall-clock render time in milliseconds.
     pub render_ms: f32,
-    /// Active camera lens readout for viewport HUD.
     pub lens_mm: f32,
-    /// Active shot title for viewport HUD.
     pub shot_title: String,
-    /// Active renderer backend label (`"Apple Metal"` / `"Vulkan GPU"` / `"Rust CPU Fallback"`).
+    pub triangle_count: usize,
     pub backend_label: &'static str,
 }
 
@@ -176,9 +172,207 @@ impl std::fmt::Debug for RenderedFrame {
             .field("frame_index", &self.frame_index)
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("triangles", &self.triangle_count)
             .field("render_ms", &self.render_ms)
             .field("backend_label", &self.backend_label)
             .finish()
+    }
+}
+
+/// Persistent headless Node.js worker running Slate's real 3D character, hair,
+/// cloth-sim wardrobe, terrain, water, and cinematography engine (zero Chromium).
+struct SceneEngineBridge {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl SceneEngineBridge {
+    fn spawn(repo_root: &Path) -> Option<Self> {
+        let candidates = [
+            repo_root.join("viewer/papercraft/tools/metal-scene-bridge.mjs"),
+            repo_root.join("engine/papercraft/tools/metal-scene-bridge.mjs"),
+        ];
+        let script = candidates.into_iter().find(|p| p.is_file())?;
+        let mut child = Command::new("node")
+            .arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = BufReader::new(child.stdout.take()?);
+        Some(Self {
+            child,
+            stdin,
+            stdout,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_frame(
+        &mut self,
+        project: &StudioProject,
+        scene: &slate_app::web_studio::MovieScene,
+        shot: &MovieShot,
+        fps: u32,
+        local_frame: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<CompiledFrameScene> {
+        let cache_key = format!(
+            "{}:{}:{}:{}",
+            project.id, project.updated_at, scene.id, shot.id
+        );
+        let req = serde_json::json!({
+            "project": project,
+            "scene": scene,
+            "shot": shot,
+            "fps": fps,
+            "local_frame": local_frame,
+            "width": width,
+            "height": height,
+            "cache_key": cache_key,
+        });
+        let mut line = serde_json::to_string(&req).ok()?;
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).ok()?;
+        self.stdin.flush().ok()?;
+
+        let mut header = [0u8; BRIDGE_HEADER_BYTES];
+        self.stdout.read_exact(&mut header).ok()?;
+        let magic = u32::from_le_bytes(header[0..4].try_into().ok()?);
+        let status = u32::from_le_bytes(header[4..8].try_into().ok()?);
+        let vcount = u32::from_le_bytes(header[8..12].try_into().ok()?) as usize;
+        if magic != BRIDGE_MAGIC || status != 0 {
+            return None;
+        }
+
+        let mut off = 16usize;
+        let read_f32 = |h: &[u8], o: &mut usize| -> f32 {
+            let v = f32::from_le_bytes([h[*o], h[*o + 1], h[*o + 2], h[*o + 3]]);
+            *o += 4;
+            v
+        };
+        let mut vp = [[0.0f32; 4]; 4];
+        for col in &mut vp {
+            for cell in col.iter_mut() {
+                *cell = read_f32(&header, &mut off);
+            }
+        }
+        let cam_pos = [
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+        ];
+        let lens_mm = read_f32(&header, &mut off);
+        let bg_rgb = [
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+        ];
+        let sky_top = [
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+        ];
+        let key_dir = [
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+        ];
+        let key_color = [
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+        ];
+        let rim_dir = [
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+        ];
+        let rim_color = [
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+            read_f32(&header, &mut off),
+        ];
+        let fog_density = read_f32(&header, &mut off);
+        let fog_start = read_f32(&header, &mut off);
+        let fog_end = read_f32(&header, &mut off);
+        let _is_night = read_f32(&header, &mut off);
+
+        let vert_bytes = vcount.checked_mul(std::mem::size_of::<SceneVertex>())?;
+        let mut raw_verts = vec![0u8; vert_bytes];
+        if vert_bytes > 0 {
+            self.stdout.read_exact(&mut raw_verts).ok()?;
+        }
+        let mut vertices: Vec<SceneVertex> = bytemuck::cast_slice(&raw_verts).to_vec();
+
+        // Append animated Papercraft props (built directly in native Rust from spec_json)
+        let time_secs = local_frame as f32 / fps.max(1) as f32;
+        for placement in &shot.prop_placements {
+            let Some(obj) = project.objects.iter().find(|o| o.id == placement.object_id) else {
+                continue;
+            };
+            let mut pos = placement.position;
+            let mut rot = placement.rotation_deg;
+            if let Some(choreo) = &shot.choreography {
+                if let Some(track) = choreo
+                    .prop_tracks
+                    .iter()
+                    .find(|pt| pt.prop_id == placement.object_id)
+                {
+                    if let Some((p, r)) = sample_prop_track(&track.keyframes, local_frame) {
+                        pos = p;
+                        rot = r;
+                    }
+                }
+            }
+            if let Some(terrain) = &scene.terrain {
+                if pos[1].abs() < 0.05 {
+                    pos[1] += terrain.height_at(pos[0], pos[2]);
+                }
+            }
+            append_papercraft_object(
+                &mut vertices,
+                obj,
+                pos,
+                rot,
+                placement.scale,
+                placement.active_clip.as_deref(),
+                time_secs,
+            );
+        }
+
+        let uniform = CameraUniform {
+            view_proj: vp,
+            camera_pos: [cam_pos[0], cam_pos[1], cam_pos[2], 1.0],
+            key_dir: [key_dir[0], key_dir[1], key_dir[2], 0.0],
+            key_color: [key_color[0], key_color[1], key_color[2], 1.0],
+            rim_dir: [rim_dir[0], rim_dir[1], rim_dir[2], 0.0],
+            rim_color: [rim_color[0], rim_color[1], rim_color[2], 1.0],
+            sky_top: [sky_top[0], sky_top[1], sky_top[2], 1.0],
+            sky_horizon: [bg_rgb[0], bg_rgb[1], bg_rgb[2], 1.0],
+            fog_params: [fog_density, fog_start, fog_end, 0.0],
+        };
+
+        Some(CompiledFrameScene {
+            vertices,
+            uniform,
+            bg_rgb,
+            lens_mm,
+            shot_title: shot.title.clone(),
+        })
+    }
+}
+
+impl Drop for SceneEngineBridge {
+    fn drop(&mut self) {
+        let _ = self.stdin.write_all(b"{\"cmd\":\"quit\"}\n");
+        let _ = self.stdin.flush();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -203,40 +397,42 @@ struct GpuRenderTarget {
     staging_buf: wgpu::Buffer,
 }
 
-/// Hardware Metal (macOS) / Vulkan / pure-Rust fallback 3D renderer.
+/// Hardware Apple Metal (`wgpu`) 3D renderer driven by Slate's real character,
+/// hair, cloth-simulation wardrobe, terrain, water, and cinematography engine.
 pub struct MetalRenderer {
     gpu: Option<GpuPipelineState>,
+    bridge: Option<SceneEngineBridge>,
+    repo_root: PathBuf,
 }
 
 impl Default for MetalRenderer {
     fn default() -> Self {
-        Self::new()
+        Self::new(slate_app::web_studio::resolve_repo_root())
     }
 }
 
 impl MetalRenderer {
-    /// Initialize the fastest available GPU backend (`Backends::METAL` on macOS).
-    pub fn new() -> Self {
+    pub fn new(repo_root: PathBuf) -> Self {
         let gpu = pollster::block_on(init_wgpu_pipeline());
-        Self { gpu }
+        let bridge = SceneEngineBridge::spawn(&repo_root);
+        Self {
+            gpu,
+            bridge,
+            repo_root,
+        }
     }
 
-    /// Human-readable active rendering backend name shown in the Studio HUD.
     pub fn backend_summary(&self) -> String {
         match &self.gpu {
             Some(g) => format!("{} ({})", g.backend_label, g.adapter_name),
-            None => "Rust CPU Rasterizer (headless fallback)".to_string(),
+            None => "Rust CPU Rasterizer".to_string(),
         }
     }
 
     pub fn backend_label(&self) -> &'static str {
         self.gpu
             .as_ref()
-            .map_or("Rust CPU Fallback", |g| g.backend_label)
-    }
-
-    pub fn is_hardware_accelerated(&self) -> bool {
-        self.gpu.is_some()
+            .map_or("CPU Fallback", |g| g.backend_label)
     }
 
     /// Render global frame `frame_index` of `movie` at `width x height`.
@@ -253,7 +449,8 @@ impl MetalRenderer {
         let w = width.clamp(160, 1920);
         let h = height.clamp(90, 1080);
 
-        let compiled = compile_frame_geometry(project, movie, timeline, frame_index, w, h);
+        let compiled = self.compile_frame(project, movie, timeline, frame_index, w, h);
+        let triangle_count = compiled.vertices.len() / 3;
         let bgra = match self.gpu.as_mut() {
             Some(gpu) => render_wgpu(gpu, &compiled, w, h),
             None => render_cpu_fallback(&compiled, w, h),
@@ -270,8 +467,70 @@ impl MetalRenderer {
             render_ms,
             lens_mm: compiled.lens_mm,
             shot_title: compiled.shot_title,
+            triangle_count,
             backend_label: self.backend_label(),
         }
+    }
+
+    fn compile_frame(
+        &mut self,
+        project: &StudioProject,
+        movie: &MovieDocument,
+        timeline: &CompiledTimeline,
+        frame_index: u32,
+        width: u32,
+        height: u32,
+    ) -> CompiledFrameScene {
+        let Some((flat, local_frame)) = timeline.locate_frame(frame_index) else {
+            return empty_scene(width, height);
+        };
+        let Some((scene, shot)) = resolve_scene_and_shot(movie, flat) else {
+            return empty_scene(width, height);
+        };
+
+        // Always prefer Slate's real 3D engine (sculpted portrait, hair, cloth wardrobe, terrain)
+        if self.bridge.is_none() {
+            self.bridge = SceneEngineBridge::spawn(&self.repo_root);
+        }
+        if let Some(bridge) = self.bridge.as_mut() {
+            if let Some(frame_scene) = bridge.evaluate_frame(
+                project,
+                scene,
+                shot,
+                movie.fps.max(1),
+                local_frame,
+                width,
+                height,
+            ) {
+                return frame_scene;
+            }
+            // Restart worker once if it died unexpectedly
+            self.bridge = SceneEngineBridge::spawn(&self.repo_root);
+            if let Some(bridge) = self.bridge.as_mut() {
+                if let Some(frame_scene) = bridge.evaluate_frame(
+                    project,
+                    scene,
+                    shot,
+                    movie.fps.max(1),
+                    local_frame,
+                    width,
+                    height,
+                ) {
+                    return frame_scene;
+                }
+            }
+        }
+
+        // Minimal fallback if Node.js is unavailable on host: terrain + props only (no stickmen!)
+        fallback_terrain_and_props(
+            project,
+            scene,
+            shot,
+            movie.fps.max(1),
+            local_frame,
+            width,
+            height,
+        )
     }
 }
 
@@ -322,7 +581,7 @@ async fn init_wgpu_pipeline() -> Option<GpuPipelineState> {
         .ok()?;
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("slate-papercraft-metal-shader"),
+        label: Some("slate-metal-shader"),
         source: wgpu::ShaderSource::Wgsl(WGSL_SHADER.into()),
     });
 
@@ -390,7 +649,7 @@ async fn init_wgpu_pipeline() -> Option<GpuPipelineState> {
     };
 
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("slate-papercraft-metal-pipeline"),
+        label: Some("slate-metal-pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
@@ -412,7 +671,7 @@ async fn init_wgpu_pipeline() -> Option<GpuPipelineState> {
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None, // double-sided paper geometry
+            cull_mode: None,
             unclipped_depth: false,
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
@@ -545,9 +804,9 @@ fn render_wgpu(
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: f64::from(scene.bg_rgb[0]),
-                        g: f64::from(scene.bg_rgb[1]),
-                        b: f64::from(scene.bg_rgb[2]),
+                        r: f64::from(scene.bg_rgb[0].powf(1.0 / 2.2)),
+                        g: f64::from(scene.bg_rgb[1].powf(1.0 / 2.2)),
+                        b: f64::from(scene.bg_rgb[2].powf(1.0 / 2.2)),
                         a: 1.0,
                     }),
                     store: wgpu::StoreOp::Store,
@@ -621,7 +880,7 @@ fn render_wgpu(
 }
 
 // ============================================================================
-// Pure-Rust CPU Z-Buffer Fallback (used only when no Metal/Vulkan GPU exists)
+// Pure-Rust CPU Fallback (headless CI only when no GPU adapter is available)
 // ============================================================================
 
 fn render_cpu_fallback(scene: &CompiledFrameScene, width: u32, height: u32) -> Vec<u8> {
@@ -630,7 +889,6 @@ fn render_cpu_fallback(scene: &CompiledFrameScene, width: u32, height: u32) -> V
     let mut bgra = vec![0u8; w * h * 4];
     let mut depth = vec![f32::INFINITY; w * h];
 
-    // Sky-to-horizon gradient backdrop
     for y in 0..h {
         let fy = y as f32 / h.max(1) as f32;
         let r = lerp(scene.uniform.sky_top[0], scene.uniform.sky_horizon[0], fy);
@@ -675,19 +933,15 @@ fn render_cpu_fallback(scene: &CompiledFrameScene, width: u32, height: u32) -> V
                 break;
             }
             let inv_w = 1.0 / c[3];
-            let ndc_x = c[0] * inv_w;
-            let ndc_y = c[1] * inv_w;
-            let ndc_z = c[2] * inv_w;
             sc[i] = [
-                (ndc_x * 0.5 + 0.5) * w as f32,
-                (0.5 - ndc_y * 0.5) * h as f32,
-                ndc_z,
+                (c[0] * inv_w * 0.5 + 0.5) * w as f32,
+                (0.5 - c[1] * inv_w * 0.5) * h as f32,
+                c[2] * inv_w,
             ];
         }
         if behind {
             continue;
         }
-
         let min_x = sc[0][0].min(sc[1][0]).min(sc[2][0]).floor().max(0.0) as usize;
         let max_x = sc[0][0]
             .max(sc[1][0])
@@ -703,14 +957,12 @@ fn render_cpu_fallback(scene: &CompiledFrameScene, width: u32, height: u32) -> V
         if min_x > max_x || min_y > max_y {
             continue;
         }
-
         let area = edge_fn(sc[0], sc[1], sc[2]);
         if area.abs() < 1e-4 {
             continue;
         }
         let inv_area = 1.0 / area;
 
-        // Flat face shading matching the WGSL shader
         let center = [
             (tri[0].pos[0] + tri[1].pos[0] + tri[2].pos[0]) / 3.0,
             (tri[0].pos[1] + tri[1].pos[1] + tri[2].pos[1]) / 3.0,
@@ -734,24 +986,24 @@ fn render_cpu_fallback(scene: &CompiledFrameScene, width: u32, height: u32) -> V
         ];
         let emissive = (tri[0].emissive + tri[1].emissive + tri[2].emissive) / 3.0;
         let hemi = (n[1] * 0.5 + 0.5).clamp(0.0, 1.0);
-        let ndl = ((v3_dot(n, key_dir) + 0.22) / 1.22).clamp(0.0, 1.0);
+        let ndl = ((v3_dot(n, key_dir) + 0.24) / 1.24).clamp(0.0, 1.0);
         let rim =
-            v3_dot(n, rim_dir).max(0.0) * 0.35 + (1.0 - v3_dot(n, vdir).max(0.0)).powf(2.4) * 0.42;
-        let ao = lerp(0.76, 1.0, (center[1] * 1.4).clamp(0.0, 1.0));
+            v3_dot(n, rim_dir).max(0.0) * 0.34 + (1.0 - v3_dot(n, vdir).max(0.0)).powf(2.5) * 0.38;
+        let ao = lerp(0.78, 1.0, (center[1] * 1.1).clamp(0.0, 1.0));
         let fog_t = ((dist - scene.uniform.fog_params[1])
             / (scene.uniform.fog_params[2] - scene.uniform.fog_params[1]).max(1.0))
         .clamp(0.0, 1.0);
-        let fog_amt = (fog_t * scene.uniform.fog_params[0]).clamp(0.0, 0.88);
+        let fog_amt = (fog_t * scene.uniform.fog_params[0]).clamp(0.0, 0.85);
 
         let mut rgb_out = [0u8; 3];
         for c in 0..3 {
             let amb = lerp(
-                scene.uniform.sky_horizon[c] * 0.42,
-                scene.uniform.sky_top[c] * 0.58,
+                scene.uniform.sky_horizon[c] * 0.44 + 0.07,
+                scene.uniform.sky_top[c] * 0.52 + 0.19,
                 hemi,
             );
             let light =
-                amb + scene.uniform.key_color[c] * (ndl * 0.92) + scene.uniform.rim_color[c] * rim;
+                amb + scene.uniform.key_color[c] * (ndl * 0.94) + scene.uniform.rim_color[c] * rim;
             let lit = base_col[c] * light * ao + base_col[c] * emissive;
             let fogged = lerp(lit, scene.uniform.sky_horizon[c], fog_amt);
             let mapped = aces_scalar(fogged);
@@ -796,10 +1048,6 @@ fn aces_scalar(x: f32) -> f32 {
     ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
 }
 
-// ============================================================================
-// Movie Frame Geometry Compiler (Terrain + Papercraft Props + Articulated Cast)
-// ============================================================================
-
 struct CompiledFrameScene {
     vertices: Vec<SceneVertex>,
     uniform: CameraUniform,
@@ -808,29 +1056,39 @@ struct CompiledFrameScene {
     shot_title: String,
 }
 
-fn compile_frame_geometry(
+fn empty_scene(width: u32, height: u32) -> CompiledFrameScene {
+    let aspect = (width as f32 / height.max(1) as f32).max(0.1);
+    CompiledFrameScene {
+        vertices: Vec::new(),
+        uniform: CameraUniform {
+            view_proj: build_view_proj([0.0, 2.4, 5.2], [0.0, 1.8, 0.0], 35.0, aspect, 0.1, 120.0),
+            camera_pos: [0.0, 2.4, 5.2, 1.0],
+            key_dir: [-0.45, 0.85, 0.55, 0.0],
+            key_color: [1.05, 0.98, 0.90, 1.0],
+            rim_dir: [0.4, 0.55, -0.75, 0.0],
+            rim_color: [0.6, 0.78, 1.0, 1.0],
+            sky_top: [0.07, 0.09, 0.14, 1.0],
+            sky_horizon: [0.12, 0.15, 0.22, 1.0],
+            fog_params: [0.22, 14.0, 60.0, 0.0],
+        },
+        bg_rgb: [0.09, 0.11, 0.16],
+        lens_mm: 35.0,
+        shot_title: "No Scene".to_string(),
+    }
+}
+
+fn fallback_terrain_and_props(
     project: &StudioProject,
-    movie: &MovieDocument,
-    timeline: &CompiledTimeline,
-    frame_index: u32,
+    scene: &slate_app::web_studio::MovieScene,
+    shot: &MovieShot,
+    fps: u32,
+    local_frame: u32,
     width: u32,
     height: u32,
 ) -> CompiledFrameScene {
-    let fps = movie.fps.max(1);
-    let Some((flat, local_frame)) = timeline.locate_frame(frame_index) else {
-        return empty_scene(width, height);
-    };
-    let Some((scene, shot)) = resolve_scene_and_shot(movie, flat) else {
-        return empty_scene(width, height);
-    };
-
-    let time_secs = local_frame as f32 / fps as f32;
-    let mut vertices = Vec::with_capacity(8192);
-
-    // 1. Evaluate camera from ChoreographyScript cues (with hard-cut & handheld support)
-    let (cam_pos, cam_target, lens_mm) = evaluate_camera(shot, local_frame, time_secs);
-
-    // 2. Terrain OR Studio Ground Floor
+    let mut out = empty_scene(width, height);
+    out.shot_title = shot.title.clone();
+    let time_secs = local_frame as f32 / fps.max(1) as f32;
     if let Some(terrain) = &scene.terrain {
         let mesh = terrain.build_terrain_mesh();
         for i in (0..mesh.positions.len()).step_by(3) {
@@ -838,7 +1096,7 @@ fn compile_frame_geometry(
                 break;
             }
             for k in 0..3 {
-                vertices.push(SceneVertex {
+                out.vertices.push(SceneVertex {
                     pos: mesh.positions[i + k],
                     normal: mesh.normals[i + k],
                     color: mesh.colors[i + k],
@@ -846,754 +1104,21 @@ fn compile_frame_geometry(
                 });
             }
         }
-        if let Some(wl) = scene.water_level {
-            push_quad(
-                &mut vertices,
-                [-40.0, wl, -40.0],
-                [40.0, wl, -40.0],
-                [40.0, wl, 40.0],
-                [-40.0, wl, 40.0],
-                [0.0, 1.0, 0.0],
-                [0.10, 0.25, 0.36],
-                0.08,
-            );
-        }
-    } else {
-        // Tactile warm papercraft studio stage floor with subtle seam grid
-        let floor_col = parse_hex_linear(&shot.background_hex, [0.85, 0.80, 0.72]);
-        let stage_col = [
-            (floor_col[0] * 0.42).clamp(0.08, 0.55),
-            (floor_col[1] * 0.40).clamp(0.08, 0.52),
-            (floor_col[2] * 0.38).clamp(0.08, 0.50),
-        ];
-        push_quad(
-            &mut vertices,
-            [-14.0, 0.0, -14.0],
-            [14.0, 0.0, -14.0],
-            [14.0, 0.0, 14.0],
-            [-14.0, 0.0, 14.0],
-            [0.0, 1.0, 0.0],
-            stage_col,
-            0.0,
-        );
-        // Subtle stage studio cyclorama backdrop panel
-        let wall_col = [
-            (floor_col[0] * 0.58).clamp(0.10, 0.70),
-            (floor_col[1] * 0.56).clamp(0.10, 0.68),
-            (floor_col[2] * 0.56).clamp(0.10, 0.70),
-        ];
-        push_quad(
-            &mut vertices,
-            [-14.0, 0.0, -5.5],
-            [14.0, 0.0, -5.5],
-            [14.0, 8.5, -5.5],
-            [-14.0, 8.5, -5.5],
-            [0.0, 0.0, 1.0],
-            wall_col,
-            0.0,
-        );
     }
-
-    // 3. Evaluate actor transforms (also computes hand sockets for held props!)
-    let mut hand_sockets: BTreeMap<(String, HandBinding), [f32; 3]> = BTreeMap::new();
-    let mut actor_ids_drawn = Vec::new();
-
-    if let Some(choreo) = &shot.choreography {
-        for actor_track in &choreo.actors {
-            let char_rec = project
-                .characters
-                .iter()
-                .find(|c| c.id == actor_track.actor_id);
-            let facial = shot
-                .facial_tracks
-                .iter()
-                .find(|ft| ft.character_id == actor_track.actor_id)
-                .map(|ft| ft.evaluate_at_frame(local_frame as f32));
-            let eval = evaluate_actor_pose(actor_track, local_frame, time_secs, scene);
-            append_articulated_character(
-                &mut vertices,
-                char_rec,
-                &eval,
-                facial.as_ref(),
-                &mut hand_sockets,
-                &actor_track.actor_id,
-            );
-            actor_ids_drawn.push(actor_track.actor_id.clone());
-        }
-    }
-
-    // Also render any cast characters without choreography tracks at clean studio marks
-    for (idx, cid) in shot.cast_character_ids.iter().enumerate() {
-        if actor_ids_drawn.iter().any(|id| id == cid) {
-            continue;
-        }
-        let char_rec = project.characters.iter().find(|c| &c.id == cid);
-        let x = (idx as f32 - 0.5) * 1.15;
-        let y = scene.terrain.as_ref().map_or(0.0, |t| t.height_at(x, 0.25));
-        let eval = EvaluatedActorPose {
-            pos: [x, y, 0.25],
-            facing_deg: if idx % 2 == 0 { 16.0 } else { -18.0 },
-            stride_phase: time_secs * 1.4,
-            action_name: "Idle",
-            energy: 0.4,
-            crouch: 0.0,
-            torso_lean_deg: 0.0,
-            torso_twist_deg: 0.0,
-            head_yaw_deg: (time_secs * 0.9 + idx as f32).sin() * 8.0,
-            head_pitch_deg: 0.0,
-            left_arm_raise: 0.05,
-            right_arm_raise: 0.05,
-        };
-        let facial = shot
-            .facial_tracks
-            .iter()
-            .find(|ft| &ft.character_id == cid)
-            .map(|ft| ft.evaluate_at_frame(local_frame as f32));
-        append_articulated_character(
-            &mut vertices,
-            char_rec,
-            &eval,
-            facial.as_ref(),
-            &mut hand_sockets,
-            cid,
-        );
-    }
-
-    // 4. Papercraft Props & Environment Objects (respecting prop tracks & hand attachments!)
     for placement in &shot.prop_placements {
-        let Some(obj) = project.objects.iter().find(|o| o.id == placement.object_id) else {
-            continue;
-        };
-        let (mut pos, mut rot, scale) =
-            (placement.position, placement.rotation_deg, placement.scale);
-        if let Some(choreo) = &shot.choreography {
-            // Apply independent prop keyframe track if present
-            if let Some(track) = choreo
-                .prop_tracks
-                .iter()
-                .find(|pt| pt.prop_id == placement.object_id)
-            {
-                if let Some((p, r)) = sample_prop_track(&track.keyframes, local_frame) {
-                    pos = p;
-                    rot = r;
-                }
-            }
-            // Attach to actor hand socket if actively held
-            for inter in &choreo.prop_interactions {
-                if inter.prop_id == placement.object_id
-                    && i64::from(local_frame) >= inter.start_frame
-                    && i64::from(local_frame) <= inter.end_frame
-                    && inter.phase.holds_prop()
-                {
-                    if let Some(&socket) = hand_sockets.get(&(inter.actor_id.clone(), inter.hand)) {
-                        pos = [
-                            socket[0] + inter.attach_offset[0],
-                            socket[1] + inter.attach_offset[1],
-                            socket[2] + inter.attach_offset[2],
-                        ];
-                        rot = inter.attach_rotation_deg;
-                    }
-                }
-            }
-        }
-        append_papercraft_object(
-            &mut vertices,
-            obj,
-            pos,
-            rot,
-            scale,
-            placement.active_clip.as_deref(),
-            time_secs,
-        );
-    }
-
-    // 5. Compute View-Projection Matrix & Lighting Atmosphere
-    let aspect = (width as f32 / height.max(1) as f32).max(0.1);
-    let view_proj = build_view_proj(cam_pos, cam_target, lens_mm, aspect, 0.08, 180.0);
-
-    let is_night = scene.lighting_mood.to_ascii_lowercase().contains("night")
-        || scene.lighting_mood.to_ascii_lowercase().contains("moon");
-    let bg_rgb = if let Some(terrain) = &scene.terrain {
-        parse_hex_linear(&terrain.atmosphere.sky_horizon_hex, [0.10, 0.13, 0.20])
-    } else if is_night {
-        [0.09, 0.12, 0.20]
-    } else {
-        parse_hex_linear(&shot.background_hex, [0.72, 0.68, 0.62])
-    };
-    let sky_top = if let Some(terrain) = &scene.terrain {
-        parse_hex_linear(&terrain.atmosphere.sky_top_hex, [0.05, 0.08, 0.16])
-    } else if is_night {
-        [0.04, 0.07, 0.16]
-    } else {
-        [
-            (bg_rgb[0] * 0.85).clamp(0.05, 1.0),
-            (bg_rgb[1] * 0.90).clamp(0.05, 1.0),
-            (bg_rgb[2] * 1.05).clamp(0.05, 1.0),
-        ]
-    };
-
-    let (key_color, rim_color) = if is_night {
-        ([0.92, 0.78, 0.62], [0.46, 0.66, 1.0])
-    } else {
-        ([1.05, 0.98, 0.88], [0.55, 0.74, 0.98])
-    };
-
-    let uniform = CameraUniform {
-        view_proj,
-        camera_pos: [cam_pos[0], cam_pos[1], cam_pos[2], 1.0],
-        key_dir: [0.55, 0.82, 0.45, 0.0],
-        key_color: [key_color[0], key_color[1], key_color[2], 1.0],
-        rim_dir: [-0.62, 0.48, -0.70, 0.0],
-        rim_color: [rim_color[0], rim_color[1], rim_color[2], 1.0],
-        sky_top: [sky_top[0], sky_top[1], sky_top[2], 1.0],
-        sky_horizon: [bg_rgb[0], bg_rgb[1], bg_rgb[2], 1.0],
-        fog_params: [if is_night { 0.55 } else { 0.28 }, 8.0, 48.0, 0.0],
-    };
-
-    CompiledFrameScene {
-        vertices,
-        uniform,
-        bg_rgb,
-        lens_mm,
-        shot_title: shot.title.clone(),
-    }
-}
-
-fn empty_scene(width: u32, height: u32) -> CompiledFrameScene {
-    let aspect = (width as f32 / height.max(1) as f32).max(0.1);
-    CompiledFrameScene {
-        vertices: Vec::new(),
-        uniform: CameraUniform {
-            view_proj: build_view_proj([0.0, 1.6, 4.2], [0.0, 1.0, 0.0], 35.0, aspect, 0.1, 100.0),
-            camera_pos: [0.0, 1.6, 4.2, 1.0],
-            key_dir: [0.5, 0.8, 0.5, 0.0],
-            key_color: [1.0, 0.96, 0.9, 1.0],
-            rim_dir: [-0.6, 0.5, -0.6, 0.0],
-            rim_color: [0.5, 0.7, 1.0, 1.0],
-            sky_top: [0.08, 0.10, 0.15, 1.0],
-            sky_horizon: [0.14, 0.17, 0.24, 1.0],
-            fog_params: [0.25, 8.0, 40.0, 0.0],
-        },
-        bg_rgb: [0.09, 0.11, 0.16],
-        lens_mm: 35.0,
-        shot_title: "Empty Timeline".to_string(),
-    }
-}
-
-fn evaluate_camera(
-    shot: &MovieShot,
-    local_frame: u32,
-    time_secs: f32,
-) -> ([f32; 3], [f32; 3], f32) {
-    let f = i64::from(local_frame);
-    if let Some(choreo) = &shot.choreography {
-        let cues = &choreo.camera_cues;
-        if !cues.is_empty() {
-            if f <= cues[0].frame {
-                let c = &cues[0];
-                return apply_camera_support(
-                    c.position,
-                    c.target,
-                    c.lens_mm,
-                    c.support,
-                    c.intensity,
-                    time_secs,
-                );
-            }
-            let last = cues.last().expect("non-empty cues");
-            if f >= last.frame {
-                return apply_camera_support(
-                    last.position,
-                    last.target,
-                    last.lens_mm,
-                    last.support,
-                    last.intensity,
-                    time_secs,
-                );
-            }
-            for pair in cues.windows(2) {
-                let a = &pair[0];
-                let b = &pair[1];
-                if f >= a.frame && f <= b.frame {
-                    // Adjacent frames (<= 1 frame delta) represent a deliberate hard cut.
-                    if b.frame - a.frame <= 1 {
-                        let pick = if f == b.frame { b } else { a };
-                        return apply_camera_support(
-                            pick.position,
-                            pick.target,
-                            pick.lens_mm,
-                            pick.support,
-                            pick.intensity,
-                            time_secs,
-                        );
-                    }
-                    let u = (f - a.frame) as f32 / (b.frame - a.frame).max(1) as f32;
-                    let s = u * u * (3.0 - 2.0 * u);
-                    let pos = [
-                        lerp(a.position[0], b.position[0], s),
-                        lerp(a.position[1], b.position[1], s),
-                        lerp(a.position[2], b.position[2], s),
-                    ];
-                    let tgt = [
-                        lerp(a.target[0], b.target[0], s),
-                        lerp(a.target[1], b.target[1], s),
-                        lerp(a.target[2], b.target[2], s),
-                    ];
-                    let lens = lerp(a.lens_mm, b.lens_mm, s);
-                    return apply_camera_support(pos, tgt, lens, a.support, a.intensity, time_secs);
-                }
-            }
+        if let Some(obj) = project.objects.iter().find(|o| o.id == placement.object_id) {
+            append_papercraft_object(
+                &mut out.vertices,
+                obj,
+                placement.position,
+                placement.rotation_deg,
+                placement.scale,
+                placement.active_clip.as_deref(),
+                time_secs,
+            );
         }
     }
-    // Smooth subtle studio orbit when a shot has no explicit camera cues
-    let angle = (time_secs * 0.25).sin() * 0.24;
-    let radius = 4.2;
-    (
-        [angle.sin() * radius, 1.75, angle.cos() * radius],
-        [0.0, 1.08, -0.25],
-        35.0,
-    )
-}
-
-fn apply_camera_support(
-    mut pos: [f32; 3],
-    target: [f32; 3],
-    lens_mm: f32,
-    support: Option<CameraSupport>,
-    intensity: Option<f32>,
-    t: f32,
-) -> ([f32; 3], [f32; 3], f32) {
-    let amp = intensity.unwrap_or(0.35).clamp(0.0, 1.0);
-    match support {
-        Some(CameraSupport::Handheld) => {
-            pos[0] += (t * 2.7).sin() * 0.03 * amp;
-            pos[1] += (t * 3.9 + 0.6).cos() * 0.025 * amp;
-        }
-        Some(CameraSupport::Running) => {
-            pos[0] += (t * 6.2).sin() * 0.04 * amp;
-            pos[1] += (t * 12.4).sin().abs() * 0.05 * amp;
-        }
-        _ => {}
-    }
-    (pos, target, lens_mm.clamp(12.0, 200.0))
-}
-
-struct EvaluatedActorPose {
-    pos: [f32; 3],
-    facing_deg: f32,
-    stride_phase: f32,
-    action_name: &'static str,
-    energy: f32,
-    crouch: f32,
-    torso_lean_deg: f32,
-    torso_twist_deg: f32,
-    head_yaw_deg: f32,
-    head_pitch_deg: f32,
-    left_arm_raise: f32,
-    right_arm_raise: f32,
-}
-
-fn evaluate_actor_pose(
-    track: &ActorChoreography,
-    local_frame: u32,
-    time_secs: f32,
-    scene: &MovieScene,
-) -> EvaluatedActorPose {
-    let f = i64::from(local_frame);
-    let wps = &track.waypoints;
-    let mut pos = [0.0, 0.0, 0.0];
-    let mut facing = 0.0f32;
-    let mut action_name = "Idle";
-    let mut energy = 0.5f32;
-    let mut speed = 1.0f32;
-    let mut crouch = 0.0f32;
-    let mut torso_lean_deg = 0.0f32;
-    let mut torso_twist_deg = 0.0f32;
-    let mut head_yaw_deg = 0.0f32;
-    let mut head_pitch_deg = 0.0f32;
-    let mut left_arm_raise = 0.0f32;
-    let mut right_arm_raise = 0.0f32;
-
-    if !wps.is_empty() {
-        if f <= wps[0].frame {
-            let a = &wps[0];
-            pos = a.position;
-            facing = a.facing_deg;
-            action_name = a.action.as_str();
-            energy = a.energy;
-            speed = a.speed;
-            crouch = a.pose_offsets.crouch;
-            torso_lean_deg = a.pose_offsets.torso_lean_deg;
-            torso_twist_deg = a.pose_offsets.torso_twist_deg;
-            head_yaw_deg = a.pose_offsets.head_yaw_deg;
-            head_pitch_deg = a.pose_offsets.head_pitch_deg;
-            left_arm_raise = a.pose_offsets.left_arm_raise;
-            right_arm_raise = a.pose_offsets.right_arm_raise;
-        } else if f >= wps.last().expect("non-empty").frame {
-            let a = wps.last().expect("non-empty");
-            pos = a.position;
-            facing = a.facing_deg;
-            action_name = a.action.as_str();
-            energy = a.energy;
-            speed = a.speed;
-            crouch = a.pose_offsets.crouch;
-            torso_lean_deg = a.pose_offsets.torso_lean_deg;
-            torso_twist_deg = a.pose_offsets.torso_twist_deg;
-            head_yaw_deg = a.pose_offsets.head_yaw_deg;
-            head_pitch_deg = a.pose_offsets.head_pitch_deg;
-            left_arm_raise = a.pose_offsets.left_arm_raise;
-            right_arm_raise = a.pose_offsets.right_arm_raise;
-        } else {
-            for pair in wps.windows(2) {
-                let a = &pair[0];
-                let b = &pair[1];
-                if f >= a.frame && f <= b.frame {
-                    let u = (f - a.frame) as f32 / (b.frame - a.frame).max(1) as f32;
-                    let s = u * u * (3.0 - 2.0 * u);
-                    pos = [
-                        lerp(a.position[0], b.position[0], s),
-                        lerp(a.position[1], b.position[1], s),
-                        lerp(a.position[2], b.position[2], s),
-                    ];
-                    facing = lerp_angle_deg(a.facing_deg, b.facing_deg, s);
-                    action_name = a.action.as_str();
-                    energy = lerp(a.energy, b.energy, s);
-                    speed = lerp(a.speed, b.speed, s);
-                    crouch = lerp(a.pose_offsets.crouch, b.pose_offsets.crouch, s);
-                    torso_lean_deg = lerp(
-                        a.pose_offsets.torso_lean_deg,
-                        b.pose_offsets.torso_lean_deg,
-                        s,
-                    );
-                    torso_twist_deg = lerp(
-                        a.pose_offsets.torso_twist_deg,
-                        b.pose_offsets.torso_twist_deg,
-                        s,
-                    );
-                    head_yaw_deg =
-                        lerp(a.pose_offsets.head_yaw_deg, b.pose_offsets.head_yaw_deg, s);
-                    head_pitch_deg = lerp(
-                        a.pose_offsets.head_pitch_deg,
-                        b.pose_offsets.head_pitch_deg,
-                        s,
-                    );
-                    left_arm_raise = lerp(
-                        a.pose_offsets.left_arm_raise,
-                        b.pose_offsets.left_arm_raise,
-                        s,
-                    );
-                    right_arm_raise = lerp(
-                        a.pose_offsets.right_arm_raise,
-                        b.pose_offsets.right_arm_raise,
-                        s,
-                    );
-                    break;
-                }
-            }
-        }
-    }
-
-    // Plant character on procedural terrain heightfield when present
-    if let Some(terrain) = &scene.terrain {
-        pos[1] = terrain.height_at(pos[0], pos[2]);
-    }
-
-    // Apply braking compression during explicit stop events
-    for stop in &track.stops {
-        if f >= stop.plant_frame && f <= stop.settle_frame {
-            let span = (stop.settle_frame - stop.plant_frame).max(1) as f32;
-            let u = (f - stop.plant_frame) as f32 / span;
-            let bump = (u * std::f32::consts::PI).sin() * stop.intensity.clamp(0.2, 1.0);
-            crouch = (crouch + bump * 0.35).clamp(0.0, 1.0);
-            torso_lean_deg += bump * 14.0;
-        }
-    }
-
-    EvaluatedActorPose {
-        pos,
-        facing_deg: facing,
-        stride_phase: time_secs * speed.max(0.2) * 5.2,
-        action_name,
-        energy,
-        crouch,
-        torso_lean_deg,
-        torso_twist_deg,
-        head_yaw_deg,
-        head_pitch_deg,
-        left_arm_raise,
-        right_arm_raise,
-    }
-}
-
-fn append_articulated_character(
-    out: &mut Vec<SceneVertex>,
-    record: Option<&CharacterRecord>,
-    pose: &EvaluatedActorPose,
-    facial: Option<&(BTreeMap<String, f32>, f32)>,
-    hand_sockets: &mut BTreeMap<(String, HandBinding), [f32; 3]>,
-    actor_id: &str,
-) {
-    let (skin, hair, top_col, bottom_col, shoe_col, height_scale) = if let Some(rec) = record {
-        let s = &rec.spec.settings;
-        let get_hex = |k: &str, fb: [f32; 3]| -> [f32; 3] {
-            s.get(k)
-                .and_then(|v| v.as_str())
-                .map(|hex| parse_hex_linear(hex, fb))
-                .unwrap_or(fb)
-        };
-        let h_val = s.get("height").and_then(|v| v.as_f64()).unwrap_or(50.0) as f32;
-        (
-            get_hex("skin", [0.85, 0.56, 0.40]),
-            get_hex("hair", [0.16, 0.12, 0.18]),
-            get_hex("shirt", [0.28, 0.45, 0.78]),
-            get_hex("pants", [0.18, 0.24, 0.34]),
-            get_hex("shoes", [0.88, 0.84, 0.76]),
-            0.86 + (h_val / 100.0) * 0.28,
-        )
-    } else {
-        (
-            [0.85, 0.58, 0.42],
-            [0.18, 0.13, 0.16],
-            [0.32, 0.52, 0.78],
-            [0.20, 0.24, 0.34],
-            [0.90, 0.85, 0.76],
-            1.0,
-        )
-    };
-
-    let yaw = pose.facing_deg.to_radians();
-    let (sy, cy) = yaw.sin_cos();
-    let to_world = |local: [f32; 3]| -> [f32; 3] {
-        let lx = local[0] * height_scale;
-        let ly = local[1] * height_scale;
-        let lz = local[2] * height_scale;
-        [
-            pose.pos[0] + lx * cy + lz * sy,
-            pose.pos[1] + ly,
-            pose.pos[2] - lx * sy + lz * cy,
-        ]
-    };
-
-    let stride = match pose.action_name {
-        "Run" => pose.stride_phase.sin() * 0.26 * pose.energy,
-        "Walk" => pose.stride_phase.sin() * 0.14 * pose.energy,
-        _ => 0.0,
-    };
-    let bounce = match pose.action_name {
-        "Run" => pose.stride_phase.sin().abs() * 0.07 * pose.energy,
-        "Walk" => pose.stride_phase.sin().abs() * 0.03 * pose.energy,
-        "Jump" => pose.stride_phase.sin().abs() * 0.22 * pose.energy,
-        _ => (pose.stride_phase * 0.25).sin() * 0.012,
-    };
-    let hip_y = (0.76 - pose.crouch * 0.22 + bounce).max(0.45);
-    let lean_z = pose.torso_lean_deg.to_radians().sin() * 0.18;
-
-    // Legs & Shoes
-    push_box_world(
-        out,
-        to_world([-0.12, 0.06, stride]),
-        [0.11, 0.10, 0.22],
-        yaw,
-        shoe_col,
-        0.0,
-    );
-    push_box_world(
-        out,
-        to_world([0.12, 0.06, -stride]),
-        [0.11, 0.10, 0.22],
-        yaw,
-        shoe_col,
-        0.0,
-    );
-    push_box_world(
-        out,
-        to_world([-0.12, hip_y * 0.52, stride * 0.5]),
-        [0.12, hip_y * 0.82, 0.13],
-        yaw,
-        bottom_col,
-        0.0,
-    );
-    push_box_world(
-        out,
-        to_world([0.12, hip_y * 0.52, -stride * 0.5]),
-        [0.12, hip_y * 0.82, 0.13],
-        yaw,
-        bottom_col,
-        0.0,
-    );
-
-    // Torso
-    let torso_y = hip_y + 0.30;
-    let torso_yaw = yaw + pose.torso_twist_deg.to_radians();
-    push_box_world(
-        out,
-        to_world([0.0, torso_y, lean_z]),
-        [0.34, 0.48, 0.21],
-        torso_yaw,
-        top_col,
-        0.0,
-    );
-
-    // Arms & Hand Sockets
-    let wave_l = if pose.action_name == "Wave" {
-        0.75 + (pose.stride_phase * 1.4).sin() * 0.2
-    } else {
-        pose.left_arm_raise
-    };
-    let l_hand_local = [
-        -0.26,
-        torso_y - 0.12 + wave_l * 0.32,
-        lean_z + wave_l * 0.26 - stride * 0.65,
-    ];
-    let r_hand_local = [
-        0.26,
-        torso_y - 0.12 + pose.right_arm_raise * 0.32,
-        lean_z + pose.right_arm_raise * 0.26 + stride * 0.65,
-    ];
-    push_box_world(
-        out,
-        to_world([-0.24, torso_y + wave_l * 0.12, lean_z + wave_l * 0.12]),
-        [0.10, 0.36, 0.10],
-        torso_yaw,
-        top_col,
-        0.0,
-    );
-    push_box_world(
-        out,
-        to_world([
-            0.24,
-            torso_y + pose.right_arm_raise * 0.12,
-            lean_z + pose.right_arm_raise * 0.12,
-        ]),
-        [0.10, 0.36, 0.10],
-        torso_yaw,
-        top_col,
-        0.0,
-    );
-    let l_hand_w = to_world(l_hand_local);
-    let r_hand_w = to_world(r_hand_local);
-    push_box_world(out, l_hand_w, [0.08, 0.08, 0.09], torso_yaw, skin, 0.0);
-    push_box_world(out, r_hand_w, [0.08, 0.08, 0.09], torso_yaw, skin, 0.0);
-
-    hand_sockets.insert((actor_id.to_string(), HandBinding::LeftHand), l_hand_w);
-    hand_sockets.insert((actor_id.to_string(), HandBinding::RightHand), r_hand_w);
-    hand_sockets.insert(
-        (actor_id.to_string(), HandBinding::BothHands),
-        [
-            (l_hand_w[0] + r_hand_w[0]) * 0.5,
-            (l_hand_w[1] + r_hand_w[1]) * 0.5,
-            (l_hand_w[2] + r_hand_w[2]) * 0.5,
-        ],
-    );
-
-    // Head + Hair + 52-Channel ARKit Facial Features
-    let stretch = facial.map_or(0.0, |(_, s)| *s);
-    let head_y = torso_y + 0.42 + stretch * 0.12;
-    let head_yaw = torso_yaw + pose.head_yaw_deg.to_radians();
-    let head_center = to_world([
-        0.0,
-        head_y,
-        lean_z + pose.head_pitch_deg.to_radians().sin() * 0.06,
-    ]);
-    push_box_world(
-        out,
-        head_center,
-        [0.28, 0.30 * (1.0 + stretch), 0.27],
-        head_yaw,
-        skin,
-        0.0,
-    );
-    // Hair cap
-    push_box_world(
-        out,
-        [
-            head_center[0],
-            head_center[1] + 0.14 * height_scale,
-            head_center[2],
-        ],
-        [0.31, 0.14, 0.30],
-        head_yaw,
-        hair,
-        0.0,
-    );
-
-    // Facial acting eyes, brows, and jaw/mouth driven by ARKit blendshapes
-    let expr = facial.map(|(m, _)| m);
-    let blink_l = expr
-        .and_then(|m| m.get("eyeBlinkLeft"))
-        .copied()
-        .unwrap_or(0.0);
-    let blink_r = expr
-        .and_then(|m| m.get("eyeBlinkRight"))
-        .copied()
-        .unwrap_or(0.0);
-    let jaw_open = expr.and_then(|m| m.get("jawOpen")).copied().unwrap_or(0.0);
-    let smile = expr
-        .and_then(|m| m.get("mouthSmileLeft"))
-        .copied()
-        .unwrap_or(0.0)
-        .max(
-            expr.and_then(|m| m.get("mouthSmileRight"))
-                .copied()
-                .unwrap_or(0.0),
-        );
-    let brow_up = expr
-        .and_then(|m| m.get("browInnerUp"))
-        .copied()
-        .unwrap_or(0.0);
-
-    let (hsy, hcy) = head_yaw.sin_cos();
-    let head_local = |x: f32, y: f32, z: f32| -> [f32; 3] {
-        [
-            head_center[0] + (x * hcy + z * hsy) * height_scale,
-            head_center[1] + y * height_scale,
-            head_center[2] + (-x * hsy + z * hcy) * height_scale,
-        ]
-    };
-    let eye_h_l = (0.042 * (1.0 - blink_l * 0.85)).max(0.006);
-    let eye_h_r = (0.042 * (1.0 - blink_r * 0.85)).max(0.006);
-    push_box_world(
-        out,
-        head_local(-0.062, 0.025, 0.138),
-        [0.036, eye_h_l, 0.015],
-        head_yaw,
-        [0.08, 0.08, 0.10],
-        0.0,
-    );
-    push_box_world(
-        out,
-        head_local(0.062, 0.025, 0.138),
-        [0.036, eye_h_r, 0.015],
-        head_yaw,
-        [0.08, 0.08, 0.10],
-        0.0,
-    );
-    push_box_world(
-        out,
-        head_local(-0.062, 0.068 + brow_up * 0.02, 0.138),
-        [0.052, 0.014, 0.014],
-        head_yaw,
-        hair,
-        0.0,
-    );
-    push_box_world(
-        out,
-        head_local(0.062, 0.068 + brow_up * 0.02, 0.138),
-        [0.052, 0.014, 0.014],
-        head_yaw,
-        hair,
-        0.0,
-    );
-    let mouth_w = 0.065 + smile * 0.045;
-    let mouth_h = 0.016 + jaw_open * 0.055;
-    push_box_world(
-        out,
-        head_local(0.0, -0.065 - jaw_open * 0.012, 0.138),
-        [mouth_w, mouth_h, 0.014],
-        head_yaw,
-        [0.45, 0.16, 0.18],
-        0.0,
-    );
+    out
 }
 
 fn append_papercraft_object(
@@ -1704,124 +1229,8 @@ fn sample_prop_track(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_quad(
-    out: &mut Vec<SceneVertex>,
-    p0: [f32; 3],
-    p1: [f32; 3],
-    p2: [f32; 3],
-    p3: [f32; 3],
-    normal: [f32; 3],
-    color: [f32; 3],
-    emissive: f32,
-) {
-    let v = |pos| SceneVertex {
-        pos,
-        normal,
-        color,
-        emissive,
-    };
-    out.extend_from_slice(&[v(p0), v(p1), v(p2), v(p0), v(p2), v(p3)]);
-}
-
-fn push_box_world(
-    out: &mut Vec<SceneVertex>,
-    center: [f32; 3],
-    size: [f32; 3],
-    yaw_rad: f32,
-    color: [f32; 3],
-    emissive: f32,
-) {
-    let hx = size[0] * 0.5;
-    let hy = size[1] * 0.5;
-    let hz = size[2] * 0.5;
-    let (s, c) = yaw_rad.sin_cos();
-    let xform = |x: f32, y: f32, z: f32| -> [f32; 3] {
-        [
-            center[0] + x * c + z * s,
-            center[1] + y,
-            center[2] - x * s + z * c,
-        ]
-    };
-    let nform = |x: f32, y: f32, z: f32| -> [f32; 3] { [x * c + z * s, y, -x * s + z * c] };
-
-    let c000 = xform(-hx, -hy, -hz);
-    let c100 = xform(hx, -hy, -hz);
-    let c110 = xform(hx, hy, -hz);
-    let c010 = xform(-hx, hy, -hz);
-    let c001 = xform(-hx, -hy, hz);
-    let c101 = xform(hx, -hy, hz);
-    let c111 = xform(hx, hy, hz);
-    let c011 = xform(-hx, hy, hz);
-
-    push_quad(
-        out,
-        c001,
-        c101,
-        c111,
-        c011,
-        nform(0.0, 0.0, 1.0),
-        color,
-        emissive,
-    );
-    push_quad(
-        out,
-        c100,
-        c000,
-        c010,
-        c110,
-        nform(0.0, 0.0, -1.0),
-        color,
-        emissive,
-    );
-    push_quad(
-        out,
-        c101,
-        c100,
-        c110,
-        c111,
-        nform(1.0, 0.0, 0.0),
-        color,
-        emissive,
-    );
-    push_quad(
-        out,
-        c000,
-        c001,
-        c011,
-        c010,
-        nform(-1.0, 0.0, 0.0),
-        color,
-        emissive,
-    );
-    push_quad(
-        out,
-        c011,
-        c111,
-        c110,
-        c010,
-        nform(0.0, 1.0, 0.0),
-        color,
-        emissive,
-    );
-    push_quad(
-        out,
-        c000,
-        c100,
-        c101,
-        c001,
-        nform(0.0, -1.0, 0.0),
-        color,
-        emissive,
-    );
-}
-
-// ============================================================================
-// Direct FFmpeg Stdin-Pipe MP4 Exporter (VideoToolbox on macOS, libx264 else)
-// ============================================================================
-
 /// Encode rendered Metal BGRA frames directly to an H.264 MP4 via `ffmpeg`
-/// with zero intermediate JPEG files on disk.
+/// (uses Apple `h264_videotoolbox` on macOS, `libx264` elsewhere).
 pub async fn export_frames_to_mp4(
     frames: &[RenderedFrame],
     fps: u32,
@@ -1831,7 +1240,7 @@ pub async fn export_frames_to_mp4(
 
     let first = frames
         .first()
-        .ok_or_else(|| "no rendered frames to export — click Render on Metal first".to_string())?;
+        .ok_or_else(|| "Render the scene first before exporting MP4.".to_string())?;
     let w = first.width;
     let h = first.height;
     let fps_str = fps.max(1).to_string();
@@ -1873,15 +1282,16 @@ pub async fn export_frames_to_mp4(
     .stderr(Stdio::piped())
     .kill_on_drop(true);
 
-    let mut child = cmd.spawn().map_err(|e| {
-        format!("failed to spawn ffmpeg ({e}); install ffmpeg via `brew install ffmpeg`")
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn ffmpeg ({e}); install with `brew install ffmpeg`"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         for frame in frames {
-            stdin.write_all(&frame.bgra).await.map_err(|e| {
-                format!("failed writing frame {} to ffmpeg: {e}", frame.frame_index)
-            })?;
+            stdin
+                .write_all(&frame.bgra)
+                .await
+                .map_err(|e| format!("failed writing frame {}: {e}", frame.frame_index))?;
         }
         let _ = stdin.shutdown().await;
     }
@@ -1895,7 +1305,7 @@ pub async fn export_frames_to_mp4(
         let tail: String = err
             .lines()
             .rev()
-            .take(4)
+            .take(3)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -1903,11 +1313,7 @@ pub async fn export_frames_to_mp4(
             .join(" | ");
         return Err(format!("ffmpeg exited {}: {tail}", out.status));
     }
-    Ok(format!(
-        "Exported {} frames ({w}x{h} @ {fps}fps, {codec}) -> {}",
-        frames.len(),
-        output_path.display()
-    ))
+    Ok(format!("Exported MP4 -> {}", output_path.display()))
 }
 
 // ============================================================================
@@ -1931,7 +1337,6 @@ fn build_view_proj(
     let r = v3_norm(v3_cross(f, world_up));
     let u = v3_cross(r, f);
 
-    // Column-major right-handed look-at matrix
     let view = [
         [r[0], u[0], -f[0], 0.0],
         [r[1], u[1], -f[1], 0.0],
@@ -1939,14 +1344,12 @@ fn build_view_proj(
         [-v3_dot(r, eye), -v3_dot(u, eye), v3_dot(f, eye), 1.0],
     ];
 
-    // Convert 35mm full-frame focal length to vertical FOV
     let hfov_tan = 18.0 / lens_mm.clamp(10.0, 250.0);
     let vfov_tan = (hfov_tan / aspect.max(0.1)).max(0.05);
     let fy = 1.0 / vfov_tan;
     let fx = fy / aspect.max(0.1);
     let range = far - near;
 
-    // Column-major perspective projection targeting wgpu/Metal Z in [0, 1]
     let proj = [
         [fx, 0.0, 0.0, 0.0],
         [0.0, fy, 0.0, 0.0],
@@ -2028,33 +1431,19 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn lerp_angle_deg(a: f32, b: f32, t: f32) -> f32 {
-    let mut delta = (b - a) % 360.0;
-    if delta > 180.0 {
-        delta -= 360.0;
-    } else if delta < -180.0 {
-        delta += 360.0;
-    }
-    a + delta * t
-}
-
-/// Inspect whether `ChoreographyScript` has explicit cues (helper for tests/HUD).
-pub fn choreography_cue_count(choreo: Option<&ChoreographyScript>) -> usize {
-    choreo.map_or(0, |c| c.camera_cues.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::telemetry::compile_timeline;
     use slate_app::config::Config;
     use slate_app::web_studio::{RuntimeAiConfig, StudioState};
-    use std::collections::HashMap;
 
     #[test]
-    fn renders_seeded_movie_frame_to_bgra_render_image() {
-        let dir =
-            std::env::temp_dir().join(format!("slate-desktop-render-test-{}", std::process::id()));
+    fn renders_real_sculpted_character_scene_with_zero_stickmen() {
+        let dir = std::env::temp_dir().join(format!(
+            "slate-desktop-real-render-test-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = Config::from_map(
             [
@@ -2065,22 +1454,28 @@ mod tests {
             .collect(),
         )
         .unwrap();
+        let repo_root = slate_app::web_studio::resolve_repo_root();
         let state = StudioState::open(
             dir.clone(),
-            slate_app::web_studio::resolve_repo_root(),
+            repo_root.clone(),
             RuntimeAiConfig::from_config(&cfg),
         )
         .unwrap();
         let db = state.db.read().unwrap();
         let proj = &db.projects[0];
         let movie = &proj.movies[0];
-        let tl = compile_timeline(proj, movie, &HashMap::new());
-        let mut renderer = MetalRenderer::new();
-        let frame = renderer.render_movie_frame(proj, movie, &tl, 48, 320, 180);
+        let tl = compile_timeline(proj, movie);
+        let mut renderer = MetalRenderer::new(repo_root);
+        let frame = renderer.render_movie_frame(proj, movie, &tl, 24, 320, 180);
         assert_eq!(frame.width, 320);
         assert_eq!(frame.height, 180);
         assert_eq!(frame.bgra.len(), 320 * 180 * 4);
-        assert!(frame.bgra.iter().any(|&b| b != 0));
+        // Must render real sculpted 3D characters (tens of thousands of triangles, not stickmen!)
+        assert!(
+            frame.triangle_count > 50_000,
+            "expected real high-detail sculpted character meshes (>50k tris), got {}",
+            frame.triangle_count
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

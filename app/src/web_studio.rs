@@ -348,6 +348,12 @@ impl RuntimeAiConfig {
         self.api_key.is_some()
     }
 
+    /// Pass the configured provider API key via environment variable to an
+    /// in-repo production subprocess without logging or exposing it over HTTP.
+    pub fn api_key_for_child_env(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
+
     pub fn from_config(cfg: &Config) -> Self {
         Self {
             run_mode: cfg.run_mode.as_str().to_string(),
