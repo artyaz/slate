@@ -78,7 +78,7 @@ function drawFace(c,n,p,f){
  wash(0,ny,nw*1.2,nh*1.35,'#c75334',.29);
  wash(-.013,ny+.015,nw*.4,nh*.43,'#ffecbb',.29);
  for(const s of [-1,1])ellipse(c,s*nw*.545,ny-.40*nh,nw*.136,nh*.076,tint(p.skin,'#581d1c',.69),s*.26);
- if(p.stache)for(const s of [-1,1]){
+ if(p.stache>0.16)for(const s of [-1,1]){
   c.save();c.translate(0,(my+ny-nh*.46)*.5);c.scale(s*(.105+p.stache*.139),.067*p.stache);
   c.beginPath();c.moveTo(0,.35);c.bezierCurveTo(.53,1.58,.81,-.43,1.08,-.43);
   c.bezierCurveTo(.8,-.94,.27,-.8,0,-.16);c.fillStyle=p.hair;c.fill();c.restore();
@@ -111,6 +111,7 @@ function eyeball(p,f,e,kit,skull){
  ball.name='Eye'+e.s;
  ball.rotation.set(.012/e.radius,e.s*.344,0);
  ball.castShadow=ball.receiveShadow=false;
+ if(mat.userData?.pngBuffer)ball.userData={...(ball.userData||{}),irisPngBuffer:mat.userData.pngBuffer};
  return aim;
 }
 
@@ -124,24 +125,32 @@ export function portrait(p,skull,kit,rig){
   const n=new T.Vector3().fromBufferAttribute(nAttr,a).add(new T.Vector3().fromBufferAttribute(nAttr,b)).normalize();
   nAttr.setXYZ(a,n.x,n.y,n.z);nAttr.setXYZ(b,n.x,n.y,n.z);
  }
- // The neutral master is generated once. The identity delta is always
- // active and the expression deltas are relative to that identity.
+ // The neutral master is generated once. In legacy mode, the identity delta
+ // stays active at index 0. In smplRig mode, Identity is baked directly into
+ // base positions so exported glTFs carry only the 52 ARKit + 4 corrective keys.
  if(!master){
   const neutral=Object.fromEntries(Object.keys(p).map(k=>[k,.5]));
   master=new Float32Array(sculpt(neutral,landmarks(neutral)).positions);
  }
- const shape=g.attributes.position.array.map((x,i)=>x-master[i]);
- g.setAttribute('position',new T.BufferAttribute(master,3));
+ const exprAttrs=buildExpressions(model.points,f);
+ if(rig._smplRig){
+  g.morphTargetsRelative=true;
+  g.morphAttributes.position=exprAttrs;
+ }else{
+  const shape=g.attributes.position.array.map((x,i)=>x-master[i]);
+  g.setAttribute('position',new T.BufferAttribute(master,3));
+  g.morphTargetsRelative=true;
+  const identity=new T.BufferAttribute(shape,3);identity.name='Identity';
+  g.morphAttributes.position=[identity,...exprAttrs];
+ }
  g.setAttribute('skinWeight',new T.Float32BufferAttribute(model.weights,4));
  g.setAttribute('skinIndex',new T.Uint16BufferAttribute(model.joints,4));
- g.morphTargetsRelative=true;
- const identity=new T.BufferAttribute(shape,3);identity.name='Identity';
- g.morphAttributes.position=[identity,...buildExpressions(model.points,f)];
  const mat=ink(1024,1024,p.skin,(c,n)=>drawFace(c,n,p,f));
  mat.side=T.DoubleSide;mat.roughness=.78;
+ if(mat.userData?.pngBuffer)rig.faceTexturePng=mat.userData.pngBuffer;
  const face=new T.SkinnedMesh(g,mat);
  face.name='Portrait';face.frustumCulled=false;face.castShadow=true;
- face.morphTargetInfluences[0]=1;
+ if(!rig._smplRig)face.morphTargetInfluences[0]=1;
  const base=new T.Bone(),jaw=new T.Bone();
  base.name='Cranium';jaw.name='Jaw';
  skull.add(base);base.add(jaw);
@@ -152,5 +161,8 @@ export function portrait(p,skull,kit,rig){
  face.bind(new T.Skeleton([base,jaw],[new T.Matrix4(),inverse]),new T.Matrix4());
  rig.portrait=face;rig.jaw=jaw;rig.landmarks=f;
  rig.eyes=f.eyes.map(e=>eyeball(p,f,e,kit,base));
+ if(rig.eyes[0]?.children?.[0]?.userData?.irisPngBuffer){
+  rig.irisTexturePng=rig.eyes[0].children[0].userData.irisPngBuffer;
+ }
  return f;
 }

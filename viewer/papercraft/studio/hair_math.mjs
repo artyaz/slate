@@ -398,6 +398,19 @@ export class GroomBuffer {
   this.idx = new Uint32Array(maxIndices);
   this.vCount = 0;
   this.iCount = 0;
+  this.captureGuides = null;
+  this.maxGuides = 480;
+ }
+
+ _recordGuide(pts, opts) {
+  if (!this.captureGuides || this.captureGuides.length >= this.maxGuides || !Array.isArray(pts) || pts.length < 2) return;
+  this.captureGuides.push({
+   pts: pts.map(p => [Number(p[0].toFixed(5)), Number(p[1].toFixed(5)), Number(p[2].toFixed(5))]),
+   root_width: Number((opts.rootWidth ?? 0.024).toFixed(5)),
+   tip_width: Number((opts.tipWidth ?? 0.004).toFixed(5)),
+   rgb: opts.rgb ? opts.rgb.map(c => Number(c.toFixed(4))) : [0.2, 0.14, 0.12],
+   follow_amp: Number((opts.followAmp ?? 0.12).toFixed(4)),
+  });
  }
 
  ensureCapacity(addV, addI) {
@@ -426,6 +439,7 @@ export class GroomBuffer {
  addThinStrand(pts, initB, opts) {
   const n = pts.length;
   if (n < 2) return;
+  this._recordGuide(pts, opts);
   const {
    rootWidth = 0.011,
    midWidth = 0.0085,
@@ -577,6 +591,12 @@ export class GroomBuffer {
   } = opts;
   const n = centerPts.length;
   if (n < 3) return;
+  this._recordGuide(centerPts, {
+   rootWidth: (opts.radius ?? 0.024) * 2,
+   tipWidth: (opts.radius ?? 0.024) * 0.5,
+   rgb: opts.rgb,
+   followAmp: opts.followAmp,
+  });
 
   // Compute parallel-transport frames along centerline
   const Ns = new Array(n);
@@ -817,6 +837,7 @@ export class GroomBuffer {
  addRibbonLock(pts, initB, opts = {}) {
   const n = pts.length;
   if (n < 2) return;
+  this._recordGuide(pts, opts);
   const {
    rootWidth = 0.036,
    midWidth = 0.044,

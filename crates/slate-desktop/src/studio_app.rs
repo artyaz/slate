@@ -15,7 +15,9 @@ use crate::backend::{
     format_open_comments_for_ai, AiConfigSnapshot, PipelineEvent, PipelineRequest, StudioBackend,
     PROVIDER_PRESETS,
 };
-use crate::metal_renderer::{export_frames_to_mp4, MetalRenderer, RenderedFrame};
+use crate::metal_renderer::{
+    export_frames_to_mp4, load_png_as_rendered_frame, MetalRenderer, RenderedFrame,
+};
 use crate::telemetry::{compile_timeline, CompiledTimeline};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{
@@ -28,9 +30,12 @@ use gpui::{
     actions, div, img, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
     MouseButton, ObjectFit, ScrollDelta, ScrollEvent, SharedString, Subscription, Window,
 };
+use slate_app::pipeline_orchestrator::render_scene_with_blender;
 use slate_app::web_studio::{
-    MovieDocument, ReviewCommentCategory, StudioProject, TimelineComment, UpdateAiConfigBody,
+    MovieDocument, ReviewCommentCategory, StudioProject, StudioState, TimelineComment,
+    UpdateAiConfigBody,
 };
+use slate_media::{BlenderRenderTier, RuntimeStatus};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -104,16 +109,20 @@ enum RenderCommand {
     },
     RenderSequence {
         generation: u64,
+        state: StudioState,
         project: StudioProject,
         movie: MovieDocument,
         timeline: CompiledTimeline,
+        scene_index: usize,
         width: u32,
         height: u32,
     },
     ExportMp4 {
+        state: StudioState,
         project: StudioProject,
         movie: MovieDocument,
         timeline: CompiledTimeline,
+        scene_index: usize,
         output_path: PathBuf,
     },
 }
@@ -199,15 +208,12 @@ pub struct SlateStudio {
     pub ai_model_input: Entity<TextInput>,
     pub ai_key_input: Entity<TextInput>,
     pub ai_timeout_input: Entity<TextInput>,
-    pub ai_designer_input: Entity<TextInput>,
-    pub ai_critic_input: Entity<TextInput>,
-    pub ai_scene_input: Entity<TextInput>,
-    pub ai_character_input: Entity<TextInput>,
-    pub ai_facial_input: Entity<TextInput>,
-    pub ai_choreo_input: Entity<TextInput>,
-    pub ai_image_input: Entity<TextInput>,
-    pub show_advanced_models: bool,
+    pub gemini_endpoint_input: Entity<TextInput>,
+    pub gemini_tts_model_input: Entity<TextInput>,
+    pub gemini_keys_input: Entity<TextInput>,
     pub clear_api_key_flag: bool,
+    pub clear_gemini_keys_flag: bool,
+    pub runtime_status: RuntimeStatus,
 
     // Calm transient toast feedback
     pub status_banner: Option<(String, bool)>,
@@ -250,12 +256,12 @@ impl SlateStudio {
         // Spawn dedicated Metal 3D render worker so the UI never freezes.
         let (render_tx, worker_rx) = mpsc::channel::<RenderCommand>();
         let (worker_tx, render_rx) = mpsc::channel::<RenderEvent>();
-        let repo_root = backend.repo_root();
+        let storage_dir = backend.storage_dir();
         let worker_rt = backend.runtime.clone();
         std::thread::Builder::new()
-            .name("slate-metal-renderer".to_string())
-            .spawn(move || run_metal_render_worker(repo_root, worker_rt, worker_rx, worker_tx))
-            .expect("spawn metal render worker");
+            .name("slate-blender-renderer".to_string())
+            .spawn(move || run_metal_render_worker(storage_dir, worker_rt, worker_rx, worker_tx))
+            .expect("spawn blender render worker");
 
         let comment_input = cx.new(|cx| {
             TextInput::new(
@@ -318,35 +324,33 @@ impl SlateStudio {
         });
         let ai_timeout_input =
             cx.new(|cx| TextInput::new(cx, "120", ai_config.timeout_secs.to_string()));
-        let ai_designer_input = cx.new(|cx| {
+        let gemini_endpoint_input = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "Inherit default model",
-                ai_config.designer_model.clone(),
+                slate_agents::DEFAULT_GEMINI_BASE_URL,
+                ai_config.gemini_endpoint.clone(),
             )
         });
-        let ai_critic_input = cx
-            .new(|cx| TextInput::new(cx, "Inherit default model", ai_config.critic_model.clone()));
-        let ai_scene_input =
-            cx.new(|cx| TextInput::new(cx, "Inherit default model", ai_config.scene_model.clone()));
-        let ai_character_input = cx.new(|cx| {
+        let gemini_tts_model_input = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "Inherit default model",
-                ai_config.character_model.clone(),
+                slate_agents::DEFAULT_GEMINI_TTS_MODEL,
+                ai_config.gemini_tts_model.clone(),
             )
         });
-        let ai_facial_input = cx
-            .new(|cx| TextInput::new(cx, "Inherit default model", ai_config.facial_model.clone()));
-        let ai_choreo_input = cx.new(|cx| {
+        let gemini_keys_input = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "Inherit default model",
-                ai_config.choreography_model.clone(),
+                if ai_config.has_gemini_keys {
+                    "Saved Gemini keys (leave blank to keep)"
+                } else {
+                    "Paste one or more Gemini API keys, comma-separated"
+                },
+                "",
             )
+            .masked(true)
         });
-        let ai_image_input =
-            cx.new(|cx| TextInput::new(cx, "gpt-image-1", ai_config.image_model.clone()));
+        let runtime_status = backend.runtime_status();
 
         let sub_comment = cx.subscribe(&comment_input, |this, _, ev: &TextInputEvent, cx| {
             if matches!(ev, TextInputEvent::Submit) {
@@ -369,7 +373,7 @@ impl SlateStudio {
             render_generation: 1,
             frame_cache: BTreeMap::new(),
             latest_frame: None,
-            metal_backend_label: "Metal",
+            metal_backend_label: "Blender EEVEE",
             render_progress: None,
             is_exporting: false,
             render_tx,
@@ -396,15 +400,12 @@ impl SlateStudio {
             ai_model_input,
             ai_key_input,
             ai_timeout_input,
-            ai_designer_input,
-            ai_critic_input,
-            ai_scene_input,
-            ai_character_input,
-            ai_facial_input,
-            ai_choreo_input,
-            ai_image_input,
-            show_advanced_models: false,
+            gemini_endpoint_input,
+            gemini_tts_model_input,
+            gemini_keys_input,
             clear_api_key_flag: false,
+            clear_gemini_keys_flag: false,
+            runtime_status,
             status_banner: None,
             _subscriptions: vec![sub_comment],
         };
@@ -491,6 +492,22 @@ impl SlateStudio {
                                 PipelineEvent::Progress { step, total, label } => {
                                     this.pipeline_status =
                                         Some(PipelineStatus { step, total, label });
+                                }
+                                PipelineEvent::FrameReady { frame, path, .. } => {
+                                    if let Some(rf) = load_png_as_rendered_frame(
+                                        &path,
+                                        frame,
+                                        "Blender EEVEE",
+                                        "Blender EEVEE",
+                                        Instant::now(),
+                                    ) {
+                                        if frame == this.current_frame
+                                            || this.latest_frame.is_none()
+                                        {
+                                            this.latest_frame = Some(rf.clone());
+                                        }
+                                        this.frame_cache.insert(frame, rf);
+                                    }
                                 }
                                 PipelineEvent::Done {
                                     project_id,
@@ -692,11 +709,14 @@ impl SlateStudio {
         self.is_playing = false;
         let (w, h) = self.preview_dimensions();
         self.render_progress = Some((0, self.timeline.total_frames.max(1)));
+        let scene_index = self.active_scene_index();
         let _ = self.render_tx.send(RenderCommand::RenderSequence {
             generation: self.render_generation,
+            state: self.backend.state.clone(),
             project: proj,
             movie,
             timeline: self.timeline.clone(),
+            scene_index,
             width: w,
             height: h,
         });
@@ -730,10 +750,13 @@ impl SlateStudio {
             format!("Exporting MP4 on {}…", self.metal_backend_label),
             false,
         ));
+        let scene_index = self.active_scene_index();
         let _ = self.render_tx.send(RenderCommand::ExportMp4 {
+            state: self.backend.state.clone(),
             project: proj,
             movie,
             timeline: self.timeline.clone(),
+            scene_index,
             output_path: out_path,
         });
         cx.notify();
@@ -1007,8 +1030,11 @@ impl SlateStudio {
             .update(cx, |i, cx| i.set_text(p.endpoint, cx));
         self.ai_model_input
             .update(cx, |i, cx| i.set_text(p.default_model, cx));
-        self.ai_image_input
-            .update(cx, |i, cx| i.set_text(p.image_model, cx));
+        cx.notify();
+    }
+
+    pub fn refresh_runtime_status(&mut self, cx: &mut Context<Self>) {
+        self.runtime_status = self.backend.runtime_status();
         cx.notify();
     }
 
@@ -1023,8 +1049,29 @@ impl SlateStudio {
             .trim()
             .parse::<u64>()
             .ok();
-        let opt = |e: &Entity<TextInput>| -> Option<String> {
-            Some(e.read(cx).text().trim().to_string())
+        let gemini_endpoint = self
+            .gemini_endpoint_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let gemini_tts_model = self
+            .gemini_tts_model_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let gemini_keys_raw = self.gemini_keys_input.read(cx).text().trim().to_string();
+        let parsed_gemini_keys: Option<Vec<String>> = if gemini_keys_raw.is_empty() {
+            None
+        } else {
+            let list: Vec<String> = gemini_keys_raw
+                .split([',', '\n', ';'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            (!list.is_empty()).then_some(list)
         };
         let update = UpdateAiConfigBody {
             endpoint: Some(endpoint),
@@ -1035,24 +1082,30 @@ impl SlateStudio {
                 Some(api_key_raw)
             },
             clear_api_key: Some(self.clear_api_key_flag),
-            designer_model: opt(&self.ai_designer_input),
-            critic_model: opt(&self.ai_critic_input),
-            scene_model: opt(&self.ai_scene_input),
-            character_model: opt(&self.ai_character_input),
-            facial_model: opt(&self.ai_facial_input),
-            choreography_model: opt(&self.ai_choreo_input),
-            image_model: opt(&self.ai_image_input),
+            designer_model: None,
+            critic_model: None,
+            scene_model: None,
+            character_model: None,
+            facial_model: None,
+            choreography_model: None,
+            image_model: None,
             timeout_secs,
+            gemini_endpoint: Some(gemini_endpoint),
+            gemini_tts_model: Some(gemini_tts_model),
+            gemini_api_keys: parsed_gemini_keys,
+            clear_gemini_api_keys: Some(self.clear_gemini_keys_flag),
         };
         match self.backend.save_ai_config(update) {
             Ok(snap) => {
                 self.ai_config = snap;
                 self.clear_api_key_flag = false;
+                self.clear_gemini_keys_flag = false;
                 self.ai_key_input.update(cx, |i, cx| i.clear(cx));
+                self.gemini_keys_input.update(cx, |i, cx| i.clear(cx));
                 self.active_modal = ActiveModal::None;
                 self.status_banner = Some((
                     format!(
-                        "Connected to {} ({})",
+                        "Saved settings for {} ({})",
                         self.ai_config.model, self.ai_config.endpoint
                     ),
                     false,
@@ -2100,12 +2153,12 @@ impl Render for SlateStudio {
 // ============================================================================
 
 fn run_metal_render_worker(
-    repo_root: PathBuf,
+    storage_dir: PathBuf,
     runtime: std::sync::Arc<tokio::runtime::Runtime>,
     rx: mpsc::Receiver<RenderCommand>,
     tx: mpsc::Sender<RenderEvent>,
 ) {
-    let mut renderer = MetalRenderer::new(repo_root);
+    let mut renderer = MetalRenderer::new(storage_dir);
     let _ = tx.send(RenderEvent::Ready {
         backend_label: renderer.backend_label(),
     });
@@ -2151,13 +2204,44 @@ fn handle_render_cmd(
         }
         RenderCommand::RenderSequence {
             generation,
+            state,
             project,
             movie,
             timeline,
+            scene_index,
             width,
             height,
         } => {
             let total = timeline.total_frames.max(1);
+            let tx_cb = tx.clone();
+            let cb = std::sync::Arc::new(move |frame: u32, path: PathBuf| {
+                if let Some(rf) = load_png_as_rendered_frame(
+                    &path,
+                    frame,
+                    "Blender EEVEE",
+                    "Blender EEVEE",
+                    Instant::now(),
+                ) {
+                    let _ = tx_cb.send(RenderEvent::Frame {
+                        generation,
+                        frame: rf,
+                    });
+                    let _ = tx_cb.send(RenderEvent::SequenceProgress {
+                        generation,
+                        done: frame + 1,
+                        total,
+                    });
+                }
+            });
+            let _ = runtime.block_on(render_scene_with_blender(
+                &state,
+                &project.id,
+                &movie.id,
+                scene_index,
+                BlenderRenderTier::ReviewEevee,
+                None,
+                Some(cb),
+            ));
             for f in 0..total {
                 let rendered =
                     renderer.render_movie_frame(&project, &movie, &timeline, f, width, height);
@@ -2165,13 +2249,6 @@ fn handle_render_cmd(
                     generation,
                     frame: rendered,
                 });
-                if f % 4 == 0 || f + 1 == total {
-                    let _ = tx.send(RenderEvent::SequenceProgress {
-                        generation,
-                        done: f + 1,
-                        total,
-                    });
-                }
             }
             let _ = tx.send(RenderEvent::SequenceDone {
                 generation,
@@ -2179,9 +2256,11 @@ fn handle_render_cmd(
             });
         }
         RenderCommand::ExportMp4 {
+            state,
             project,
             movie,
             timeline,
+            scene_index,
             output_path,
         } => {
             let (w, h) = if movie.aspect_ratio.contains("9:16") {
@@ -2189,11 +2268,39 @@ fn handle_render_cmd(
             } else {
                 (1280, 720)
             };
-            let total = timeline.total_frames.max(1);
-            let mut frames = Vec::with_capacity(total as usize);
-            for f in 0..total {
-                frames.push(renderer.render_movie_frame(&project, &movie, &timeline, f, w, h));
-            }
+            let master_dir = state
+                .storage_dir
+                .join("exports")
+                .join(format!("{}-{}-cycles", project.id, movie.id));
+            let cycles_frames = runtime.block_on(render_scene_with_blender(
+                &state,
+                &project.id,
+                &movie.id,
+                scene_index,
+                BlenderRenderTier::MasterCycles { samples: 32 },
+                Some(master_dir),
+                None,
+            ));
+            let frames: Vec<RenderedFrame> = match cycles_frames {
+                Ok(list) if !list.is_empty() => list
+                    .into_iter()
+                    .filter_map(|af| {
+                        load_png_as_rendered_frame(
+                            &af.path,
+                            af.frame,
+                            "Blender Cycles",
+                            "Blender Cycles",
+                            Instant::now(),
+                        )
+                    })
+                    .collect(),
+                _ => {
+                    let total = timeline.total_frames.max(1);
+                    (0..total)
+                        .map(|f| renderer.render_movie_frame(&project, &movie, &timeline, f, w, h))
+                        .collect()
+                }
+            };
             let res = runtime.block_on(export_frames_to_mp4(&frames, timeline.fps, &output_path));
             let _ = tx.send(RenderEvent::ExportDone(res));
         }

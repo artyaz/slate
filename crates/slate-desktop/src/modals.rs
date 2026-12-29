@@ -432,13 +432,50 @@ impl SlateStudio {
         }
 
         let is_masked = self.ai_key_input.read(cx).is_masked();
+        let rt = &self.runtime_status;
+        let status_dot = |ok: bool, name: &'static str, detail: String| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(9.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(hex(BG_CARD))
+                .border_1()
+                .border_color(if ok {
+                    hex_a(ACCENT_EMERALD, 0.45)
+                } else {
+                    hex_a(ACCENT_AMBER, 0.45)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(if ok {
+                            hex(ACCENT_EMERALD)
+                        } else {
+                            hex(ACCENT_AMBER)
+                        }))
+                        .child(div().text_xs().text_color(hex(TEXT_PRIMARY)).child(name)),
+                )
+                .child(div().text_xs().text_color(hex(TEXT_MUTED)).child(detail))
+        };
 
-        let mut sheet = modal_shell("Models & Endpoints", 560.0, cx)
+        let sheet = modal_shell("Studio Settings", 560.0, cx)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(hex(TEXT_PRIMARY))
+                    .child("1. Creative Director API"),
+            )
             .child(
                 div()
                     .text_xs()
                     .text_color(hex(TEXT_SECONDARY))
-                    .child("Saved locally inside Slate Studio (0600 key permissions). Pick a preset or enter any OpenAI-compatible endpoint."),
+                    .child("One API powers directing, acting, set design, and visual critique seamlessly under Rust."),
             )
             .child(presets)
             .child(field_label("Endpoint URL"))
@@ -529,106 +566,150 @@ impl SlateStudio {
             .child(self.ai_key_input.clone())
             .child(
                 div()
-                    .id("ai-advanced-toggle")
-                    .pt(px(4.0))
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(hex(BORDER_SUBTLE))
                     .text_xs()
-                    .text_color(hex(TEXT_MUTED))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(hex(TEXT_SECONDARY)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_advanced_models = !this.show_advanced_models;
-                            cx.notify();
-                        }),
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(hex(TEXT_PRIMARY))
+                    .child("2. Voice & Dubbing (Gemini Multi-Account TTS)"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(field_label("Endpoint"))
+                            .child(self.gemini_endpoint_input.clone()),
                     )
-                    .child(if self.show_advanced_models {
-                        "▾ Advanced per-agent model overrides"
+                    .child(
+                        div()
+                            .w(px(190.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(field_label("TTS Model"))
+                            .child(self.gemini_tts_model_input.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(field_label(if self.ai_config.has_gemini_keys {
+                        "API Keys — auto-rotating pool (stored)"
                     } else {
-                        "▸ Advanced per-agent model overrides"
+                        "API Keys (comma-separated)"
+                    }))
+                    .when(self.ai_config.has_gemini_keys, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(hex(ACCENT_EMERALD))
+                                        .child(format!("{} account(s)", self.ai_config.gemini_key_count)),
+                                )
+                                .child(
+                                    div()
+                                        .id("gemini-clear-keys")
+                                        .text_xs()
+                                        .text_color(if self.clear_gemini_keys_flag {
+                                            hex(ACCENT_CORAL)
+                                        } else {
+                                            hex(TEXT_MUTED)
+                                        })
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.clear_gemini_keys_flag =
+                                                    !this.clear_gemini_keys_flag;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(if self.clear_gemini_keys_flag {
+                                            "Will clear"
+                                        } else {
+                                            "Clear"
+                                        }),
+                                ),
+                        )
                     }),
+            )
+            .child(self.gemini_keys_input.clone())
+            .child(
+                div()
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(hex(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(hex(TEXT_PRIMARY))
+                            .child("3. Local Animation Engine"),
+                    )
+                    .child(
+                        div()
+                            .id("rt-refresh")
+                            .text_xs()
+                            .text_color(hex(ACCENT_COBALT))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.refresh_runtime_status(cx);
+                                }),
+                            )
+                            .child("Refresh"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(status_dot(
+                        rt.blender_ok,
+                        "Renderer (Blender)",
+                        rt.blender_version
+                            .clone()
+                            .unwrap_or_else(|| "Not detected".to_string()),
+                    ))
+                    .child(status_dot(
+                        rt.speech_swift_ok,
+                        "Native Lip-Sync",
+                        if rt.speech_swift_ok {
+                            "Ready (Apple Silicon MLX)".to_string()
+                        } else {
+                            "Using fallback".to_string()
+                        },
+                    ))
+                    .child(status_dot(
+                        rt.hymotion_ok && rt.hymotion_weights_ok,
+                        "Body Motion",
+                        if rt.hymotion_ok && rt.hymotion_weights_ok {
+                            "Ready".to_string()
+                        } else if rt.hymotion_ok {
+                            "Runtime ready · downloading weights".to_string()
+                        } else {
+                            "Using fallback".to_string()
+                        },
+                    )),
             );
-
-        if self.show_advanced_models {
-            sheet = sheet
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(field_label("Designer"))
-                                .child(self.ai_designer_input.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(field_label("Critic"))
-                                .child(self.ai_critic_input.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(field_label("Character"))
-                                .child(self.ai_character_input.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(field_label("Scene Layout"))
-                                .child(self.ai_scene_input.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(field_label("Choreography"))
-                                .child(self.ai_choreo_input.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(field_label("Facial Acting"))
-                                .child(self.ai_facial_input.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(field_label("Image / Texture Model"))
-                        .child(self.ai_image_input.clone()),
-                );
-        }
 
         sheet.child(
             div()

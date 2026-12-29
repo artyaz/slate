@@ -306,7 +306,7 @@ Return ONLY one raw JSON object (no Markdown fences, no extra top-level keys) ma
 }
 In `settings_patch`, include ONLY the keys you want to set (missing keys inherit Milo defaults or base character).
 Numeric sliders are numbers 0..100; colors are 7-char "#rrggbb" hex strings; "text" is <= 32 chars (prefer <= 10 for crisp chest legibility):
-- Body: height, head, build, shoulders, legs, calf, arms, hands, palm, thumb, grip, skin (#hex), blush, freckles, stance, toe, armAngle, tilt
+- Body: height, head, build, shoulders, legs, calf, arms (arm LENGTH — keep >= 58 for adult/athletic proportions so forearms clear the torso), hands, palm, thumb, grip, skin (#hex), blush, freckles, stance, toe, armAngle, tilt
 - Face: width, jaw, chin, ears, earring, iris (#hex), eyeSize, eyeHeight, gap, lid, slant, irisSize, pupil, lash, brow, arch, browTilt, browY, nose, bridge, tip, wings, noseY, smile, mouth, mouthY, open, lip, frames, lens, square, frameColor (#hex)
 - Hair: hair (#hex), length (0=bald, >=43 hides ears/earrings), volume, curl, waves, sweep, part, bangs, density, taper, rough, shine, seed, beard, stache
 - Outfit: shirt (#hex), shirt2 (#hex), gradient, fit, hem, sleeve, collar, stripe, hood, zip (>0 clears text/emblem), pocket, text, ink (#hex), typeSize, printY, emblem, pattern, repeat, angle, dots, pants (#hex), baggy, shorts, cuff, skirt (>0 replaces trousers), flare
@@ -318,7 +318,11 @@ Art direction, coupling & pitfall rules:
 - Curate a 3-color + neutral palette with deliberate value contrast: separate upper/lower garments from skin, hair, and the brief's scene lighting mood (e.g. avoid muddy low-contrast dark-on-dark outfits in dark/nocturnal moods; ensure high contrast between `ink` and `shirt`).
 - Calibrated skin swatches: #ffdbbd, #f4bd91, #e79b6a, #cd8052, #a86240, #81452f, #573021, #392623 (or custom #rrggbb).
 - Tune `Motion` sliders (`speed`, `energy`, `bounce`, `swing`, `lean`, `nod`, `look`, `blink`) to reflect resting temperament.
-- Mandatory geometry pitfalls:
+- Mandatory geometry & rig-calibration pitfalls:
+  - Resting expression calibration: `smile` (`0..100`, default `50`) sculpts the resting mouth curve — values `< 45` bake a permanent sad frown into the base head; use `50..62` for neutral/warm expressive faces so downstream acting tracks read cleanly.
+  - Head tilt: `tilt` (`0..100`, default `0`) permanently tilts the resting head sideways; keep `tilt <= 10` for normal scenes.
+  - Facial hair: `beard` paints a dark jawline silhouette; set `beard: 0` unless the brief explicitly specifies facial hair.
+  - Hair volume: keep `density >= 55` and `length >= 22` unless intentionally designing a buzzcut/spiky crop (very short `length < 18` with low density produces sparse spiky tufts).
   - Hair vs ears/earrings: `length >= 43` hides ears and earrings; keep `length <= 40` if ears/earrings are part of the design, or set `earring: 0` when `length >= 43`.
   - Zipper vs print: whenever `zip > 0`, ALWAYS set `text: ""` and `emblem: 0`.
   - Skirt vs pants: when `skirt > 0`, `cuff` has no effect and `shorts` is overridden.
@@ -350,6 +354,9 @@ Acting craft, rhythm & coupling rules:
 - Use nuanced L/R asymmetry (0.08-0.25 offset on `mouthSmile*`, `browOuterUp*`, `cheekSquint*`, `mouthDimple*`). Pair genuine smiles (`mouthSmile* > 0.35`) with Duchenne `cheekSquint*` (0.25-0.55) and `eyeSquint*` (0.15-0.32). Use `head_stretch` (+0.03..+0.12 inhale/shock, -0.02..-0.08 blink anticipation/compression).
 - Couple beats tightly to physical choreography, gaze targets, dialogue (`speech_cue` with brief viseme blends), and shot scale (finer micro-acting in close-ups, clearer brow/jaw read in wider shots).
 - Hard validation & solver rules:
+  - Closed-lip smiles/smirks: set `jawOpen: 0.0` and **omit `mouthClose`** (`mouthClose` only cancels an open jaw; setting it with a closed jaw is unneeded/zeroed by the solver). Build smirks with asymmetric `mouthSmileLeft`/`mouthSmileRight` (`0.45..0.65` vs `0.15..0.30`) + `cheekSquint*` + `mouthDimple*`.
+  - Soft/warm eyes: use gentle `eyeSquint*` (`0.14..0.28`) and mild `eyeBlink*` (`0.12..0.22`) rather than wide-eyed `eyeWide`. For horizontal glances to the side, keep `eyeLookDown*` at `0.0` (use conjugate `eyeLookIn`/`eyeLookOut` only).
+  - Crisp blink & living micro-acting timing: keep blinks brisk (`2-3` frames to close, `0-1` frame shut, `4-5` frames to reopen = `6-9` frames total at 24 fps, NEVER 15 frames!). Add gentle lateral/vertical eye tracking drifts when watching moving subjects, and animate subtle brow + cheek changes across holds so no beat ever freezes.
   - FORBIDDEN (validation error): `mouthClose > 0.70` with `tongueOut > 0.45`; `eyeBlinkLeft > 0.85` with `eyeWideLeft > 0.50` (same for `Right`).
   - Solver caps: keep `mouthPucker + mouthFunnel <= 1.15`, per-side `mouthSmile + mouthStretch + mouthDimple <= 1.28`; remember `mouthClose` scales by `jawOpen`, and `eyeBlink` attenuates `eyeSquint`/`eyeWide`/`eyeLook*` on that eye.
   - Strictly ascending integer `frame` in `0..=duration_frames`, starting at frame 0 and finishing cleanly at `duration_frames`. Omit zero-weight channels.
@@ -384,8 +391,8 @@ Coordinate system & grounding:
 - Ground plane is y = 0.0 (never sink below y = -0.05; keep grounded waypoints at y = 0.0 and raise y only for explicit steps/platforms). When procedural terrain (`slate-terrain-v1`) is present, y = 0.0 automatically grounds feet to `evaluateTerrainHeight(terrain, x, z)`.
 - Facing yaw `facing_deg`: 0 faces +Z, +90 faces +X, -90 faces -X, 180 faces -Z.
 Exact character scale & vertical landmarks:
-- ALWAYS read each actor's supplied `physical_summary` (`standing_height`, `hip_y`, `shoulder_y`, `arm_reach`, `head_scale`) to compute exact camera target heights, eye-lines, and prop reach distances.
-- Typical Papercraft human fallback (when unspecified, e.g. Milo defaults): `standing_height` ~3.45-4.45u (default 3.92u), `hip_y` ~1.15-1.60u (1.33u), `shoulder_y` ~1.90-2.45u (2.09u), `head/eye_y` ~2.85-3.50u (3.12u), `arm_reach` ~0.75-1.05u (0.84u).
+- ALWAYS read each actor's supplied `physical_summary` and any `SHARED STAGE LAYOUT` / `SHARED TERRAIN LAYOUT` block in `environment_notes`: ALWAYS work in **SI meters** matching those exact coordinates, heights, bounds, and cliff/drop coordinates for ALL positions, targets, and camera distances.
+- Typical Papercraft human fallback ONLY if height is absent: ~1.65 m tall (`hip_y` ~0.68 m, `shoulder_y` ~1.18 m, `eye_y` ~1.48 m, `arm_reach` ~0.48 m). Keep hero subjects clearly readable (~35–60% of frame height for medium/wide action shots: ~2.5–5.5 m camera distance on 35–50 mm lens — never drift >9 m away into empty void).
 - Add local `groundY` (terrain elevation or floor height) to every vertical camera target: full/wide `target.y` ≈ `groundY + 0.48 * standing_height`, medium `target.y` ≈ `groundY + shoulder_y`, close-up/portrait `target.y` ≈ `groundY + head/eye_y`.
 Built-in base actions (exact PascalCase strings ONLY):
   "Idle" (4.0s), "Wave" (3.2s), "Walk" (1.24s), "Run" (0.68s), "Dance" (2.6s), "Jump" (1.65s), "Curious" (4.4s), "Story" (5.2s), "Gasp" (3.4s), "Wink" (2.6s).
@@ -401,7 +408,7 @@ Physical acting, asymmetry, anticipation & narrative rhythm:
   `left_arm_reach` / `right_arm_reach` (-1.0..=1.0; + spreads outward from torso, - draws inward),
   `left_elbow_bend` / `right_elbow_bend` (0.0..=1.5),
   `left_hand_grip` / `right_hand_grip` (0.0..=1.0), `crouch` (0.0..=1.0).
-- For an urgent brake from a run, author an actor-level stops array. Each event has integer plant_frame < skid_end_frame < catch_frame < settle_frame, lead_foot ('left' or 'right') and intensity (0..1). Use [] for ordinary movement. The root path determines actual speed. Maintain travel through recognition and into the heel strike, then travel a smaller distance during the slip, come nearly to rest by the catch and hold through recovery. Key those events in waypoints. At 24 fps allow about 5–9 frames of slip, 3–6 more to catch, then 10–18 to regain balance. Scale with fps. Avoid a late walk cycle or decelerating before the event. The rig handles heel reach, knee compression, torso recoil, forward overshoot and uneven balancing arms. Use restrained pose offsets during the event. Keep the foot and the reaching toe on firm ground. Leave sprint arms free to pump between poses.
+- Leave `"stops": []` (the runtime drives braking/balance directly from your `waypoints` and restrained `pose_offsets`: maintain travel through approach, decelerate smoothly across waypoints, hold position cleanly well BEFORE any cliff/drop coordinate from `SHARED TERRAIN LAYOUT`, keep `torso_lean_deg` in `-25..+30`, `crouch <= 0.4`, and extend balancing arms asymmetrically).
 Prop interactions & physical reach constraints:
 - Move the actor within `~0.45-0.85 * arm_reach` horizontally before `grasp`, matching `crouch` and `torso_lean_deg` to prop height.
 - Follow causal phases: "approach" -> "reach" -> "grasp" -> "carry"|"use"|"hand_off" -> "place" -> "release".
@@ -413,7 +420,7 @@ FPS & aspect-matched camera, motivated cuts/holds & `shot_size` tokens:
   - 1:1 square: balanced vertical/horizontal framing.
 - When the camera operator is assigned, leave `camera_cues` empty. Otherwise, plan an initial camera pass. The player interpolates between strictly ascending frames:
   - **Locked Hold**: repeat identical `position`, `target`, and `lens_mm` at hold-start and hold-end frames.
-  - **Motivated Hard Cut**: place two **adjacent-frame cues** — outgoing Shot A end/hold at `frame: F - 1`, incoming Shot B start at `frame: F` (strictly ascending; NEVER duplicate a frame number; NEVER invent `cut`/`transition`/`easing` fields).
+  - **Motivated Hard Cut**: place two **adjacent-frame cues** — outgoing Shot A end/hold at `frame: F - 1`, incoming Shot B start at `frame: F` (strictly ascending; NEVER duplicate a frame number; NEVER invent `cut`/`transition`/`easing` fields; MUST change camera angle by >= 30° so it never creates a jarring same-axis jump cut; keep hero faces visible during acting/reaction beats and frame full body/terrain landmarks without clipping feet or head).
   - **Motivated Move**: interpolate only across purposeful camera moves (tracking, push-in, reveal), then settle into a hold or adjacent-frame cut.
   - Respect 180-degree axis continuity across cuts unless intentionally motivated by blocking.
 - Use clear, varied `snake_case` `shot_size` tokens across beats to create editorial rhythm:
@@ -515,7 +522,7 @@ Return ONLY one raw JSON object (no Markdown fences, no comments, no extra keys)
 }
 Limits: at most 8 `noise_layers` and at most 32 `features`; `path` needs >= 2 points; all 13 color fields MUST be `#RRGGBB`.
 Art direction, staging & coupling rules:
-- Let the brief drive the geography — choose diverse landforms (sunlit valley, winding ridge pass, terraced mesa/plateau, sunken creek basin, rolling meadow, coastal headland, desert dunes, rocky amphitheater). Include `cliff_edge` ONLY when the brief calls for a drop-off or precipice (and leave >= 1.0-1.5u solid margin past any actor stopping point).
+- Let the brief drive the geography — choose diverse landforms (sunlit valley, winding ridge pass, terraced mesa/plateau, sunken creek basin, rolling meadow, coastal headland, desert dunes, rocky amphitheater). Include `cliff_edge` ONLY when the brief calls for a drop-off or precipice (use organic `steepness` in `1.4..2.8`, jagged `edge_noise_amp` in `1.4..2.8`, and leave >= 1.5u solid margin past any actor stopping point so vertical walls never stretch into straight extruded boxes).
 - Couple topology directly to `blocking_path_hint`: sculpt a flattened `"path"` (`flatten`: 0.75..0.92, `width`: 1.8..3.0) or clear `"plateau"`/clearing along the planned actor route (curved or diagonal paths create richer parallax than a rigid line at x=0), and set `scatter.avoid_path: true` so legs stay unobstructed.
 - Stage foreground/midground depth landmarks (`crag`, `ridge`, `mound`, `plateau`, `basin`) off the actor path so camera moves gain parallax while keeping primary sightlines open.
 - Match all `biome`, `scatter`, and `atmosphere` colors, `fog_density` (0.004..0.035 keeps silhouettes crisp), `moon_direction`/`moon_color_hex`/`moon_intensity` (primary sky directional light — sun or moon), `rim_color_hex`, and `star_density` (`0.0` for daylight/overcast, `0.4..1.0` for twilight/night) strictly to `lighting_mood`, ensuring crisp figure-ground horizon contrast between actors, terrain, and sky.
@@ -1235,6 +1242,24 @@ impl PapercraftStudio {
                 last_error.unwrap_or_else(|| "unknown".to_string())
             ),
         })
+    }
+
+    /// Run a single isolated prompt returning raw JSON text using the scene LLM.
+    pub async fn generate_raw_json_prompt(
+        &self,
+        role_name: &str,
+        prompt: &str,
+    ) -> Result<String, StudioError> {
+        let instruction = "You are a Slate filmmaking director agent. Respond with ONLY one valid raw JSON object and no Markdown fences.".to_string();
+        let (text, _in_tok, _out_tok) = Self::run_isolated_agent(
+            self.scene_llm.clone(),
+            role_name,
+            instruction,
+            prompt.to_string(),
+            Vec::new(),
+        )
+        .await?;
+        Ok(text)
     }
 
     /// Run the in-app Human Character Designer Agent (`slate.character-designer`)

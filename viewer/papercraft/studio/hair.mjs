@@ -1872,6 +1872,9 @@ export function hairdo(p, parent, tools, portrait, outline) {
  const baseRgb = hexToRgb01(p.hair);
  const skinRgb = hexToRgb01(p.skin || '#d89b72');
  const groom = new GroomBuffer(28000, 84000);
+ if (p.__captureHairGuides) {
+  groom.captureGuides = [];
+ }
 
  switch (cfg.hairBase) {
   case 'textured_halo':
@@ -1897,6 +1900,23 @@ export function hairdo(p, parent, tools, portrait, outline) {
 
  const shape = groom.buildGeometry();
  const hairMat = createRealHairMaterial(p, cfg);
+ if (groom.captureGuides) {
+  parent.userData = {
+   ...(parent.userData || {}),
+   hairGuides: groom.captureGuides,
+   hairConfig: {
+    hair_base: cfg.hairBase,
+    curl_type: cfg.curlType || '2a',
+    color_hex: p.hair,
+    frizz: cfg.frizz ?? 0,
+    rough: cfg.rough ?? 0.5,
+    shine: cfg.shine ?? 0.5,
+    length: cfg.length ?? 0.3,
+    taper: cfg.taper ?? 0.5,
+    volume: cfg.volume ?? 0.5,
+   },
+  };
+ }
 
  // Soft baked forehead contact shadow on portrait (stays attached through head turns & glTF export)
  const growth = smooth(cfg.length / 0.22);

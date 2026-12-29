@@ -8,10 +8,12 @@
 use slate_app::config::Config;
 use slate_app::last_drop;
 use slate_app::papercraft_cli;
+use slate_app::pipeline_orchestrator::{FilmPipelineRequest, OrchestratorEvent, RustFilmPipeline};
 use slate_app::production;
 use slate_app::web_studio;
 use slate_app::wiring;
-use std::process::ExitCode;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
 
 const USAGE: &str = "\
 Usage: slate-app <command>
@@ -19,6 +21,8 @@ Usage: slate-app <command>
 Commands:
   serve [--host <addr>] [--port <port>] [--storage <dir>]
                          Launch the Laravel Rust Slate Filmmaking & Papercraft Web Studio
+  film --title <t> --premise <p> [--scene <s>] [--aspect 16:9] [--fps 24] [--duration-secs 6] [--storage <dir>] [--mp4 <path>]
+                         Run the full Rust filmmaking pipeline (Cloud agents + HY-Motion + Blender)
   smoke                  Run the offline rehearsal smoke workflow (zero paid calls)
   papercraft <cmd>       Papercraft 3D engine & AI studio (replaces Blender):
                          template | paper | pack | render | generate | compose
@@ -64,6 +68,7 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("serve") => web_studio::serve(&args[1..]).await,
+        Some("film") => run_film(&args[1..]).await,
         Some("smoke") => run_smoke().await,
         Some("papercraft") => papercraft_cli::run(&args[1..]).await,
         Some("produce") => last_drop::run(&args[1..]).await,
@@ -129,4 +134,239 @@ async fn run_smoke() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+async fn run_film(args: &[String]) -> ExitCode {
+    let mut title = String::new();
+    let mut premise = String::new();
+    let mut scene = String::new();
+    let mut aspect = "16:9".to_string();
+    let mut fps: u32 = 24;
+    let mut duration_secs: u32 = 6;
+    let mut storage_override: Option<PathBuf> = None;
+    let mut mp4_out: Option<PathBuf> = None;
+    let mut tier_str = "review".to_string();
+    let mut width_opt: Option<u32> = None;
+    let mut height_opt: Option<u32> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--title" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    title = v.clone();
+                }
+            }
+            "--premise" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    premise = v.clone();
+                }
+            }
+            "--scene" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    scene = v.clone();
+                }
+            }
+            "--aspect" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    aspect = v.clone();
+                }
+            }
+            "--fps" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
+                    fps = v;
+                }
+            }
+            "--duration-secs" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
+                    duration_secs = v;
+                }
+            }
+            "--storage" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    storage_override = Some(PathBuf::from(v));
+                }
+            }
+            "--mp4" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    mp4_out = Some(PathBuf::from(v));
+                }
+            }
+            "--tier" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    tier_str = v.to_lowercase();
+                }
+            }
+            "--width" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
+                    width_opt = Some(v);
+                }
+            }
+            "--height" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
+                    height_opt = Some(v);
+                }
+            }
+            other => {
+                eprintln!("error: unknown flag: {other}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    if title.trim().is_empty() || premise.trim().is_empty() {
+        eprintln!("error: --title and --premise are required");
+        return ExitCode::from(2);
+    }
+
+    let cfg = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: config invalid: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let default_storage = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Application Support/SlateStudio"))
+        .unwrap_or_else(|_| cfg.storage_dir.clone());
+    let storage_dir = storage_override.unwrap_or(default_storage);
+    let ai = web_studio::RuntimeAiConfig::from_config(&cfg);
+    println!(
+        "endpoint={} model={} storage={} fps={fps} duration={}s aspect={aspect}",
+        ai.endpoint,
+        ai.model,
+        storage_dir.display(),
+        duration_secs
+    );
+    let state = match web_studio::StudioState::open(
+        storage_dir.clone(),
+        web_studio::resolve_repo_root(),
+        ai,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to open StudioState: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let render_tier = match tier_str.as_str() {
+        "master" => Some(slate_media::BlenderRenderTier::MasterCycles { samples: 24 }),
+        "workbench" | "fast" | "realtime" => Some(slate_media::BlenderRenderTier::FastWorkbench),
+        _ => Some(slate_media::BlenderRenderTier::ReviewEevee),
+    };
+    let resolution_override = match (width_opt, height_opt) {
+        (Some(w), Some(h)) => Some((w, h)),
+        _ if tier_str == "master" => Some((1280, 720)),
+        _ => None,
+    };
+
+    let auto_scene = scene.trim().is_empty();
+    let duration_frames = duration_secs.clamp(1, 30) * fps.clamp(12, 60);
+    let pipeline = RustFilmPipeline::new(state.clone());
+    let mut rx = pipeline.run(FilmPipelineRequest::NewFilm {
+        title,
+        premise,
+        scene_prompt: scene,
+        auto_scene,
+        aspect_ratio: aspect,
+        fps,
+        duration_frames,
+        render_tier,
+        resolution_override,
+    });
+
+    let mut frame_count = 0u32;
+    let mut done_ids: Option<(String, String, usize)> = None;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            OrchestratorEvent::Progress { step, total, label } => {
+                println!("[{step}/{total}] {label}");
+            }
+            OrchestratorEvent::FrameReady { frame, path, .. } => {
+                frame_count += 1;
+                if frame == 0 || frame % 24 == 0 || frame + 1 == duration_frames {
+                    println!("frame_ready={frame} path={}", path.display());
+                }
+            }
+            OrchestratorEvent::Done {
+                project_id,
+                movie_id,
+                scene_index,
+                message,
+            } => {
+                println!(
+                    "DONE project={project_id} movie={movie_id} scene_index={scene_index} frames={frame_count} msg={message}"
+                );
+                done_ids = Some((project_id, movie_id, scene_index));
+                break;
+            }
+            OrchestratorEvent::Error(err) => {
+                eprintln!("PIPELINE_ERROR: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let (Some(mp4_path), Some((pid, mid, sidx))) = (mp4_out, done_ids) {
+        let scene_id = state.db.read().ok().and_then(|db| {
+            db.projects
+                .iter()
+                .find(|p| p.id == pid)
+                .and_then(|p| p.movies.iter().find(|m| m.id == mid))
+                .and_then(|m| m.acts.first())
+                .and_then(|a| a.scenes.get(sidx))
+                .map(|s| s.id.clone())
+        });
+        if let Some(sid) = scene_id {
+            let render_dir = RustFilmPipeline::scene_render_dir(&storage_dir, &pid, &mid, &sid);
+            println!("render_dir={}", render_dir.display());
+            if let Some(parent) = mp4_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let status = Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-framerate",
+                    &fps.to_string(),
+                    "-i",
+                    &render_dir.join("frame_%06d.png").display().to_string(),
+                    "-c:v",
+                    "libx264",
+                    "-crf",
+                    "18",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-colorspace",
+                    "bt709",
+                    "-movflags",
+                    "+faststart",
+                    &mp4_path.display().to_string(),
+                ])
+                .status();
+            match status {
+                Ok(st) if st.success() => println!("mp4_out={}", mp4_path.display()),
+                Ok(st) => eprintln!("warning: ffmpeg exited {st}"),
+                Err(e) => eprintln!("warning: ffmpeg not run: {e}"),
+            }
+        }
+    }
+
+    ExitCode::SUCCESS
 }

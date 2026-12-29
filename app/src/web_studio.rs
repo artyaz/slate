@@ -289,6 +289,9 @@ pub struct RuntimeAiConfig {
     pub image_model: String,
     pub timeout_secs: u64,
     api_key: Option<String>,
+    pub gemini_endpoint: String,
+    pub gemini_tts_model: String,
+    gemini_api_keys: Vec<String>,
 }
 
 impl std::fmt::Debug for RuntimeAiConfig {
@@ -299,6 +302,7 @@ impl std::fmt::Debug for RuntimeAiConfig {
             .field("model", &self.model)
             .field("image_model", &self.image_model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("gemini_account_count", &self.gemini_api_keys.len())
             .finish()
     }
 }
@@ -323,6 +327,12 @@ struct PersistedAiConfig {
     timeout_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gemini_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gemini_tts_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gemini_api_keys: Vec<String>,
 }
 
 /// Public update payload for updating AI provider endpoint, model, API key,
@@ -341,6 +351,10 @@ pub struct UpdateAiConfigBody {
     pub choreography_model: Option<String>,
     pub image_model: Option<String>,
     pub timeout_secs: Option<u64>,
+    pub gemini_endpoint: Option<String>,
+    pub gemini_tts_model: Option<String>,
+    pub gemini_api_keys: Option<Vec<String>>,
+    pub clear_gemini_api_keys: Option<bool>,
 }
 
 impl RuntimeAiConfig {
@@ -352,6 +366,19 @@ impl RuntimeAiConfig {
     /// in-repo production subprocess without logging or exposing it over HTTP.
     pub fn api_key_for_child_env(&self) -> Option<&str> {
         self.api_key.as_deref()
+    }
+
+    /// Access configured Google AI Studio / OmniRoute Gemini API keys (never logged or returned in JSON).
+    pub fn gemini_api_keys(&self) -> &[String] {
+        &self.gemini_api_keys
+    }
+
+    pub fn has_gemini_keys(&self) -> bool {
+        !self.gemini_api_keys.is_empty()
+    }
+
+    pub fn gemini_key_count(&self) -> usize {
+        self.gemini_api_keys.len()
     }
 
     pub fn from_config(cfg: &Config) -> Self {
@@ -371,6 +398,24 @@ impl RuntimeAiConfig {
                 .unwrap_or_else(|| "gpt-image-1".to_string()),
             timeout_secs: cfg.provider_timeout_secs,
             api_key: cfg.provider_api_key().map(ToString::to_string),
+            gemini_endpoint: std::env::var("SLATE_GEMINI_ENDPOINT")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| slate_agents::DEFAULT_GEMINI_BASE_URL.to_string()),
+            gemini_tts_model: std::env::var("SLATE_GEMINI_TTS_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| slate_agents::DEFAULT_GEMINI_TTS_MODEL.to_string()),
+            gemini_api_keys: std::env::var("GEMINI_API_KEYS")
+                .or_else(|_| std::env::var("GEMINI_API_KEY"))
+                .ok()
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -404,6 +449,17 @@ impl RuntimeAiConfig {
             .with_pricing(TokenPricing::free_offline());
         if let Some(key) = &self.api_key {
             cfg = cfg.with_api_key(key);
+        }
+        if self.endpoint.contains("commandcode.ai") {
+            static SESSION_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let sid = SESSION_ID.get_or_init(|| {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                format!("slate-studio-{}-{nanos:x}", std::process::id())
+            });
+            cfg = cfg.with_header("CommandCode-Session-Id", sid.as_str());
         }
         OpenAiCompatibleLlm::new(cfg)
             .map(Arc::new)
@@ -529,6 +585,20 @@ impl StudioState {
                     if saved.timeout_secs > 0 {
                         effective_ai.timeout_secs = saved.timeout_secs.clamp(5, 900);
                     }
+                    if let Some(ep) = saved.gemini_endpoint {
+                        if !ep.trim().is_empty() {
+                            effective_ai.gemini_endpoint = ep;
+                        }
+                    }
+                    if let Some(tm) = saved.gemini_tts_model {
+                        if !tm.trim().is_empty() {
+                            effective_ai.gemini_tts_model = tm;
+                        }
+                    }
+                    if effective_ai.gemini_api_keys.is_empty() && !saved.gemini_api_keys.is_empty()
+                    {
+                        effective_ai.gemini_api_keys = saved.gemini_api_keys;
+                    }
                     effective_ai.run_mode = if effective_ai.is_ready_for_live_calls() {
                         "live-capped".to_string()
                     } else {
@@ -593,6 +663,9 @@ impl StudioState {
             image_model: cfg.image_model.clone(),
             timeout_secs: cfg.timeout_secs,
             api_key: cfg.api_key.clone(),
+            gemini_endpoint: Some(cfg.gemini_endpoint.clone()),
+            gemini_tts_model: Some(cfg.gemini_tts_model.clone()),
+            gemini_api_keys: cfg.gemini_api_keys.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&saved)
             .map_err(|e| format!("serialize ai config failed: {e}"))?;
@@ -657,6 +730,30 @@ impl StudioState {
             }
             if let Some(secs) = body.timeout_secs {
                 candidate.timeout_secs = secs.clamp(5, 900);
+            }
+            if let Some(ep) = body.gemini_endpoint {
+                let t = ep.trim().trim_end_matches('/').to_string();
+                if !t.is_empty() {
+                    candidate.gemini_endpoint = t;
+                }
+            }
+            if let Some(tm) = body.gemini_tts_model {
+                let t = tm.trim().to_string();
+                if !t.is_empty() {
+                    candidate.gemini_tts_model = t;
+                }
+            }
+            if body.clear_gemini_api_keys.unwrap_or(false) {
+                candidate.gemini_api_keys.clear();
+            } else if let Some(keys) = body.gemini_api_keys {
+                let clean: Vec<String> = keys
+                    .into_iter()
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect();
+                if !clean.is_empty() {
+                    candidate.gemini_api_keys = clean;
+                }
             }
             let probe = OpenAiCompatibleConfig::new(&candidate.endpoint, &candidate.model)
                 .with_timeout(Duration::from_secs(candidate.timeout_secs));

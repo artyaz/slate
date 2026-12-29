@@ -7,9 +7,12 @@ import {bone,armSurface,legSurface,hand,applyHandGrip} from './limbs.mjs';
 import {sneaker,shoePaint} from './shoes.mjs';
 import {createBodyModel,buildBaseBody} from './body.mjs';
 import {equipWardrobe} from './wardrobe/registry.mjs';
+import {upgradeRigToSmplH} from './smpl_rig.mjs';
 
 export function character(settings,makeFabric=fabric,options=null){
+ const smplRig=Boolean(options?.smplRig);
  const p=Object.fromEntries(Object.entries(settings).map(([k,v])=>[k,typeof v==='number'?v/100:v]));
+ if(smplRig)p.__captureHairGuides=true;
  const root=new T.Group();root.name='Character';
  const kit=tools();
  const size=.79+.41*p.feet,ankleH=(.214+.084*p.soleHeight)*size;
@@ -20,11 +23,11 @@ export function character(settings,makeFabric=fabric,options=null){
  const hips=group(root,'Hips',0,hipY);
  const chest=group(hips,'Chest'),neck=group(chest,'Neck',0,trunk-.02);
  const head=group(neck,'Head',0,.16+.616*headSize,.038);head.scale.setScalar(headSize);
- const rig={root,hips,chest,neck,head,hipY,ankleH,leg,trunk,headSize,legs:[],arms:[],hands:{left:null,right:null},p};
+ const rig={root,hips,chest,neck,head,hipY,ankleH,leg,trunk,headSize,legs:[],arms:[],hands:{left:null,right:null},p,_smplRig:smplRig};
  face(p,head,kit,rig);
 
  const wardrobe=options?.wardrobe || settings?.wardrobe || null;
- const useAnatomical=Boolean(options?.anatomical || settings?.anatomical || wardrobe);
+ const useAnatomical=Boolean(smplRig || options?.anatomical || settings?.anatomical || wardrobe);
 
  if(useAnatomical){
   const body=createBodyModel(p,{trunk,leg,ankleH,hipY,headSize});
@@ -53,6 +56,7 @@ export function character(settings,makeFabric=fabric,options=null){
   });
   if(wardrobe)equipWardrobe(rig,kit,body,wardrobe);
   applyHandGrip(rig);
+  if(smplRig)upgradeRigToSmplH(rig,body);
   return rig;
  }
 

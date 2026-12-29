@@ -432,6 +432,35 @@ export function compileGarmentSpec(rawSpec) {
   build(ctx) {
    const { rig, kit, body, renderMode } = ctx;
    const simStats = [];
+   const garmentMeta = rig._smplRig ? (rig.garmentMeta ||= []) : null;
+   const serializeFabricMeta = (meshName, pieceKind, zDef, fabricId, fabric, cloth, isLooseCloth) => {
+    if (!garmentMeta) return;
+    const pbr = {};
+    for (const [k, v] of Object.entries(fabric.pbr || {})) {
+     if (k === 'side' || k === 'depthWrite') continue;
+     pbr[k] = v;
+    }
+    let pinWeights = null;
+    if (cloth && cloth.invMass) {
+     pinWeights = [];
+     for (let i = 0; i < cloth.invMass.length; i++) {
+      if (cloth.invMass[i] === 0) pinWeights.push(1.0);
+      else if (cloth.pinTargets?.has(i)) pinWeights.push(Number(cloth.pinTargets.get(i).strength.toFixed(3)));
+      else pinWeights.push(0.0);
+     }
+    }
+    garmentMeta.push({
+     mesh_name: meshName,
+     slot: spec.slot,
+     piece_kind: pieceKind,
+     fabric_id: fabricId,
+     color_hex: zDef?.color || '#d0cbc4',
+     physics: { ...(fabric.physics || {}) },
+     pbr,
+     is_loose_cloth: Boolean(isLooseCloth),
+     pin_weights: pinWeights,
+    });
+   };
    const pieceState = new Map(); // pieceId -> { cloth, mesh, info }
    const matCache = new Map();
 
@@ -542,6 +571,7 @@ export function compileGarmentSpec(rawSpec) {
      const mesh = kit.mesh(rig.hips, geo, mat);
      mesh.name = pc.id || 'Skirt';
      fit.registerSkirtMesh(rig, mesh);
+     serializeFabricMeta(mesh.name, 'skirt', zDef, fabricId, fabric, cloth, true);
      pieceState.set(pc.id || 'skirt', { cloth, mesh, yTop, yBottom, riseV });
     }
 
@@ -623,6 +653,7 @@ export function compileGarmentSpec(rawSpec) {
      const mesh = kit.mesh(rig.hips, geo, mat);
      mesh.name = pc.id || 'RuffleTier';
      fit.registerSkirtMesh(rig, mesh);
+     serializeFabricMeta(mesh.name, 'ruffle_tier', zDef, fabricId, fabric, cloth, true);
      pieceState.set(pc.id || 'ruffle_' + layerIdx, { cloth, mesh });
     }
 
@@ -711,6 +742,7 @@ export function compileGarmentSpec(rawSpec) {
      const mesh = kit.mesh(rig.hips, geo, mat);
      mesh.name = pc.id || 'Dress';
      fit.registerSkirtMesh(rig, mesh);
+     serializeFabricMeta(mesh.name, 'dress', zDef, fabricId, fabric, cloth, true);
      pieceState.set(pc.id || 'dress', { cloth, mesh, vTopFn, yBottom, hemFn });
     }
 
@@ -743,6 +775,7 @@ export function compileGarmentSpec(rawSpec) {
       dropShoulder: f.dropShoulder ?? 0,
       thickness: pc.thickness ?? 0.010,
      });
+     serializeFabricMeta(built.mesh.name, 'bodice', zDef, fabricId, fabric, null, false);
      pieceState.set(pc.id || 'bodice', { mesh: built.mesh, sample: built.sample, vTopFn, vBotFn });
     }
 
@@ -789,6 +822,7 @@ export function compileGarmentSpec(rawSpec) {
       isBlueprint: renderMode === 'blueprint',
      });
      if (built.simStats) simStats.push({ piece: pc.id || 'trousers', ...built.simStats });
+     serializeFabricMeta(built.mesh.name, 'trousers', zDef, fabricId, fabric, built.trouserData?.cloth || null, false);
 
      pieceState.set(pc.id || 'trousers', {
       mesh: built.mesh,
@@ -818,6 +852,7 @@ export function compileGarmentSpec(rawSpec) {
        cuffFlare: pc.cuffFlare ?? 0,
        jaggedCuff: jaggedFn,
       });
+      serializeFabricMeta((pc.id || 'Sleeve') + side, 'sleeve', zDef, fabricId, fabric, null, false);
      }
     }
 

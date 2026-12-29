@@ -46,18 +46,34 @@ export function profile(rows){
  };
 }
 
-// Also permits headless mesh tests when Canvas is unavailable.
+// Also permits headless mesh tests when Canvas is unavailable, and supports
+// Node.js PNG texture export via globalThis.__slateHeadlessCanvasFactory.
 export function ink(width,height,base,paint){
  const material=new T.MeshStandardMaterial({roughness:.89});
- if(typeof document==='undefined'){material.color.set(base);return material}
- const canvas=document.createElement('canvas');
- canvas.width=width;canvas.height=height;
+ let canvas=null;
+ if(typeof document!=='undefined'){
+  canvas=document.createElement('canvas');
+  canvas.width=width;canvas.height=height;
+ }else if(typeof globalThis.__slateHeadlessCanvasFactory==='function'){
+  canvas=globalThis.__slateHeadlessCanvasFactory(width,height);
+ }
+ if(!canvas){material.color.set(base);return material}
  const c=canvas.getContext('2d');
  c.fillStyle=base;c.fillRect(0,0,width,height);
  c.lineCap=c.lineJoin='round';
  paint(c,width,height);
- material.map=new T.CanvasTexture(canvas);
- material.map.colorSpace=T.SRGBColorSpace;material.map.anisotropy=4;
+ if(typeof canvas.toPngBuffer==='function'){
+  const pngBuf=canvas.toPngBuffer();
+  const dataTex=new T.DataTexture(new Uint8Array(canvas.data),width,height,T.RGBAFormat);
+  dataTex.flipY=true;
+  dataTex.needsUpdate=true;
+  dataTex.colorSpace=T.SRGBColorSpace;
+  material.map=dataTex;
+  material.userData={...(material.userData||{}),pngBuffer:pngBuf,texWidth:width,texHeight:height};
+ }else{
+  material.map=new T.CanvasTexture(canvas);
+  material.map.colorSpace=T.SRGBColorSpace;material.map.anisotropy=4;
+ }
  return material;
 }
 export function ellipse(c,x,y,w,h,color,angle=0){

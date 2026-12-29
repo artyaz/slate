@@ -7,14 +7,20 @@
 pub mod animatic;
 pub mod audio_mixer;
 pub mod benchmark_renderer;
+pub mod blender_assembly;
 pub mod blender_compiler;
 pub mod dialogue_timing;
 pub mod export_verifier;
+pub mod facial_solver;
 pub mod ffmpeg_encoder;
 pub mod headless_renderer;
+pub mod lipsync_adapter;
+pub mod motion_engine;
 pub mod papercraft;
 pub mod process_config;
 pub mod resumable_render;
+pub mod runtime_manager;
+pub mod spatial_solver;
 pub mod speech_adapter;
 
 use sha2::{Digest, Sha256};
@@ -55,6 +61,14 @@ pub use benchmark_renderer::{
     BENCHMARK_RESTING_POSITION_FIXTURE, BENCHMARK_TARGET_HEIGHT_PX, BENCHMARK_TARGET_WIDTH_PX,
     BENCHMARK_TOTAL_FRAMES, MAX_BENCHMARK_DIMENSION_PX, MAX_BENCHMARK_FRAME_PIXELS,
 };
+pub use blender_assembly::{
+    blender_to_yup_pos, yup_to_blender_pos, yup_to_blender_quat_wxyz, AssembledFrame,
+    AssemblyActor, AssemblyAtmosphere, AssemblyBarCounter, AssemblyBarTable, AssemblyBodyMotion,
+    AssemblyCameraCue, AssemblyCrowdDancer, AssemblyInteriorSet, AssemblyProp,
+    AssemblyPropInteraction, AssemblyPropKeyframe, AssemblySeat, BlenderAssemblyError,
+    BlenderAssemblyManifest, BlenderRenderTier, FrameProgressCallback, HeadlessBlenderAssembler,
+    TRUSTED_BLENDER_ASSEMBLE_PY,
+};
 pub use blender_compiler::{
     blender_camera_name, blender_light_name, blender_material_name, blender_mesh_name,
     blender_object_name, compile_into, to_blender_payload_json, AssetCatalog, BlenderCompileError,
@@ -79,6 +93,11 @@ pub use export_verifier::{
     DEFAULT_MAX_SYNC_OFFSET_MS, DEFAULT_VERIFY_DECODE_TIMEOUT_SECS,
     DEFAULT_VERIFY_PROBE_TIMEOUT_SECS, MAX_EXPORT_DURATION_MS,
 };
+pub use facial_solver::{
+    build_idle_living_facial_sequence, build_solved_facial_sequence, merge_arkit_tracks,
+    refine_solved_facial_sequence, sample_acting_track, solve_papercraft_facial_frame,
+    DialogueSpan, SolvedFacialFrame,
+};
 pub use ffmpeg_encoder::{
     build_ffmpeg_args, build_ffprobe_args, encode_pcm16_wav_mono, encode_sine_tone_wav,
     encode_solid_color_png, sort_and_verify_frame_records, EncoderLimits, FfmpegVideoEncoder,
@@ -96,21 +115,35 @@ pub use headless_renderer::{
     MAX_HEADLESS_RENDER_FRAMES, MAX_HEADLESS_THREADS, MAX_HEADLESS_TIMEOUT_SECS,
     TRUSTED_BLENDER_HEADLESS_RENDER_PY,
 };
+pub use lipsync_adapter::{
+    parse_avatar_motion_jsonl, RecordedLipSyncEngine, SpeechSwiftLipSyncEngine,
+};
+pub use motion_engine::{
+    apply_calm_companion_arms, apply_capsule_arm_clearance, apply_choreography_pose_layer,
+    apply_relaxed_free_arm, apply_seated_arm_clearance, apply_upright_pelvis_guard,
+    apply_waypoint_root_path, default_hymotion_config, ground_snap_fk_feet,
+    ground_snap_motion_clip, limit_joint_angular_velocity, resample_motion_clip, slerp_quat_xyzw,
+    split_choreography_to_motion_beats, stabilize_seated_motion, stabilize_standing_dance_motion,
+    stitch_motion_clips, waypoints_have_pose_offsets, HoiDiffConfig, HoiDiffContactEngine,
+    HyMotionConfig, HyMotionEngine, RecordedMotionEngine, RigRestPose, RoutingMotionEngine,
+    UniMateConfig, UniMateMotionEngine, HYMOTION_WORKER_PY,
+};
 pub use papercraft::{
     analyze_orthographic_review, build_paint_brief, compile_shot_to_papercraft_scene,
-    default_character_settings_map, pack_bytes, paper_bytes, render_orthographic_review_png,
-    render_scene_frame, render_spec_frame, template_bytes, ActorChoreography, ActorWaypoint,
-    AssetAnimationBinding, BeatEasing, BrakingEvent, CameraBeat, CameraSupport, CharacterFieldKind,
-    CharacterFieldMeta, CharacterValidationError, ChoreographyAction, ChoreographyScript,
-    Clip as PapercraftClip, DesignBrief, FacialActingBeat, FacialPerformanceTrack, HandBinding,
-    InteractionPhase, LeadFoot, NoiseLayerKind, OrthographicReview, Paint as PapercraftPaint,
-    PapercraftAssetCatalog, PapercraftCharacterSpec, PapercraftError, PapercraftRenderConfig,
-    PapercraftRenderError, PapercraftRenderer, PapercraftScene, PapercraftShotFrameRenderer,
-    PapercraftSpec, Part as PapercraftPart, PlacedAsset, PoseOffsets, PropInteraction,
-    PropKeyframe, PropMotionTrack, SceneCamera, SceneLight, SceneLightKind, SceneNodeTrack,
-    SceneTrackKeyframe, SceneTrackPath, Shape as PapercraftShape, StudioRng, TerrainAtmosphere,
-    TerrainBiome, TerrainFeature, TerrainMesh, TerrainNoiseLayer, TerrainSample, TerrainScatter,
-    TerrainSpec, TerrainValidationError, Track as PapercraftTrack, UvMap, ARKIT_CHANNELS,
+    default_character_settings_map, export_terrain_glb, pack_bytes, paper_bytes,
+    render_orthographic_review_png, render_scene_frame, render_spec_frame, template_bytes,
+    ActorChoreography, ActorWaypoint, AssetAnimationBinding, BeatEasing, BrakingEvent, CameraBeat,
+    CameraSupport, CharacterFieldKind, CharacterFieldMeta, CharacterValidationError,
+    ChoreographyAction, ChoreographyScript, Clip as PapercraftClip, DesignBrief, FacialActingBeat,
+    FacialPerformanceTrack, HandBinding, InteractionPhase, LeadFoot, NoiseLayerKind,
+    OrthographicReview, Paint as PapercraftPaint, PapercraftAssetCatalog, PapercraftCharacterSpec,
+    PapercraftError, PapercraftRenderConfig, PapercraftRenderError, PapercraftRenderer,
+    PapercraftScene, PapercraftShotFrameRenderer, PapercraftSpec, Part as PapercraftPart,
+    PlacedAsset, PoseOffsets, PropInteraction, PropKeyframe, PropMotionTrack, SceneCamera,
+    SceneLight, SceneLightKind, SceneNodeTrack, SceneTrackKeyframe, SceneTrackPath,
+    Shape as PapercraftShape, StudioRng, TerrainAtmosphere, TerrainBiome, TerrainFeature,
+    TerrainMesh, TerrainNoiseLayer, TerrainSample, TerrainScatter, TerrainSpec,
+    TerrainValidationError, Track as PapercraftTrack, UvMap, ARKIT_CHANNELS,
     CHARACTER_ACTION_NAMES, CHARACTER_FIELDS, CHARACTER_FORMAT_V1, CLOTH_PALETTE, HAIR_PALETTE,
     PAPERCRAFT_RENDERER_VERSION, PAPERCRAFT_RENDER_STAGE, RANDOM_CHARACTER_NAMES, SKIN_PALETTE,
     TERRAIN_FORMAT_V1,
@@ -122,6 +155,15 @@ pub use resumable_render::{
     ResumableRenderError, ResumableShotRenderer, ShotRenderOutcome, ShotRenderSpec,
     ShotRenderState, FRAME_ARTIFACT_MEDIA_TYPE, FRAME_RENDER_STAGE, MAX_FRAME_ARTIFACT_BYTES,
     MAX_PNG_RAW_SCANLINE_BYTES, MAX_RENDER_FPS, MAX_SHOT_SECONDS,
+};
+pub use runtime_manager::{
+    default_runtime_root, discover_runtime_paths, inspect_runtime_status, RuntimePaths,
+    RuntimeStatus,
+};
+pub use spatial_solver::{
+    build_stage_layout_summary, furniture_aabbs_from_interior, solve_actor_placements,
+    solve_safe_camera_cues, ActorSpatialRole, SpatialActorInput, SpatialBoxAabb,
+    SpatialSolveConfig, StageContactAnchor, StageLayoutSummary,
 };
 pub use speech_adapter::{
     build_local_speech_args, recorded_duration_ms, speech_cache_key, CachingSpeechAdapter,

@@ -1450,6 +1450,464 @@ impl TerrainSpec {
     }
 }
 
+/// Convert an sRGB channel in `[0, 1]` to linear light for glTF `COLOR_0`.
+fn srgb_to_linear_channel(c: f32) -> f32 {
+    let x = c.clamp(0.0, 1.0);
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Export a validated [`TerrainSpec`] directly to a welded, indexed binary glTF 2.0 (`.glb`)
+/// with `POSITION`, `NORMAL`, linear `COLOR_0` biome vertex colors, `TEXCOORD_0` UVs, and a
+/// matte double-sided PBR material suitable for headless Blender Workbench/EEVEE/Cycles import.
+pub fn export_terrain_glb(spec: &TerrainSpec) -> Result<Vec<u8>, PapercraftError> {
+    spec.validate()?;
+    let nx = spec.resolution_x.clamp(4, 256) as usize;
+    let nz = spec.resolution_z.clamp(4, 256) as usize;
+    if nx == 0 || nz == 0 {
+        return Err(PapercraftError::Validation(
+            "terrain mesh has zero vertices".to_string(),
+        ));
+    }
+    let vx = nx + 1;
+    let vz = nz + 1;
+    let vcount = vx * vz;
+    let half_x = spec.size_x * 0.5;
+    let half_z = spec.size_z * 0.5;
+
+    let mut positions = Vec::with_capacity(vcount);
+    let mut normals = Vec::with_capacity(vcount);
+    let mut colors = Vec::with_capacity(vcount);
+    let mut uvs = Vec::with_capacity(vcount);
+    for iz in 0..vz {
+        let tz = iz as f32 / nz as f32;
+        let z = -half_z + tz * spec.size_z;
+        for ix in 0..vx {
+            let tx = ix as f32 / nx as f32;
+            let x = -half_x + tx * spec.size_x;
+            let sample = spec.sample_at(x, z);
+            let normal = spec.normal_at(x, z);
+            let color = spec.biome_color_at(sample.height, normal, sample.path_weight);
+            positions.push([x, sample.height, z]);
+            normals.push(normal);
+            colors.push(color);
+            // glTF UV origin is top-left: v=0 at z=-half_z aligns directly with PNG row 0
+            uvs.push([tx, tz]);
+        }
+    }
+
+    let mut indices = Vec::with_capacity(nx * nz * 6 + 2 * (nx + nz) * 6);
+    for iz in 0..nz {
+        for ix in 0..nx {
+            let a = (iz * vx + ix) as u32;
+            let b = a + 1;
+            let c = a + vx as u32;
+            let d = c + 1;
+            let diag_ad = (positions[a as usize][1] - positions[d as usize][1]).abs();
+            let diag_bc = (positions[b as usize][1] - positions[c as usize][1]).abs();
+            if diag_ad <= diag_bc {
+                indices.extend_from_slice(&[a, c, d, a, d, b]);
+            } else {
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+    }
+
+    // Add a clean downward perimeter skirt along all 4 terrain edges so the world never
+    // reads as an exposed paper-thin floating tile edge against open sky.
+    let min_terrain_y = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    let skirt_y = min_terrain_y - 18.0;
+    let mut skirt_edge = |edge_indices: Vec<usize>, out_normal: [f32; 3]| {
+        if edge_indices.len() < 2 {
+            return;
+        }
+        let base = positions.len() as u32;
+        for (k, &top_idx) in edge_indices.iter().enumerate() {
+            let p = positions[top_idx];
+            positions.push([p[0], skirt_y, p[2]]);
+            normals.push(out_normal);
+            let dark = [
+                colors[top_idx][0] * 0.62,
+                colors[top_idx][1] * 0.62,
+                colors[top_idx][2] * 0.65,
+            ];
+            colors.push(dark);
+            uvs.push(uvs[top_idx]);
+            if k > 0 {
+                let t0 = edge_indices[k - 1] as u32;
+                let t1 = top_idx as u32;
+                let b0 = base + (k as u32 - 1);
+                let b1 = base + k as u32;
+                indices.extend_from_slice(&[t0, b0, b1, t0, b1, t1]);
+            }
+        }
+    };
+    skirt_edge((0..vx).collect(), [0.0, 0.0, -1.0]);
+    skirt_edge(((nz * vx)..(nz * vx + vx)).collect(), [0.0, 0.0, 1.0]);
+    skirt_edge((0..vz).map(|iz| iz * vx).collect(), [-1.0, 0.0, 0.0]);
+    skirt_edge((0..vz).map(|iz| iz * vx + nx).collect(), [1.0, 0.0, 0.0]);
+    let vcount = positions.len();
+    let icount = indices.len();
+
+    let mut min_pos = [f32::INFINITY; 3];
+    let mut max_pos = [f32::NEG_INFINITY; 3];
+    let mut bin: Vec<u8> = Vec::with_capacity(vcount * (12 + 12 + 12 + 8) + icount * 4);
+
+    // POSITION (vec3 f32)
+    let pos_offset = bin.len();
+    for p in &positions {
+        for i in 0..3 {
+            let v = if p[i].is_finite() { p[i] } else { 0.0 };
+            min_pos[i] = min_pos[i].min(v);
+            max_pos[i] = max_pos[i].max(v);
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let pos_len = bin.len() - pos_offset;
+
+    // NORMAL (vec3 f32)
+    let norm_offset = bin.len();
+    for n in &normals {
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let unit = if len.is_finite() && len > 1e-6 {
+            [n[0] / len, n[1] / len, n[2] / len]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        for v in unit {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let norm_len = bin.len() - norm_offset;
+
+    // COLOR_0 (vec3 f32 linear RGB)
+    let col_offset = bin.len();
+    for c in &colors {
+        for &ch in c {
+            let lin = srgb_to_linear_channel(ch);
+            bin.extend_from_slice(&lin.to_le_bytes());
+        }
+    }
+    let col_len = bin.len() - col_offset;
+
+    // TEXCOORD_0 (vec2 f32)
+    let uv_offset = bin.len();
+    for uv in &uvs {
+        bin.extend_from_slice(&uv[0].to_le_bytes());
+        bin.extend_from_slice(&uv[1].to_le_bytes());
+    }
+    let uv_len = bin.len() - uv_offset;
+
+    // Shared welded u32 triangle indices
+    let idx_offset = bin.len();
+    for idx in indices {
+        bin.extend_from_slice(&idx.to_le_bytes());
+    }
+    let idx_len = bin.len() - idx_offset;
+
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+
+    // Build deterministic faceted rock boulders from `spec.scatter` as a second mesh node
+    // (`SlateScatterRocks`) so terrains show crisp rocky silhouette detail across all renderers.
+    let mut rock_positions: Vec<[f32; 3]> = Vec::new();
+    let mut rock_normals: Vec<[f32; 3]> = Vec::new();
+    let mut rock_indices: Vec<u32> = Vec::new();
+    let mut rock_min = [f32::INFINITY; 3];
+    let mut rock_max = [f32::NEG_INFINITY; 3];
+    let want_rocks = spec.scatter.rock_count.min(48) as usize;
+    if want_rocks > 0 {
+        let mut rng_state = spec
+            .seed
+            .wrapping_mul(747_796_405)
+            .wrapping_add(2_891_336_453);
+        let mut next_u01 = || -> f32 {
+            rng_state = rng_state
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            (rng_state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let phi = (1.0 + 5.0_f32.sqrt()) * 0.5;
+        let inv = 1.0 / (1.0 + phi * phi).sqrt();
+        let a = inv;
+        let b = phi * inv;
+        // 12-vertex closed 2-manifold unit icosahedron (reads as organic rounded-faceted boulder,
+        // NOT a sharp 4-sided pyramid!).
+        let ico_verts: [[f32; 3]; 12] = [
+            [-a, b, 0.0],
+            [a, b, 0.0],
+            [-a, -b, 0.0],
+            [a, -b, 0.0],
+            [0.0, -a, b],
+            [0.0, a, b],
+            [0.0, -a, -b],
+            [0.0, a, -b],
+            [b, 0.0, -a],
+            [b, 0.0, a],
+            [-b, 0.0, -a],
+            [-b, 0.0, a],
+        ];
+        let ico_faces: [[usize; 3]; 20] = [
+            [0, 11, 5],
+            [0, 5, 1],
+            [0, 1, 7],
+            [0, 7, 10],
+            [0, 10, 11],
+            [1, 5, 9],
+            [5, 11, 4],
+            [11, 10, 2],
+            [10, 7, 6],
+            [7, 1, 8],
+            [3, 9, 4],
+            [3, 4, 2],
+            [3, 2, 6],
+            [3, 6, 8],
+            [3, 8, 9],
+            [4, 9, 5],
+            [2, 4, 11],
+            [6, 2, 10],
+            [8, 6, 7],
+            [9, 8, 1],
+        ];
+        let margin = 1.5_f32;
+        let max_x = (half_x - margin).max(1.0);
+        let max_z = (half_z - margin).max(1.0);
+        let mut placed = 0usize;
+        for _ in 0..(want_rocks * 10) {
+            if placed >= want_rocks {
+                break;
+            }
+            let rx = (next_u01() * 2.0 - 1.0) * max_x;
+            let rz = (next_u01() * 2.0 - 1.0) * max_z;
+            let s = spec.sample_at(rx, rz);
+            if spec.scatter.avoid_path && s.path_weight > 0.15 {
+                continue;
+            }
+            let n = spec.normal_at(rx, rz);
+            let slope = 1.0 - n[1].clamp(0.0, 1.0);
+            if slope > spec.scatter.max_slope.max(0.25) {
+                continue;
+            }
+            let sc = spec.scatter.min_scale
+                + (spec.scatter.max_scale - spec.scatter.min_scale) * next_u01();
+            let sx = sc * (0.75 + 0.60 * next_u01());
+            let sy = sc * (0.35 + 0.33 * next_u01());
+            let sz = sc * (0.75 + 0.60 * next_u01());
+            let yaw = next_u01() * std::f32::consts::TAU;
+            let (syaw, cyaw) = yaw.sin_cos();
+            let rock_center = [rx, s.height - sy * 0.28, rz];
+            let base_i = rock_positions.len() as u32;
+            let mut local_v = [[0.0_f32; 3]; 12];
+            for vi in 0..12 {
+                let jitter = 0.82 + 0.36 * next_u01();
+                let lx = ico_verts[vi][0] * sx * jitter;
+                let ly = ico_verts[vi][1] * sy * jitter;
+                let lz = ico_verts[vi][2] * sz * jitter;
+                local_v[vi] = [
+                    rx + lx * cyaw + lz * syaw,
+                    rock_center[1] + ly,
+                    rz - lx * syaw + lz * cyaw,
+                ];
+            }
+            for p in local_v {
+                for ci in 0..3 {
+                    rock_min[ci] = rock_min[ci].min(p[ci]);
+                    rock_max[ci] = rock_max[ci].max(p[ci]);
+                }
+                let dx = p[0] - rock_center[0];
+                let dy = p[1] - rock_center[1];
+                let dz = p[2] - rock_center[2];
+                let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-6);
+                rock_positions.push(p);
+                rock_normals.push([dx / len, dy / len, dz / len]);
+            }
+            for face in ico_faces {
+                rock_indices.extend_from_slice(&[
+                    base_i + face[0] as u32,
+                    base_i + face[1] as u32,
+                    base_i + face[2] as u32,
+                ]);
+            }
+            placed += 1;
+        }
+    }
+
+    let mut nodes = vec![serde_json::json!({ "name": "SlateTerrain", "mesh": 0 })];
+    let mut materials = vec![serde_json::json!({
+        "name": "TerrainBiome",
+        "doubleSided": true,
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.92
+        }
+    })];
+    let mut meshes = vec![serde_json::json!({
+        "name": "SlateTerrain",
+        "primitives": [{
+            "attributes": {
+                "POSITION": 0,
+                "NORMAL": 1,
+                "COLOR_0": 2,
+                "TEXCOORD_0": 3
+            },
+            "indices": 4,
+            "material": 0
+        }]
+    })];
+    let mut buffer_views = vec![
+        serde_json::json!({ "buffer": 0, "byteOffset": pos_offset, "byteLength": pos_len, "target": 34962 }),
+        serde_json::json!({ "buffer": 0, "byteOffset": norm_offset, "byteLength": norm_len, "target": 34962 }),
+        serde_json::json!({ "buffer": 0, "byteOffset": col_offset, "byteLength": col_len, "target": 34962 }),
+        serde_json::json!({ "buffer": 0, "byteOffset": uv_offset, "byteLength": uv_len, "target": 34962 }),
+        serde_json::json!({ "buffer": 0, "byteOffset": idx_offset, "byteLength": idx_len, "target": 34963 }),
+    ];
+    let mut accessors = vec![
+        serde_json::json!({
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": vcount,
+            "type": "VEC3",
+            "min": min_pos,
+            "max": max_pos
+        }),
+        serde_json::json!({
+            "bufferView": 1,
+            "componentType": 5126,
+            "count": vcount,
+            "type": "VEC3"
+        }),
+        serde_json::json!({
+            "bufferView": 2,
+            "componentType": 5126,
+            "count": vcount,
+            "type": "VEC3"
+        }),
+        serde_json::json!({
+            "bufferView": 3,
+            "componentType": 5126,
+            "count": vcount,
+            "type": "VEC2"
+        }),
+        serde_json::json!({
+            "bufferView": 4,
+            "componentType": 5125,
+            "count": icount,
+            "type": "SCALAR"
+        }),
+    ];
+
+    if !rock_positions.is_empty() {
+        let rpos_off = bin.len();
+        for p in &rock_positions {
+            for v in p {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let rpos_len = bin.len() - rpos_off;
+        let rnrm_off = bin.len();
+        for n in &rock_normals {
+            for v in n {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let rnrm_len = bin.len() - rnrm_off;
+        let ridx_off = bin.len();
+        for idx in &rock_indices {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        let ridx_len = bin.len() - ridx_off;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let rcol = parse_hex_rgb(&spec.scatter.rock_color, [0.36, 0.34, 0.33]);
+        nodes.push(serde_json::json!({ "name": "SlateScatterRocks", "mesh": 1 }));
+        materials.push(serde_json::json!({
+            "name": "TerrainRock",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    srgb_to_linear_channel(rcol[0]),
+                    srgb_to_linear_channel(rcol[1]),
+                    srgb_to_linear_channel(rcol[2]),
+                    1.0
+                ],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.90
+            }
+        }));
+        meshes.push(serde_json::json!({
+            "name": "SlateScatterRocks",
+            "primitives": [{
+                "attributes": { "POSITION": 5, "NORMAL": 6 },
+                "indices": 7,
+                "material": 1
+            }]
+        }));
+        buffer_views.push(serde_json::json!({ "buffer": 0, "byteOffset": rpos_off, "byteLength": rpos_len, "target": 34962 }));
+        buffer_views.push(serde_json::json!({ "buffer": 0, "byteOffset": rnrm_off, "byteLength": rnrm_len, "target": 34962 }));
+        buffer_views.push(serde_json::json!({ "buffer": 0, "byteOffset": ridx_off, "byteLength": ridx_len, "target": 34963 }));
+        accessors.push(serde_json::json!({
+            "bufferView": 5,
+            "componentType": 5126,
+            "count": rock_positions.len(),
+            "type": "VEC3",
+            "min": rock_min,
+            "max": rock_max
+        }));
+        accessors.push(serde_json::json!({
+            "bufferView": 6,
+            "componentType": 5126,
+            "count": rock_normals.len(),
+            "type": "VEC3"
+        }));
+        accessors.push(serde_json::json!({
+            "bufferView": 7,
+            "componentType": 5125,
+            "count": rock_indices.len(),
+            "type": "SCALAR"
+        }));
+    }
+
+    let scene_nodes: Vec<usize> = (0..nodes.len()).collect();
+    let gltf = serde_json::json!({
+        "asset": {
+            "version": "2.0",
+            "generator": "slate-terrain-glb"
+        },
+        "scene": 0,
+        "scenes": [{ "nodes": scene_nodes }],
+        "nodes": nodes,
+        "materials": materials,
+        "meshes": meshes,
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": buffer_views,
+        "accessors": accessors
+    });
+
+    let mut json_bytes =
+        serde_json::to_vec(&gltf).map_err(|e| PapercraftError::Serialization(e.to_string()))?;
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total_len as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // "JSON"
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // "BIN\0"
+    out.extend_from_slice(&bin);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

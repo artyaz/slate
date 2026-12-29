@@ -5,6 +5,8 @@
 
 pub mod artifact_store;
 pub mod encoder;
+pub mod lipsync;
+pub mod motion;
 pub mod renderer;
 pub mod role_runner;
 pub mod run_store;
@@ -13,6 +15,8 @@ pub mod sound;
 
 pub use artifact_store::*;
 pub use encoder::*;
+pub use lipsync::*;
+pub use motion::*;
 pub use renderer::*;
 pub use role_runner::*;
 pub use run_store::*;

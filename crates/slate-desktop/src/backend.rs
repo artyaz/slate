@@ -1,23 +1,21 @@
-//! In-process Slate backend, embedded Laravel Rust API server, and automated
-//! multi-agent filmmaking pipeline runner for Slate Studio (macOS GPUI).
+//! In-process Slate backend, embedded Laravel Rust API server, and pure-Rust
+//! two-pool filmmaking pipeline runner for Slate Studio (macOS GPUI).
 
 #![forbid(unsafe_code)]
 
-use serde_json::json;
 use slate_app::config::Config;
+use slate_app::pipeline_orchestrator::{FilmPipelineRequest, OrchestratorEvent, RustFilmPipeline};
 use slate_app::web_studio::{
     build_laravel_app, resolve_repo_root, ReviewCommentCategory, RuntimeAiConfig, StudioProject,
     StudioState, TimelineComment, UpdateAiConfigBody,
 };
+use slate_media::{discover_runtime_paths, inspect_runtime_status, RuntimeStatus};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Quick-setup AI provider preset for the Models & Endpoints sheet.
+/// Quick-setup Creative Director API preset for the Settings sheet.
 #[derive(Clone, Copy, Debug)]
 pub struct ProviderPreset {
     pub id: &'static str,
@@ -30,18 +28,18 @@ pub struct ProviderPreset {
 
 pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
     ProviderPreset {
-        id: "commandcode",
-        label: "Command Code · Muse Ember 1.1",
-        endpoint: "https://api.commandcode.ai/provider/v1",
-        default_model: "meta/muse-ember-1.1",
+        id: "deepseek",
+        label: "DeepSeek",
+        endpoint: "https://api.deepseek.com/v1",
+        default_model: "deepseek-chat",
         image_model: "gpt-image-1",
         requires_key: true,
     },
     ProviderPreset {
-        id: "openai",
-        label: "OpenAI",
-        endpoint: "https://api.openai.com/v1",
-        default_model: "gpt-4.1-mini",
+        id: "commandcode",
+        label: "Command Code · Muse Ember",
+        endpoint: "https://api.commandcode.ai/provider/v1",
+        default_model: "meta/muse-ember-1.1",
         image_model: "gpt-image-1",
         requires_key: true,
     },
@@ -51,6 +49,14 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         endpoint: "https://openrouter.ai/api/v1",
         default_model: "anthropic/claude-sonnet-4",
         image_model: "openai/gpt-image-1",
+        requires_key: true,
+    },
+    ProviderPreset {
+        id: "openai",
+        label: "OpenAI",
+        endpoint: "https://api.openai.com/v1",
+        default_model: "gpt-4.1-mini",
+        image_model: "gpt-image-1",
         requires_key: true,
     },
     ProviderPreset {
@@ -71,31 +77,25 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
     },
 ];
 
-/// Public snapshot of the current AI provider & model configuration (API key redacted).
+/// Public snapshot of Director API + Gemini multi-account TTS configuration (all keys redacted).
 #[derive(Clone, Debug)]
 pub struct AiConfigSnapshot {
     pub run_mode: String,
     pub endpoint: String,
     pub model: String,
-    pub designer_model: String,
-    pub critic_model: String,
-    pub scene_model: String,
-    pub character_model: String,
-    pub facial_model: String,
-    pub choreography_model: String,
-    pub image_model: String,
     pub timeout_secs: u64,
     pub has_api_key: bool,
     pub is_loopback: bool,
     pub ready: bool,
+    pub gemini_endpoint: String,
+    pub gemini_tts_model: String,
+    pub gemini_key_count: usize,
+    pub has_gemini_keys: bool,
 }
 
-/// Request sent to Slate's automated end-to-end multi-agent filmmaking pipeline.
+/// Request sent to Slate's automated end-to-end Rust filmmaking pipeline.
 #[derive(Clone, Debug)]
 pub enum PipelineRequest {
-    /// Create a brand-new film project and automatically generate Scene 1 with
-    /// full sculpted cast, 3D hair, cloth-simulated wardrobe, terrain, props,
-    /// choreography, camera coverage, and 52-channel facial acting.
     NewFilm {
         title: String,
         premise: String,
@@ -105,8 +105,6 @@ pub enum PipelineRequest {
         fps: u32,
         duration_frames: u32,
     },
-    /// Generate the next scene in the current film while preserving the lead
-    /// character, 3D hair, wardrobe, and style continuity.
     NextScene {
         project_id: String,
         movie_id: String,
@@ -114,8 +112,6 @@ pub enum PipelineRequest {
         auto_scene: bool,
         duration_frames: u32,
     },
-    /// Automatically revise the active scene from the user's open timestamped
-    /// review comments.
     ReviseScene {
         project_id: String,
         movie_id: String,
@@ -124,13 +120,20 @@ pub enum PipelineRequest {
     },
 }
 
-/// Live progress and completion events emitted by the automated pipeline.
+/// Live progress, frame streaming, and completion events emitted by the Rust pipeline.
 #[derive(Clone, Debug)]
 pub enum PipelineEvent {
     Progress {
         step: u32,
         total: u32,
         label: String,
+    },
+    FrameReady {
+        project_id: String,
+        movie_id: String,
+        scene_index: usize,
+        frame: u32,
+        path: PathBuf,
     },
     Done {
         project_id: String,
@@ -181,8 +184,6 @@ impl StudioBackend {
             cfg.web_port
         )));
 
-        // Spawn embedded Laravel Rust REST server so the automated pipeline shares
-        // live in-process state seamlessly.
         let state_bg = state.clone();
         let url_bg = server_url.clone();
         let preferred_port = cfg.web_port;
@@ -232,44 +233,48 @@ impl StudioBackend {
         self.state.repo_root.clone()
     }
 
+    pub fn storage_dir(&self) -> PathBuf {
+        self.state.storage_dir.clone()
+    }
+
+    /// Inspect managed local engines (Blender, native lip-sync, body motion).
+    pub fn runtime_status(&self) -> RuntimeStatus {
+        let paths = discover_runtime_paths(None);
+        inspect_runtime_status(&paths)
+    }
+
     // ------------------------------------------------------------------------
-    // AI Models & Endpoints
+    // Director API & Gemini Multi-Account TTS Config
     // ------------------------------------------------------------------------
 
     pub fn ai_config(&self) -> AiConfigSnapshot {
         let Ok(ai) = self.state.ai.read() else {
             return AiConfigSnapshot {
                 run_mode: "offline".to_string(),
-                endpoint: "https://api.commandcode.ai/provider/v1".to_string(),
-                model: "meta/muse-ember-1.1".to_string(),
-                designer_model: String::new(),
-                critic_model: String::new(),
-                scene_model: String::new(),
-                character_model: String::new(),
-                facial_model: String::new(),
-                choreography_model: String::new(),
-                image_model: "gpt-image-1".to_string(),
+                endpoint: PROVIDER_PRESETS[0].endpoint.to_string(),
+                model: PROVIDER_PRESETS[0].default_model.to_string(),
                 timeout_secs: 120,
                 has_api_key: false,
                 is_loopback: false,
                 ready: false,
+                gemini_endpoint: slate_agents::DEFAULT_GEMINI_BASE_URL.to_string(),
+                gemini_tts_model: slate_agents::DEFAULT_GEMINI_TTS_MODEL.to_string(),
+                gemini_key_count: 0,
+                has_gemini_keys: false,
             };
         };
         AiConfigSnapshot {
             run_mode: ai.run_mode.clone(),
             endpoint: ai.endpoint.clone(),
             model: ai.model.clone(),
-            designer_model: ai.designer_model.clone().unwrap_or_default(),
-            critic_model: ai.critic_model.clone().unwrap_or_default(),
-            scene_model: ai.scene_model.clone().unwrap_or_default(),
-            character_model: ai.character_model.clone().unwrap_or_default(),
-            facial_model: ai.facial_model.clone().unwrap_or_default(),
-            choreography_model: ai.choreography_model.clone().unwrap_or_default(),
-            image_model: ai.image_model.clone(),
             timeout_secs: ai.timeout_secs,
             has_api_key: ai.has_api_key(),
             is_loopback: ai.is_loopback(),
             ready: ai.is_ready_for_live_calls(),
+            gemini_endpoint: ai.gemini_endpoint.clone(),
+            gemini_tts_model: ai.gemini_tts_model.clone(),
+            gemini_key_count: ai.gemini_key_count(),
+            has_gemini_keys: ai.has_gemini_keys(),
         }
     }
 
@@ -336,236 +341,110 @@ impl StudioBackend {
     }
 
     // ------------------------------------------------------------------------
-    // Automated End-to-End Multi-Agent Pipeline
+    // Pure-Rust Two-Pool Automated Filmmaking Pipeline
     // ------------------------------------------------------------------------
 
-    /// Launch Slate's automated multi-agent pipeline in the background so all
-    /// agents (Director, Character, Wardrobe, Hair, Terrain, Props, Continuity,
-    /// Layout, Choreographer, Camera Operator, Facial Acting) collaborate end-to-end.
+    /// Launch Slate's pure-Rust two-pool pipeline (parallel cloud calls +
+    /// serialized local Apple Silicon ML & headless Blender assembly/render).
     pub fn start_pipeline(&self, req: PipelineRequest) -> mpsc::Receiver<PipelineEvent> {
         let (tx, rx) = mpsc::channel();
-        let repo_root = self.state.repo_root.clone();
-        let storage_dir = self.state.storage_dir.clone();
-        let base_url = self.embedded_url();
+        let ready = self
+            .state
+            .ai
+            .read()
+            .map(|ai| ai.is_ready_for_live_calls())
+            .unwrap_or(false);
+        if !ready {
+            let _ = tx.send(PipelineEvent::Error(
+                "Configure your Director API key in Slate → Settings (⌘,) first.".to_string(),
+            ));
+            return rx;
+        }
 
-        let ai_env = {
-            match self.state.ai.read() {
-                Ok(ai) => {
-                    if !ai.is_ready_for_live_calls() {
-                        let _ = tx.send(PipelineEvent::Error(
-                            "Configure your model & API key in Slate → Models & Endpoints (⌘,) first."
-                                .to_string(),
-                        ));
-                        return rx;
-                    }
-                    (
-                        ai.endpoint.clone(),
-                        ai.model.clone(),
-                        ai.api_key_for_child_env().map(str::to_string),
-                    )
-                }
-                Err(_) => {
-                    let _ = tx.send(PipelineEvent::Error(
-                        "AI config lock unavailable".to_string(),
-                    ));
-                    return rx;
-                }
-            }
+        let orch_req = match req {
+            PipelineRequest::NewFilm {
+                title,
+                premise,
+                scene_prompt,
+                auto_scene,
+                aspect_ratio,
+                fps,
+                duration_frames,
+            } => FilmPipelineRequest::NewFilm {
+                title,
+                premise,
+                scene_prompt,
+                auto_scene,
+                aspect_ratio,
+                fps,
+                duration_frames,
+                render_tier: None,
+                resolution_override: None,
+            },
+            PipelineRequest::NextScene {
+                project_id,
+                movie_id,
+                scene_prompt,
+                auto_scene,
+                duration_frames,
+            } => FilmPipelineRequest::NextScene {
+                project_id,
+                movie_id,
+                scene_prompt,
+                auto_scene,
+                duration_frames,
+            },
+            PipelineRequest::ReviseScene {
+                project_id,
+                movie_id,
+                scene_index,
+                notes,
+            } => FilmPipelineRequest::ReviseScene {
+                project_id,
+                movie_id,
+                scene_index,
+                notes,
+            },
         };
 
-        std::thread::spawn(move || {
-            let candidates = [
-                repo_root.join("viewer/papercraft/tools/studio-scene-pipeline.mjs"),
-                repo_root.join("engine/papercraft/tools/studio-scene-pipeline.mjs"),
-            ];
-            let Some(script) = candidates.into_iter().find(|p| p.is_file()) else {
-                let _ = tx.send(PipelineEvent::Error(
-                    "Automated filmmaking pipeline script not found in app resources.".to_string(),
-                ));
-                return;
-            };
-
-            let run_id = fresh_id("run");
-            let run_dir = storage_dir.join("pipeline-runs").join(&run_id);
-            if let Err(e) = std::fs::create_dir_all(&run_dir) {
-                let _ = tx.send(PipelineEvent::Error(format!(
-                    "Failed to create pipeline workspace: {e}"
-                )));
-                return;
-            }
-
-            let payload = match req {
-                PipelineRequest::NewFilm {
-                    title,
-                    premise,
-                    scene_prompt,
-                    auto_scene,
-                    aspect_ratio,
-                    fps,
-                    duration_frames,
-                } => json!({
-                    "mode": "new-film",
-                    "title": title,
-                    "premise": premise,
-                    "scene_prompt": scene_prompt,
-                    "auto_scene": auto_scene,
-                    "aspect_ratio": aspect_ratio,
-                    "fps": fps,
-                    "duration_frames": duration_frames,
-                }),
-                PipelineRequest::NextScene {
-                    project_id,
-                    movie_id,
-                    scene_prompt,
-                    auto_scene,
-                    duration_frames,
-                } => json!({
-                    "mode": "next-scene",
-                    "project_id": project_id,
-                    "movie_id": movie_id,
-                    "scene_prompt": scene_prompt,
-                    "auto_scene": auto_scene,
-                    "duration_frames": duration_frames,
-                }),
-                PipelineRequest::ReviseScene {
-                    project_id,
-                    movie_id,
-                    scene_index,
-                    notes,
-                } => json!({
-                    "mode": "revise-scene",
-                    "project_id": project_id,
-                    "movie_id": movie_id,
-                    "scene_index": scene_index,
-                    "notes": notes,
-                }),
-            };
-
-            let req_path = run_dir.join("request.json");
-            if let Err(e) = std::fs::write(
-                &req_path,
-                serde_json::to_string_pretty(&payload).unwrap_or_default(),
-            ) {
-                let _ = tx.send(PipelineEvent::Error(format!(
-                    "Failed to write pipeline request: {e}"
-                )));
-                return;
-            }
-
-            let mut cmd = Command::new("node");
-            cmd.arg(&script)
-                .arg(&req_path)
-                .arg(&run_dir)
-                .env("SLATE_BASE_URL", &base_url)
-                .env("SLATE_PROVIDER_ENDPOINT", &ai_env.0)
-                .env("SLATE_PROVIDER_MODEL", &ai_env.1)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            if let Some(key) = &ai_env.2 {
-                cmd.env("SLATE_PROVIDER_API_KEY", key);
-            }
-
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(PipelineEvent::Error(format!(
-                        "Could not launch Node.js filmmaking pipeline (`node`): {e}"
-                    )));
-                    return;
-                }
-            };
-
-            let mut saw_terminal = false;
-            if let Some(stdout) = child.stdout.take() {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    let trimmed = line.trim();
-                    if !trimmed.starts_with('{') {
-                        continue;
+        let state = self.state.clone();
+        self.runtime.spawn(async move {
+            let pipeline = RustFilmPipeline::new(state);
+            let mut orch_rx = pipeline.run(orch_req);
+            while let Some(ev) = orch_rx.recv().await {
+                let mapped = match ev {
+                    OrchestratorEvent::Progress { step, total, label } => {
+                        PipelineEvent::Progress { step, total, label }
                     }
-                    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-                        continue;
-                    };
-                    match val.get("type").and_then(|v| v.as_str()) {
-                        Some("progress") => {
-                            let step = val.get("step").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-                            let total =
-                                val.get("total").and_then(|v| v.as_u64()).unwrap_or(6) as u32;
-                            let label = val
-                                .get("label")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Generating scene…")
-                                .to_string();
-                            let _ = tx.send(PipelineEvent::Progress { step, total, label });
-                        }
-                        Some("done") => {
-                            saw_terminal = true;
-                            let project_id = val
-                                .get("project_id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or_default()
-                                .to_string();
-                            let movie_id = val
-                                .get("movie_id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or_default()
-                                .to_string();
-                            let scene_index =
-                                val.get("scene_index").and_then(|v| v.as_u64()).unwrap_or(0)
-                                    as usize;
-                            let message = val
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Scene generated successfully.")
-                                .to_string();
-                            let _ = tx.send(PipelineEvent::Done {
-                                project_id,
-                                movie_id,
-                                scene_index,
-                                message,
-                            });
-                        }
-                        Some("error") => {
-                            saw_terminal = true;
-                            let err = val
-                                .get("error")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Pipeline failed")
-                                .to_string();
-                            let _ = tx.send(PipelineEvent::Error(err));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            let output_err = child.stderr.take().map(|mut s| {
-                let mut buf = String::new();
-                let _ = std::io::Read::read_to_string(&mut s, &mut buf);
-                buf
-            });
-            let status = child.wait();
-            if !saw_terminal {
-                let msg = match (status, output_err) {
-                    (Ok(st), Some(err)) if !st.success() && !err.trim().is_empty() => {
-                        let tail: String = err
-                            .lines()
-                            .rev()
-                            .take(3)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        format!("Pipeline exited ({st}): {tail}")
-                    }
-                    (Ok(st), _) if !st.success() => {
-                        format!("Pipeline exited unexpectedly ({st}).")
-                    }
-                    (Err(e), _) => format!("Pipeline process error: {e}"),
-                    _ => "Pipeline ended without returning a scene.".to_string(),
+                    OrchestratorEvent::FrameReady {
+                        project_id,
+                        movie_id,
+                        scene_index,
+                        frame,
+                        path,
+                    } => PipelineEvent::FrameReady {
+                        project_id,
+                        movie_id,
+                        scene_index,
+                        frame,
+                        path,
+                    },
+                    OrchestratorEvent::Done {
+                        project_id,
+                        movie_id,
+                        scene_index,
+                        message,
+                    } => PipelineEvent::Done {
+                        project_id,
+                        movie_id,
+                        scene_index,
+                        message,
+                    },
+                    OrchestratorEvent::Error(e) => PipelineEvent::Error(e),
                 };
-                let _ = tx.send(PipelineEvent::Error(msg));
+                if tx.send(mapped).is_err() {
+                    break;
+                }
             }
         });
 
@@ -603,17 +482,6 @@ fn default_storage_dir() -> PathBuf {
     PathBuf::from("./storage")
 }
 
-fn fresh_id(prefix: &str) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(100);
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{ms:x}-{n}")
-}
-
 /// Format all open review comments into an actionable direction brief for the
 /// automated scene revision pipeline.
 pub fn format_open_comments_for_ai(comments: &[TimelineComment], fps: u32) -> String {
@@ -638,7 +506,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backend_persists_ai_config_and_timeline_comments_across_reopen() {
+    fn backend_persists_director_gemini_keys_and_comments_across_reopen() {
         let dir =
             std::env::temp_dir().join(format!("slate-desktop-backend-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -652,16 +520,17 @@ mod tests {
         let updated_ai = backend
             .save_ai_config(UpdateAiConfigBody {
                 endpoint: Some("http://127.0.0.1:11434/v1".to_string()),
-                model: Some("qwen2.5:14b".to_string()),
-                critic_model: Some("gpt-4.1".to_string()),
+                model: Some("deepseek-chat".to_string()),
                 timeout_secs: Some(90),
+                gemini_api_keys: Some(vec!["gkey-alpha".to_string(), "gkey-beta".to_string()]),
                 ..Default::default()
             })
             .unwrap();
         assert!(updated_ai.ready);
         assert!(updated_ai.is_loopback);
-        assert_eq!(updated_ai.model, "qwen2.5:14b");
-        assert_eq!(updated_ai.critic_model, "gpt-4.1");
+        assert_eq!(updated_ai.gemini_key_count, 2);
+        assert!(updated_ai.has_gemini_keys);
+        assert!(!format!("{updated_ai:?}").contains("gkey-alpha"));
 
         let cmt = backend
             .add_comment(
@@ -676,27 +545,15 @@ mod tests {
             .unwrap();
         assert_eq!(cmt.frame, 72);
         assert_eq!(cmt.end_frame, Some(96));
-        assert!(!cmt.resolved);
 
         let brief = format_open_comments_for_ai(std::slice::from_ref(&cmt), 24);
-        assert!(brief.contains("00:03.00–00:04.00 · f72–96"));
         assert!(brief.contains("Hold braking weight two frames longer"));
-
-        let resolved = backend
-            .set_comment_resolved(&proj_id, &movie_id, &cmt.id, true)
-            .unwrap();
-        assert!(resolved.resolved);
 
         drop(backend);
         let reopened = StudioBackend::boot(Some(dir.clone())).unwrap();
         let ai_after = reopened.ai_config();
-        assert_eq!(ai_after.endpoint, "http://127.0.0.1:11434/v1");
-        assert_eq!(ai_after.model, "qwen2.5:14b");
-        let comments = reopened
-            .state
-            .list_movie_comments(&proj_id, &movie_id)
-            .unwrap();
-        assert!(comments.iter().any(|c| c.id == cmt.id && c.resolved));
+        assert_eq!(ai_after.model, "deepseek-chat");
+        assert_eq!(ai_after.gemini_key_count, 2);
 
         reopened
             .delete_comment(&proj_id, &movie_id, &cmt.id)

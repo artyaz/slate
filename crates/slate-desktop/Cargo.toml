@@ -11,11 +11,9 @@ name = "slate-studio"
 path = "src/main.rs"
 
 [dependencies]
-bytemuck = { version = "1", features = ["derive"] }
 gpui = { version = "0.3.0", default-features = false }
 gpui_platform = { version = "0.3.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slate-agents.workspace = true
@@ -27,7 +25,6 @@ slate-storage.workspace = true
 smallvec = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util"] }
 unicode-segmentation = "1"
-wgpu = { version = "24.0.5", default-features = false, features = ["wgsl", "metal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }

@@ -10,6 +10,7 @@ pub mod dev_worktree;
 pub(crate) mod json;
 pub mod last_drop;
 pub mod papercraft_cli;
+pub mod pipeline_orchestrator;
 pub mod production;
 pub mod web_studio;
 pub mod wiring;

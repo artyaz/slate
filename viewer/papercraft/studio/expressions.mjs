@@ -33,8 +33,8 @@ export function buildExpressions(points,f){
    const dy=(target-y)*k;
    const depth=(shift,pad=.009)=>Math.max(0,eye.surface(x,y+shift)+pad-z)-
     Math.max(0,eye.surface(x,y)+.009-z);
-   set('eyeBlink'+side,0,dy,depth(dy,.0115));
-   set('LidArc'+side,0,0,depth(dy*.5,.0115)-depth(dy,.0115)*.5);
+   set('eyeBlink'+side,0,dy,depth(dy,.019));
+   set('LidArc'+side,0,0,depth(dy*.5,.019)-depth(dy,.019)*.5);
    const squint=dy*(v<0?.80:.44),wide=-dy*(v>0?.18:.065);
    set('eyeSquint'+side,0,squint,depth(squint));
    set('eyeWide'+side,0,wide,depth(wide));

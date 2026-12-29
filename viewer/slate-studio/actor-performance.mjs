@@ -12,14 +12,98 @@ import {
 
 const DEG = Math.PI / 180;
 
-export function buildFilmRig(rec) {
+function synthesizeDefaultSmplWardrobe(settings) {
+  const shirtHex = /^#[0-9a-f]{6}$/i.test(settings.shirt || '') ? settings.shirt : '#ffad22';
+  const pantsHex = /^#[0-9a-f]{6}$/i.test(settings.pants || '') ? settings.pants : '#354d70';
+  const sleeveFrac = typeof settings.sleeve === 'number'
+    ? Math.max(0.18, Math.min(0.95, settings.sleeve / 100))
+    : 0.45;
+  const topSpec = {
+    format: 'slate-garment-v1',
+    id: 'default_top',
+    title: 'Default Top',
+    slot: 'top',
+    zones: {
+      primary: { label: 'Primary', fabric: 'jersey_cotton', color: shirtHex },
+    },
+    pieces: [
+      {
+        id: 'default_bodice',
+        kind: 'bodice',
+        zone: 'primary',
+        neckline: 'crew',
+        neckDepth: 0.09,
+        fit: { ease: 0.028, mode: 'drape' },
+      },
+      {
+        id: 'default_sleeve',
+        kind: 'sleeve',
+        zone: 'primary',
+        sides: ['left', 'right'],
+        length: sleeveFrac,
+        ease: 0.028,
+      },
+    ],
+  };
+  const useSkirt = (settings.skirt || 0) > 10;
+  const bottomSpec = {
+    format: 'slate-garment-v1',
+    id: 'default_bottom',
+    title: useSkirt ? 'Default Skirt' : 'Default Trousers',
+    slot: 'bottom',
+    zones: {
+      primary: { label: 'Primary', fabric: 'cotton_twill', color: pantsHex },
+    },
+    pieces: [
+      useSkirt
+        ? {
+            id: 'default_skirt',
+            kind: 'skirt',
+            zone: 'primary',
+            rise: 'mid',
+            length: 0.42,
+            fit: { ease: 0.032, flare: 0.14, hipCling: 0.65 },
+            simulate: { enabled: true, steps: 36 },
+          }
+        : {
+            id: 'default_trousers',
+            kind: 'trousers',
+            zone: 'primary',
+            rise: 'mid',
+            length: (settings.shorts || 0) > 30 ? 0.36 : 0.96,
+            baggy: typeof settings.baggy === 'number' ? Math.max(0.15, Math.min(0.36, settings.baggy / 100)) : 0.32,
+            ease: 0.026,
+            simulate: { enabled: true, steps: 28 },
+          },
+    ],
+  };
+  return [topSpec, bottomSpec].map(compileGarmentSpec);
+}
+
+export function buildFilmRig(rec, extraOptions = null) {
   const settings = { ...rec.spec?.settings, ...rec.hair_style };
   const makeFabric = typeof document === 'undefined' ? p => p.shirt : undefined;
-  if (!rec.wardrobe_specs?.length) return character(settings, makeFabric);
+  const smplRig = Boolean(extraOptions?.smplRig);
+  if (!rec.wardrobe_specs?.length) {
+    if (!smplRig) return character(settings, makeFabric, null);
+    const items = synthesizeDefaultSmplWardrobe(settings);
+    return character(settings, makeFabric, {
+      anatomical: true,
+      smplRig: true,
+      undergarment: 'briefs',
+      undergarmentColor: '#28252d',
+      wardrobe: {
+        items,
+        renderMode: 'painted',
+        companionBasics: false,
+      },
+    });
+  }
   const items = rec.wardrobe_specs.map(compileGarmentSpec);
   const bottom = items.find(item => item.slot === 'bottom') || items[0];
   return character(settings, makeFabric, {
     anatomical: true,
+    smplRig,
     undergarment: bottom.undergarment ?? 'briefs',
     undergarmentColor: bottom.undergarmentColor ?? '#28252d',
     wardrobe: {

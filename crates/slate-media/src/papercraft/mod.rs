@@ -62,9 +62,9 @@ pub use template::{
     decode_png_rgba, encode_rgb_png, render_template, DecodedImage, PngError, TEMPLATE_SIZE,
 };
 pub use terrain::{
-    NoiseLayerKind, TerrainAtmosphere, TerrainBiome, TerrainFeature, TerrainMesh,
-    TerrainNoiseLayer, TerrainSample, TerrainScatter, TerrainSpec, TerrainValidationError,
-    TERRAIN_FORMAT_V1,
+    export_terrain_glb, NoiseLayerKind, TerrainAtmosphere, TerrainBiome, TerrainFeature,
+    TerrainMesh, TerrainNoiseLayer, TerrainSample, TerrainScatter, TerrainSpec,
+    TerrainValidationError, TERRAIN_FORMAT_V1,
 };
 
 /// Generate the labeled 1024x1024 UV guide PNG and pretty-printed `uv_map.json`

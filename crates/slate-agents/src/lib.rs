@@ -8,6 +8,7 @@
 
 pub mod adk_runner;
 pub mod context_provider;
+pub mod gemini_tts;
 pub mod openai_llm;
 pub mod papercraft_agents;
 pub mod policy;
@@ -17,6 +18,7 @@ pub mod skill_loader;
 pub mod skill_proposals;
 pub mod story_room;
 pub mod versioned_registry;
+pub mod vision_critic;
 
 pub use adk_runner::{
     AdkRoleRunner, ConfiguredProviderConfig, RecordedLlm, RecordedTurn, RoleOutputValidator,
@@ -27,6 +29,13 @@ pub use context_provider::{
     ContextCatalog, ContextCatalogError, ContextFact, ContextReductionDirective,
     ContextReductionReason, ContextRequest, ContextRequirement, FactKind, ProductionRoleKind,
     RoleContextProvider, ScopedContextBundle, DEFAULT_MAX_CONTEXT_TOKENS,
+};
+pub use gemini_tts::{
+    decode_mono_pcm16_wav, encode_mono_pcm16_wav, sanitize_aligned_turns, slice_speaker_stems,
+    AlignedSpeakerTurn, DialogueTurn, GeminiAccount, GeminiAccountPool, GeminiTtsClient,
+    GeminiTtsError, MultiSpeakerTtsRequest, SpeakerVoice, SynthesizedDialogueWav,
+    DEFAULT_GEMINI_ALIGN_MODEL, DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_TTS_MODEL,
+    GEMINI_PCM_SAMPLE_RATE_HZ,
 };
 pub use openai_llm::{
     OpenAiCompatibleConfig, OpenAiCompatibleLlm, OpenAiConfigError, OpenAiJsonMode,
@@ -78,4 +87,8 @@ pub use versioned_registry::{
     canonical_json_string, load_package_file, load_package_str, ActivePinConflict, RevisionKind,
     SkillRevisionRecord, SkillSnapshot, VersionedResult, VersionedSkillRegistry,
     VersionedSkillRegistryError,
+};
+pub use vision_critic::{
+    critique_rendered_keyframes, CritiqueKeyframe, VisionCritiqueReport, VisionCritiqueRequest,
+    VisionFinding,
 };
