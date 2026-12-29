@@ -8,6 +8,7 @@
 .env.*
 !.env.example
 *.textClipping
+command_code_token.txt
 
 # Local SQLite databases & runtime storage
 *.db
